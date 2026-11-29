@@ -1,6 +1,6 @@
 /**
  * The dashboard tab: users and money in numbers, the servers, people
- * who may share a subscription, people whose access ends in 3 days, and the sharing threshold.
+ * who may share a subscription, unique client addresses online now, and the sharing threshold.
  */
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -28,7 +28,12 @@ export default function Dashboard() {
         items={[
           { label: t("Users"), value: d.usersTotal, note: t("{n} new in 24 hours", { n: d.newUsers24h }) },
           { label: t("With access"), value: d.usersActive, note: t("{n} blocked", { n: d.usersBlocked }) },
-          { label: t("Ending in 3 days"), value: d.usersExpiring3d },
+          {
+            label: t("Unique IPs online now"),
+            value: d.uniqueIpsNow,
+            note: t("{n} users", { n: d.uniqueIpsUsers }),
+            scrollTo: "unique-ips",
+          },
           { label: t("Online now"), value: d.onlineDevices, note: t("{n} users", { n: d.onlineUsers }) },
         ]}
       />
@@ -54,8 +59,9 @@ export default function Dashboard() {
         <p className="-mt-2 mb-3 text-muted">{t("More than {n} different IP addresses in 24 hours", { n: d.sharingThreshold })}</p>
         <UserTable users={d.sharing} empty={t("Nobody")} label={t("Possible sharing")} />
       </Section>
-      <Section title={t("Access ends in 3 days")}>
-        <UserTable users={d.expiring} empty={t("Nobody")} label={t("Access ends in 3 days")} />
+      <Section id="unique-ips" title={t("Unique IPs online now")}>
+        <p className="-mt-2 mb-3 text-muted">{t("Different IP addresses of devices online now")}</p>
+        <UserTable users={d.onlineIps} empty={t("Nobody")} label={t("Unique IPs online now")} ipsNow />
       </Section>
       <ControlSettings sharingThreshold={d.sharingThreshold} ipLimitMode={d.ipLimitMode} ipLimitWindowSeconds={d.ipLimitWindowSeconds} />
     </>

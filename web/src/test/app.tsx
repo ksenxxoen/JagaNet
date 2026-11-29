@@ -230,6 +230,7 @@ export const ctlUserRow = (over: Partial<Schema<"CtlUserRow">> = {}): Schema<"Ct
   online: false,
   devicesActive24h: 1,
   ips24h: 1,
+  ipsNow: 0,
   sharing: false,
   ...over,
 });
@@ -255,7 +256,8 @@ const rub = (minor: number) => [{ minor, currency: "RUB" }];
 export const ctlDashboard = (over: Partial<Schema<"CtlDashboard">> = {}): Schema<"CtlDashboard"> => ({
   usersTotal: 120,
   usersActive: 80,
-  usersExpiring3d: 3,
+  uniqueIpsNow: 14,
+  uniqueIpsUsers: 4,
   usersBlocked: 2,
   newUsers24h: 5,
   newUsers7d: 20,
@@ -271,7 +273,7 @@ export const ctlDashboard = (over: Partial<Schema<"CtlDashboard">> = {}): Schema
   ipLimitMode: "observe",
   ipLimitWindowSeconds: 120,
   sharing: [ctlUserRow({ id: "u3", email: "share@example.com", ips24h: 9, sharing: true })],
-  expiring: [],
+  onlineIps: [ctlUserRow({ id: "u4", email: "online@example.com", devices: 1, ipsNow: 2, online: true })],
   ...over,
 });
 

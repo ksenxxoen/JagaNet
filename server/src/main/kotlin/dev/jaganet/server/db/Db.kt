@@ -84,6 +84,7 @@ class Sql(val c: Connection) {
                 is LocalDate -> st.setObject(idx, p)
                 is Jsonb -> st.setObject(idx, PGobject().apply { type = "jsonb"; value = p.json })
                 is JsonObject -> st.setObject(idx, PGobject().apply { type = "jsonb"; value = p.toString() })
+                is java.sql.Array -> st.setArray(idx, p)
                 else -> st.setObject(idx, p)
             }
         }

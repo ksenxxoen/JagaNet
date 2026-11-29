@@ -23,6 +23,8 @@ private val UUID_RE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 private val DIGITS = Regex("^\\d{3,20}$")
 private val TOKEN = Regex("^[A-Za-z0-9_-]{16,128}$")
 private val ONLINE = Duration.ofMinutes(3)
+/** Client addresses can lag tunnel activity, so an address still counts as "now" for this long after it was seen. */
+private val IP_NOW = Duration.ofMinutes(15)
 private val DAY = Duration.ofDays(1)
 /** Sources that are money: everything but invite rewards and test / gift / admin time. */
 private const val BOUGHT = "source NOT IN ('referral','test')"
@@ -698,12 +700,6 @@ class Control(
                     WHERE u.role <> 'owner' AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?""",
                 now, now,
             )!!.int("n")
-            val expiringIds = sql.query(
-                """SELECT s.user_id AS id FROM subscriptions s JOIN users u ON u.id = s.user_id
-                    WHERE u.role <> 'owner' AND s.status='active' GROUP BY s.user_id
-                   HAVING max(s.expires_at) > ? AND max(s.expires_at) <= ? AND min(s.started_at) <= ? ORDER BY max(s.expires_at)""",
-                now, now.plus(Duration.ofDays(3)), now,
-            ).map { it.str("id") }
             val online = sql.one(
                 """SELECT count(*)::int AS devices, count(DISTINCT d.user_id)::int AS users FROM tunnels t JOIN devices d ON d.id = t.device_id
                     JOIN users u ON u.id = d.user_id WHERE t.last_seen_at > ? AND u.blocked_at IS NULL""",
@@ -727,8 +723,9 @@ class Control(
                 now.minus(DAY), threshold,
             ).map { it.str("id") }
             val monthAgo = now.minus(Duration.ofDays(30))
+            val ips = ipsNow(sql, now)
             CtlDashboard(
-                usersTotal = users.int("total"), usersActive = active, usersExpiring3d = expiringIds.size, usersBlocked = users.int("blocked"),
+                usersTotal = users.int("total"), usersActive = active, uniqueIpsNow = ips.ips, uniqueIpsUsers = ips.users, usersBlocked = users.int("blocked"),
                 newUsers24h = users.int("d1"), newUsers7d = users.int("d7"),
                 onlineDevices = online.int("devices"), onlineUsers = online.int("users"), servers = servers,
                 revenueToday = revenueSince(sql, now.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)),
@@ -742,9 +739,79 @@ class Control(
                 ipLimitMode = cfgDash.ipLimitMode,
                 ipLimitWindowSeconds = cfgDash.ipLimitWindowSeconds,
                 sharing = sharingIds.mapNotNull { userRow(sql, it, null, threshold, now) },
-                expiring = expiringIds.take(20).mapNotNull { userRow(sql, it, null, threshold, now) },
+                onlineIps = ips.rows.mapNotNull { (id, n) -> userRow(sql, id, null, threshold, now)?.copy(ipsNow = n) },
             )
         }
+    }
+
+    private data class IpsNow(val ips: Int, val users: Int, val rows: List<Pair<String, Int>>)
+
+    /**
+     * Distinct client addresses of devices online now, and the users they belong to.
+     * A device is online when its tunnel was seen within [ONLINE], the same rule as the "Online now" card,
+     * and the user is not the owner and not blocked. An address counts when `client_ips.last_seen` is within
+     * [IP_NOW] (reports can lag the tunnel) and it is not a node's own address.
+     */
+    private fun ipsNow(sql: Sql, now: Instant): IpsNow {
+        val nodeIps = nodeIps(sql)
+        val nodes = sql.c.createArrayOf("text", nodeIps.toTypedArray())
+        try {
+            val onlineSince = now.minus(ONLINE)
+            val seenSince = now.minus(IP_NOW)
+            val ips = sql.one(
+                """SELECT count(DISTINCT c.ip)::int AS n
+                     FROM client_ips c
+                     JOIN devices d ON d.id = c.device_id
+                     JOIN tunnels t ON t.device_id = d.id
+                     JOIN users u ON u.id = d.user_id
+                    WHERE t.last_seen_at > ? AND u.role <> 'owner' AND u.blocked_at IS NULL
+                      AND c.last_seen > ? AND NOT (lower(c.ip) = ANY(?))""",
+                onlineSince, seenSince, nodes,
+            )!!.int("n")
+            val users = sql.one(
+                """SELECT count(DISTINCT u.id)::int AS n
+                     FROM users u
+                     JOIN devices d ON d.user_id = u.id
+                     JOIN tunnels t ON t.device_id = d.id
+                    WHERE t.last_seen_at > ? AND u.role <> 'owner' AND u.blocked_at IS NULL""",
+                onlineSince,
+            )!!.int("n")
+            val rows = sql.query(
+                """SELECT u.id AS id,
+                          count(DISTINCT c.ip) FILTER (WHERE c.last_seen > ? AND NOT (lower(c.ip) = ANY(?)))::int AS n
+                     FROM users u
+                     JOIN devices d ON d.user_id = u.id
+                     JOIN tunnels t ON t.device_id = d.id
+                     LEFT JOIN client_ips c ON c.device_id = d.id
+                    WHERE t.last_seen_at > ? AND u.role <> 'owner' AND u.blocked_at IS NULL
+                    GROUP BY u.id
+                    ORDER BY n DESC, u.id
+                    LIMIT 20""",
+                seenSince, nodes, onlineSince,
+            ).map { it.str("id") to it.int("n") }
+            return IpsNow(ips, users, rows)
+        } finally {
+            nodes.free()
+        }
+    }
+
+    /** IP literals of nodes (publicIp, an endpoint host, endpoint_host). Host names are skipped. */
+    private fun nodeIps(sql: Sql): Set<String> {
+        val ips = linkedSetOf<String>()
+        fun add(raw: String?) {
+            val ip = ClientIps.hostOf(raw) ?: return
+            ips += ip
+        }
+        for (row in sql.query("SELECT protocols, endpoint_host FROM servers")) {
+            add(row.strOrNull("endpoint_host"))
+            val protocols = row.jsonOrNull("protocols") ?: continue
+            for (value in protocols.values) {
+                val node = value as? JsonObject ?: continue
+                add((node["publicIp"] as? JsonPrimitive)?.content)
+                add((node["endpoint"] as? JsonPrimitive)?.content)
+            }
+        }
+        return ips
     }
 
     companion object {

@@ -2670,7 +2670,8 @@ components:
       properties:
         usersTotal: {type: integer, format: int32}
         usersActive: {type: integer, format: int32}
-        usersExpiring3d: {type: integer, format: int32}
+        uniqueIpsNow: {type: integer, format: int32}
+        uniqueIpsUsers: {type: integer, format: int32}
         usersBlocked: {type: integer, format: int32}
         newUsers24h: {type: integer, format: int32}
         newUsers7d: {type: integer, format: int32}
@@ -2696,11 +2697,11 @@ components:
         sharing:
           type: array
           items: {$ref: '#/components/schemas/CtlUserRow'}
-        expiring:
+        onlineIps:
           type: array
           items: {$ref: '#/components/schemas/CtlUserRow'}
-      required: [usersTotal, usersActive, usersExpiring3d, usersBlocked, newUsers24h, newUsers7d, onlineDevices, onlineUsers,
-        servers, revenueToday, revenueWeek, revenueMonth, paidOrdersMonth, newPayersMonth, sharingThreshold, ipLimitMode, ipLimitWindowSeconds, sharing, expiring]
+      required: [usersTotal, usersActive, uniqueIpsNow, uniqueIpsUsers, usersBlocked, newUsers24h, newUsers7d, onlineDevices, onlineUsers,
+        servers, revenueToday, revenueWeek, revenueMonth, paidOrdersMonth, newPayersMonth, sharingThreshold, ipLimitMode, ipLimitWindowSeconds, sharing, onlineIps]
       x-kotlin: dev.jaganet.server.services.CtlDashboard
     CtlDaysReq:
       type: object
@@ -2953,10 +2954,11 @@ components:
         online: {type: boolean}
         devicesActive24h: {type: integer, format: int32}
         ips24h: {type: integer, format: int32}
+        ipsNow: {type: integer, format: int32}
         sharing: {type: boolean}
         note: {type: string}
         matched: {type: string}
-      required: [id, email, role, createdAt, state, blocked, devices, online, devicesActive24h, ips24h, sharing]
+      required: [id, email, role, createdAt, state, blocked, devices, online, devicesActive24h, ips24h, ipsNow, sharing]
       x-kotlin: dev.jaganet.server.services.CtlUserRow
     CtlUsersRes:
       type: object

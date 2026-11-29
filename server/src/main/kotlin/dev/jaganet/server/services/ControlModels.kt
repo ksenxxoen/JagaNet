@@ -32,6 +32,11 @@ data class CtlUserRow(
     val devicesActive24h: Int = 0,
     /** Different client addresses in the last 24 hours, over all devices and keys. */
     val ips24h: Int = 0,
+    /**
+     * Different client addresses of this user's devices that are online now.
+     * 0 on rows that are not part of the dashboard's online list.
+     */
+    val ipsNow: Int = 0,
     /** More addresses than the sharing threshold: maybe the subscription is shared. */
     val sharing: Boolean = false,
     val note: String? = null,
@@ -244,7 +249,13 @@ data class CtlDashboard(
     val usersTotal: Int,
     /** With Pro access now (paid, gift, invite reward or admin grant); the owner not counted. */
     val usersActive: Int,
-    val usersExpiring3d: Int,
+    /**
+     * Different client addresses of devices online now (a tunnel seen within 3 minutes).
+     * The owner, blocked users, node addresses and addresses older than 15 minutes are left out.
+     */
+    val uniqueIpsNow: Int,
+    /** Online users counted in [uniqueIpsNow]: not the owner, not blocked. */
+    val uniqueIpsUsers: Int,
     val usersBlocked: Int,
     val newUsers24h: Int,
     val newUsers7d: Int,
@@ -261,7 +272,8 @@ data class CtlDashboard(
     val ipLimitWindowSeconds: Int = DEFAULT_IP_LIMIT_WINDOW_SECONDS,
     /** Users over the sharing threshold in the last 24 hours, most addresses first. */
     val sharing: List<CtlUserRow>,
-    val expiring: List<CtlUserRow>,
+    /** Online users (not the owner, not blocked), most client addresses now first. [CtlUserRow.ipsNow] is that count. */
+    val onlineIps: List<CtlUserRow>,
 )
 
 @Serializable

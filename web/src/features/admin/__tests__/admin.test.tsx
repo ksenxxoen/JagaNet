@@ -52,6 +52,7 @@ describe("#/admin: the owner only", () => {
 
 describe("#/admin tabs", () => {
   it("the tabs in the old order plus API; unknown ?tab= is the dashboard; every tab works here", async () => {
+    const user = userEvent.setup();
     mockApi({ ...owner, "GET /admin/control/dashboard": ctlDashboard() });
     renderApp("/admin?tab=nope");
     const nav = await tabNav();
@@ -78,12 +79,24 @@ describe("#/admin tabs", () => {
     expect(within(nav).getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/admin?tab=nodes");
     expect(within(nav).getByRole("link", { name: "Users" })).toHaveAttribute("href", "/admin?tab=users");
 
-    // The dashboard: numbers, servers, possible sharing.
+    // The dashboard: numbers, servers, possible sharing, unique addresses online now.
     expect(await screen.findByText("120")).toBeInTheDocument();
     expect(screen.getByText("5 new in 24 hours")).toBeInTheDocument();
     expect(screen.getByText("Germany 1")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "share@example.com" })).toHaveAttribute("href", "/admin?tab=users&id=u3");
     expect(screen.getByText("More than 5 different IP addresses in 24 hours")).toBeInTheDocument();
+    expect(screen.getByText("14")).toBeInTheDocument();
+    expect(screen.getByText("4 users")).toBeInTheDocument();
+    const online = screen.getByRole("table", { name: "Unique IPs online now" });
+    expect(within(online).getByRole("link", { name: "online@example.com" })).toHaveAttribute("href", "/admin?tab=users&id=u4");
+    expect(within(online).getByRole("columnheader", { name: "IPs now" })).toBeInTheDocument();
+    expect(within(online).getByText("2")).toBeInTheDocument();
+
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    await user.click(screen.getByRole("button", { name: /Unique IPs online now/ }));
+    expect(scroll).toHaveBeenCalled();
+    expect(document.getElementById("unique-ips")).toBe(scroll.mock.instances[0]);
   });
 
   it("switches tabs by ?tab= without a page load", async () => {

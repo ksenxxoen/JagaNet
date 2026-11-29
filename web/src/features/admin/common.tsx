@@ -146,6 +146,7 @@ export function UserTable({
   label,
   total,
   pageSize,
+  ipsNow,
 }: {
   users: Schema<"CtlUserRow">[];
   empty: string;
@@ -154,7 +155,16 @@ export function UserTable({
   /** When set, `users` is already one server page and the pager uses this count. */
   total?: number;
   pageSize?: number;
+  /** Shows each row's unique client addresses online now. */
+  ipsNow?: boolean;
 }) {
+  const nowColumn: Column<Schema<"CtlUserRow">> = {
+    key: "ipsNow",
+    header: t("IPs now"),
+    title: t("Different IP addresses online now"),
+    sort: (u) => u.ipsNow,
+    cell: (u) => u.ipsNow,
+  };
   const columns: Column<Schema<"CtlUserRow">>[] = [
     {
       key: "user",
@@ -211,6 +221,7 @@ export function UserTable({
       sort: (u) => u.devicesActive24h,
       cell: (u) => u.devicesActive24h,
     },
+    ...(ipsNow ? [nowColumn] : []),
     {
       key: "ips",
       header: t("IP in 24 h"),
