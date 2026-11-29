@@ -2379,7 +2379,9 @@ export interface components {
             /** Format: int32 */
             usersActive: number;
             /** Format: int32 */
-            usersExpiring3d: number;
+            uniqueIpsNow: number;
+            /** Format: int32 */
+            uniqueIpsUsers: number;
             /** Format: int32 */
             usersBlocked: number;
             /** Format: int32 */
@@ -2404,7 +2406,7 @@ export interface components {
             /** Format: int32 */
             ipLimitWindowSeconds: number;
             sharing: components["schemas"]["CtlUserRow"][];
-            expiring: components["schemas"]["CtlUserRow"][];
+            onlineIps: components["schemas"]["CtlUserRow"][];
         };
         CtlDaysReq: {
             /** Format: int32 */
@@ -2608,6 +2610,8 @@ export interface components {
             devicesActive24h: number;
             /** Format: int32 */
             ips24h: number;
+            /** Format: int32 */
+            ipsNow: number;
             sharing: boolean;
             note?: string;
             matched?: string;

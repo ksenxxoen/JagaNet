@@ -506,7 +506,7 @@ class ControlTest {
         assertEquals(5, mid.users.size)
     }
 
-    @Test fun `the dashboard counts active, ending soon and blocked users`() = harness {
+    @Test fun `the dashboard counts active and blocked users`() = harness {
         val (ownerToken, admin) = owner()
         val a = signIn("a@example.com")
         buy(a.api, MONTH)
@@ -517,8 +517,9 @@ class ControlTest {
         val d = services.control.dashboard()
         assertEquals(4, d.usersTotal)
         assertEquals(2, d.usersActive)
-        assertEquals(1, d.usersExpiring3d)
-        assertEquals(listOf(b.session.user.id), d.expiring.map { it.id })
+        assertEquals(0, d.uniqueIpsNow)
+        assertEquals(0, d.uniqueIpsUsers)
+        assertEquals(emptyList(), d.onlineIps)
         assertEquals(1, d.usersBlocked)
         assertTrue(d.revenueToday.isNotEmpty())
         assertEquals(1, d.paidOrdersMonth)
@@ -526,6 +527,118 @@ class ControlTest {
         // Through the API too.
         val json = Json.parseToJsonElement(http(HttpMethod.Get, "/v1/admin/control/dashboard", ownerToken).bodyAsText()).jsonObject
         assertEquals(4, json["usersTotal"]!!.jsonPrimitive.int)
+        assertEquals(0, json["uniqueIpsNow"]!!.jsonPrimitive.int)
         assertTrue(json["servers"]!!.jsonArray.isNotEmpty())
+    }
+
+    @Test fun `unique IPs online count distinct client addresses and skip the rest`() = harness {
+        val (ownerToken, admin) = owner()
+        vlessNode(ownerToken) // publicIp 203.0.113.9, endpoint is a host name
+        ctx.db.run {
+            it.exec(
+                """UPDATE servers SET endpoint_host=?, subnet='10.8.0.0/24', max_peers=50,
+                          protocols=jsonb_set(protocols, '{wireguard,endpoint}', '"198.51.100.77:51820"'::jsonb)
+                    WHERE id='n1'""",
+                "198.51.100.15.example.com",
+            )
+        }
+        val now = clock
+        val fresh = now.minus(Duration.ofMinutes(10)) // inside 15 minutes, outside the 3 minute online window
+        val stale = now.minus(Duration.ofMinutes(16))
+
+        val alice = signIn("alice@example.com")
+        val aliceId = alice.session.user.id
+        alice.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(21)))))
+        services.vlessKeys.ensureFor(aliceId)
+        val alicePhone = deviceId(aliceId, "device")
+        val aliceVless = deviceId(aliceId, "vless_bonus")
+        touch(alicePhone, now)
+        touch(aliceVless, now)
+        // The same address on two online devices counts once. A node's public IP, a node's endpoint IP and a stale address do not.
+        clientIp(alicePhone, "198.51.100.1", now)
+        clientIp(alicePhone, "198.51.100.2", now)
+        clientIp(alicePhone, "203.0.113.9", now)
+        clientIp(alicePhone, "198.51.100.77", now)
+        clientIp(alicePhone, "198.51.100.9", stale)
+        clientIp(aliceVless, "198.51.100.1", now)
+        clientIp(aliceVless, "198.51.100.3", fresh)
+
+        val bob = signIn("bob@example.com")
+        val bobId = bob.session.user.id
+        bob.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(22)))))
+        val bobPhone = deviceId(bobId, "device")
+        touch(bobPhone, now)
+        // 198.51.100.1 is shared with alice (one address globally). 198.51.100.15 looks like the node's host name and still counts.
+        clientIp(bobPhone, "198.51.100.1", now)
+        clientIp(bobPhone, "198.51.100.10", now)
+        clientIp(bobPhone, "198.51.100.11", fresh)
+        clientIp(bobPhone, "198.51.100.15", now)
+
+        val carol = signIn("carol@example.com")
+        val carolId = carol.session.user.id
+        carol.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(23)))))
+        val carolPhone = deviceId(carolId, "device")
+        touch(carolPhone, now)
+        clientIp(carolPhone, "198.51.100.20", now)
+        services.control.block(admin, carolId, null)
+
+        val dave = signIn("dave@example.com")
+        val daveId = dave.session.user.id
+        dave.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(24)))))
+        val davePhone = deviceId(daveId, "device")
+        touch(davePhone, fresh) // the tunnel itself is offline
+        clientIp(davePhone, "198.51.100.40", now)
+
+        val erin = signIn("erin@example.com")
+        val erinId = erin.session.user.id
+        erin.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(25)))))
+        val erinPhone = deviceId(erinId, "device")
+        touch(erinPhone, now)
+        clientIp(erinPhone, "203.0.113.9", now)
+        clientIp(erinPhone, "198.51.100.50", stale)
+
+        val ownerApi = client(ownerToken)
+        ownerApi.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, "n1", Protocols.encode(WireGuard.ClientParams(key(26)))))
+        val ownerPhone = deviceId(admin.id, "device")
+        touch(ownerPhone, now)
+        clientIp(ownerPhone, "198.51.100.30", now)
+
+        // An offline device of alice, with a fresh address, stays out.
+        val aliceOld = ctx.db.run { sql ->
+            val id = sql.one(
+                "INSERT INTO devices (user_id, name, platform) VALUES (?::uuid, 'Old phone', 'ios') RETURNING id",
+                aliceId,
+            )!!.str("id")
+            sql.exec(
+                "INSERT INTO tunnels (device_id, server_id, protocol, address, peer_key, last_seen_at) VALUES (?::uuid, 'n1', 'amneziawg', '10.8.0.200', ?, ?)",
+                id, key(40), fresh,
+            )
+            id
+        }
+        clientIp(aliceOld, "198.51.100.40", now)
+
+        val d = services.control.dashboard()
+        // .1 .2 .3 from alice, .10 .11 .15 from bob. Shared .1 once. Node, stale, offline, blocked and owner addresses are out.
+        assertEquals(6, d.uniqueIpsNow)
+        assertEquals(3, d.uniqueIpsUsers)
+        assertEquals(listOf(bobId, aliceId, erinId), d.onlineIps.map { it.id })
+        assertEquals(listOf(4, 3, 0), d.onlineIps.map { it.ipsNow })
+        assertTrue(d.onlineIps.all { !it.blocked && it.role != "owner" })
+    }
+
+    private suspend fun Harness.deviceId(userId: String, kind: String): String =
+        ctx.db.run { it.one("SELECT id FROM devices WHERE user_id=?::uuid AND kind=? AND removed_at IS NULL ORDER BY created_at", userId, kind)!!.str("id") }
+
+    private suspend fun Harness.touch(deviceId: String, at: Instant) {
+        ctx.db.run { it.exec("UPDATE tunnels SET last_seen_at=? WHERE device_id=?::uuid", at, deviceId) }
+    }
+
+    private suspend fun Harness.clientIp(deviceId: String, ip: String, at: Instant) {
+        ctx.db.run {
+            it.exec(
+                "INSERT INTO client_ips (device_id, ip, first_seen, last_seen) VALUES (?::uuid,?,?,?)",
+                deviceId, ip, at, at,
+            )
+        }
     }
 }

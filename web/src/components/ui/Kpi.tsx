@@ -7,15 +7,43 @@ export interface KpiItem {
   value: ReactNode;
   /** A line under the number; kept even when empty, so the tiles of a row line up. */
   note?: ReactNode;
+  /** When set, the tile scrolls to this element on the same page. */
+  scrollTo?: string;
 }
 
-/** .kpi: a number tile with its label and a note line. */
-export function KpiTile({ label, value, note }: KpiItem) {
+function KpiBody({ label, value, note }: KpiItem) {
   return (
-    <Card className="flex flex-col p-4">
+    <>
       <div className="text-[13px] text-muted">{label}</div>
       <div className="mt-1 text-2xl font-extrabold leading-tight tracking-tight text-ink-heading tnum">{value}</div>
       <div className="mt-0.5 min-h-[1.25rem] text-xs text-muted">{note}</div>
+    </>
+  );
+}
+
+/** .kpi: a number tile with its label and a note line. */
+export function KpiTile({ label, value, note, scrollTo }: KpiItem) {
+  if (!scrollTo) {
+    return (
+      <Card className="flex flex-col p-4">
+        <KpiBody label={label} value={value} note={note} />
+      </Card>
+    );
+  }
+  return (
+    <Card className="flex flex-col p-0">
+      <button
+        type="button"
+        className="flex w-full flex-col p-4 text-left"
+        onClick={() => {
+          const el = document.getElementById(scrollTo);
+          if (!el?.scrollIntoView) return;
+          const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+          el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+        }}
+      >
+        <KpiBody label={label} value={value} note={note} />
+      </button>
     </Card>
   );
 }
