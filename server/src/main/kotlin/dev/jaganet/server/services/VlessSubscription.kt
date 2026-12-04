@@ -180,6 +180,18 @@ object VlessSubscription {
         return list.zip(VlessLocations.unique(list.map { it.second })) { t, n -> t.copy(second = n) }
     }
 
+    /**
+     * The members of the Xray configs' leastPing group: every variant (any transport, XHTTP
+     * included) of the balancing entries; without an entry, the Vision (TCP) variants of every
+     * location, as before.
+     */
+    internal fun balanced(locations: List<VlessLocation>, lang: Lang): List<Triple<String, String, Vless.Variant>> {
+        val entries = locations.filter { it.entry }
+        if (entries.isEmpty()) return tcp(locations, lang)
+        val list = entries.flatMap { l -> l.named(lang).map { Triple(l.params.uuid, it.second, it.first) } }
+        return list.zip(VlessLocations.unique(list.map { it.second })) { t, n -> t.copy(second = n) }
+    }
+
     /** False when no location has a Vision (TCP) link: then the profiles would be empty, and the base64 list is sent. */
     fun hasGroups(locations: List<VlessLocation>): Boolean = locations.any { l -> l.params.variants.any { it.transport == Vless.TCP } }
 
