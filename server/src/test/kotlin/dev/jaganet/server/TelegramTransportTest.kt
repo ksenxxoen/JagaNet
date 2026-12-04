@@ -43,6 +43,13 @@ class StubBotApi(private val token: String) : AutoCloseable {
     val pending = CopyOnWriteArrayList<JsonObject>()
     /** sendMessage answers 429 this many times first. */
     val tooMany = AtomicInteger(0)
+    /** The next N requests of a method get no answer for [hangMs] (a stuck gateway). */
+    val hang = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
+    @Volatile var hangMs = 5_000L
+    /** getUpdates answers 502 this many times first. */
+    val badGateway = AtomicInteger(0)
+    /** When each call arrived (ms since the epoch), for timing checks. */
+    val times = CopyOnWriteArrayList<Pair<String, Long>>()
     @Volatile var webhookUrl = ""
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { ex ->
@@ -54,6 +61,13 @@ class StubBotApi(private val token: String) : AutoCloseable {
                 401 to """{"ok":false,"error_code":401,"description":"Unauthorized"}"""
             } else {
                 calls += method to params
+                times += method to System.currentTimeMillis()
+                if ((hang[method]?.getAndDecrement() ?: 0) > 0) Thread.sleep(hangMs)
+                if (method == "getUpdates" && badGateway.getAndDecrement() > 0) {
+                    val b = "<html>502</html>".toByteArray()
+                    ex.sendResponseHeaders(502, b.size.toLong()); ex.responseBody.use { it.write(b) }
+                    return@createContext
+                }
                 when (method) {
                     "getMe" -> 200 to """{"ok":true,"result":{"id":1,"is_bot":true,"username":"stub_bot"}}"""
                     "getUpdates" -> {
@@ -72,6 +86,8 @@ class StubBotApi(private val token: String) : AutoCloseable {
             ex.sendResponseHeaders(status, bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
         }
+        // Requests in parallel, as a real server: a hung one must not hold the others.
+        executor = java.util.concurrent.Executors.newCachedThreadPool()
         start()
     }
     val url = "http://127.0.0.1:${server.address.port}"
@@ -81,6 +97,56 @@ class StubBotApi(private val token: String) : AutoCloseable {
 
 class TelegramTransportTest {
     private val token = "777:STUB-token"
+    private val fast = dev.jaganet.server.telegram.TelegramTiming(
+        call = java.time.Duration.ofSeconds(1), hedgeAfter = java.time.Duration.ofMillis(300), retryPause = java.time.Duration.ofMillis(50),
+    )
+
+    @Test fun `a slow edit gets a second request and the first answer wins`() = kotlinx.coroutines.runBlocking {
+        StubBotApi(token).use { stub ->
+            val api = HttpTelegramApi(token, TelegramConfig(apiUrl = stub.url), fast)
+            stub.hang["editMessageText"] = AtomicInteger(1)
+            val t0 = System.nanoTime()
+            api.call("editMessageText", buildJsonObject { put("chat_id", 1); put("message_id", 2); put("text", "x") })
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue(ms < 900, "took $ms ms")
+            assertEquals(2, stub.sent("editMessageText").size)
+        }
+    }
+
+    @Test fun `a UI call gives up within its budget, and a message is never sent twice`() = kotlinx.coroutines.runBlocking {
+        StubBotApi(token).use { stub ->
+            val api = HttpTelegramApi(token, TelegramConfig(apiUrl = stub.url), fast)
+            stub.hang["editMessageText"] = AtomicInteger(10)
+            var t0 = System.nanoTime()
+            val e = runCatching { api.call("editMessageText", buildJsonObject { put("chat_id", 1); put("message_id", 2); put("text", "x") }) }.exceptionOrNull()
+            assertTrue(e is TelegramException && e.timeout, e.toString())
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 2_000, "edit budget")
+
+            stub.hang["sendMessage"] = AtomicInteger(10)
+            t0 = System.nanoTime()
+            val e2 = runCatching { api.call("sendMessage", buildJsonObject { put("chat_id", 1); put("text", "x") }) }.exceptionOrNull()
+            assertTrue(e2 is TelegramException && e2.timeout, e2.toString())
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 2_000, "send budget")
+            assertEquals(1, stub.sent("sendMessage").size, "a timed-out message is not repeated")
+        }
+    }
+
+    @Test fun `after a failed getUpdates the next one comes in about a second`() = harness {
+        StubBotApi(token).use { stub ->
+            val cfg = TelegramConfig(apiUrl = stub.url)
+            val api = HttpTelegramApi(token, cfg, fast)
+            val bot = TelegramBot(services, api)
+            stub.badGateway.set(1)
+            TelegramRunner(bot, api, cfg, services, pollTimeout = 0).run("unused", maxPolls = 2)
+            val polls = stub.times.filter { it.first == "getUpdates" }.map { it.second }
+            assertEquals(2, polls.size)
+            val gap = polls[1] - polls[0]
+            assertTrue(gap in 800..2_500, "retried after $gap ms")
+            assertEquals(1, bot.metrics.snapshot().errors)
+            assertEquals(1_000L, TelegramRunner.backoff(1))
+            assertEquals(60_000L, TelegramRunner.backoff(20))
+        }
+    }
 
     @Test fun `long polling against a stub Bot API answers a user`() = harness {
         StubBotApi(token).use { stub ->
@@ -92,15 +158,15 @@ class TelegramTransportTest {
             assertEquals("stub_bot", bot.username)
             assertTrue(stub.sent("deleteWebhook").isNotEmpty(), "a webhook left over would block polling")
             assertTrue(stub.sent("setMyCommands").isNotEmpty())
+            // A new user: the welcome with the «Меню» keyboard, then the menu with its buttons. No edits, no deletes.
             val replies = stub.sent("sendMessage")
-            assertEquals(1, replies.size)
+            assertEquals(2, replies.size)
             assertTrue(replies.all { it["chat_id"]!!.jsonPrimitive.content == "33" })
             assertTrue("Меню" in replies[0]["reply_markup"].toString())
-            assertTrue("Ключи и подключения" !in replies[0]["reply_markup"].toString())
-            val edited = stub.sent("editMessageText").single()
-            assertEquals("33", edited["chat_id"]!!.jsonPrimitive.content)
-            assertTrue("Ключи и подключения" in edited["reply_markup"].toString())
-            assertTrue("Оплата" in edited["reply_markup"].toString() || "pay" in edited["reply_markup"].toString(), edited["reply_markup"].toString())
+            assertTrue("Подключить VPN" !in replies[0]["reply_markup"].toString())
+            assertTrue("Подключить VPN" in replies[1]["reply_markup"].toString())
+            assertTrue("\"pay\"" in replies[1]["reply_markup"].toString(), replies[1]["reply_markup"].toString())
+            assertTrue(stub.sent("editMessageText").isEmpty() && stub.sent("deleteMessage").isEmpty())
             assertTrue(bot.lastPollOk != null)
         }
     }

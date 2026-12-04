@@ -23,6 +23,11 @@ internal val monitorStrings: List<S> = listOf(
     S("Running, {peers} devices, {online} online now", "Работает, устройств {peers}, сейчас в сети {online}", "Läuft, {peers} Geräte, {online} jetzt online"),
     S("The VPN interface doesn't answer", "VPN-интерфейс не отвечает", "Die VPN-Schnittstelle antwortet nicht"),
     S("Working", "Работает", "Funktioniert"),
+    S(
+        "Working, answers in {p50} ms (p95 {p95} ms), Bot API p95 {api} ms, in an hour {errors} errors and {timeouts} timeouts",
+        "Работает, ответ за {p50} мс (p95 {p95} мс), Bot API p95 {api} мс, за час ошибок {errors}, таймаутов {timeouts}",
+        "Funktioniert, Antwort in {p50} ms (p95 {p95} ms), Bot API p95 {api} ms, in einer Stunde {errors} Fehler und {timeouts} Timeouts",
+    ),
     S("The database doesn't answer", "База данных не отвечает", "Die Datenbank antwortet nicht"),
     S("Opens", "Открывается", "Erreichbar"),
     S("The website doesn't open", "Сайт не открывается", "Die Website ist nicht erreichbar"),

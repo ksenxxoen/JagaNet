@@ -27,6 +27,10 @@ data class TelegramConfig(
     val communityUrl: String? = null,
     /** The status card in the chat (issue #140, Bot API 10.4 widgets): [WIDGET_OFF] (default), [WIDGET_OWNER] (the owner only) or [WIDGET_ALL]. */
     val widget: String = WIDGET_OFF,
+    /** The project's news (issue #160): the «Новости» button of the main menu. Null = no button. */
+    val newsUrl: String? = null,
+    /** A support account or page (issue #160): «Поддержка» opens it instead of the support chat inside the bot. Null = inside the bot. */
+    val supportUrl: String? = null,
 ) {
     val webhook get() = mode == WEBHOOK
 
@@ -66,6 +70,8 @@ data class TelegramConfig(
                 miniAppUrl = v("TELEGRAM_MINIAPP_URL")?.trimEnd('/'),
                 communityUrl = communityUrl(v("TELEGRAM_COMMUNITY_URL")),
                 widget = widget(v("TELEGRAM_WIDGET")),
+                newsUrl = httpsUrl("TELEGRAM_NEWS_URL", v("TELEGRAM_NEWS_URL")),
+                supportUrl = httpsUrl("TELEGRAM_SUPPORT_URL", v("TELEGRAM_SUPPORT_URL")),
             )
         }
 
@@ -75,6 +81,14 @@ data class TelegramConfig(
             if (v in setOf(WIDGET_OFF, WIDGET_OWNER, WIDGET_ALL)) return v
             org.slf4j.LoggerFactory.getLogger("telegram").warn("TELEGRAM_WIDGET ignored: it must be off, owner or all")
             return WIDGET_OFF
+        }
+
+        /** Any https:// address without spaces; anything else is ignored with a warning (never a crash). */
+        fun httpsUrl(name: String, raw: String?): String? {
+            val url = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val ok = Regex("^https://[^\\s/]+\\S*$", RegexOption.IGNORE_CASE).matches(url)
+            if (!ok) org.slf4j.LoggerFactory.getLogger("telegram").warn("$name ignored: it must be an https:// link")
+            return url.takeIf { ok }
         }
 
         /** Only https://t.me/... or https://telegram.me/...; anything else is ignored with a warning (never a crash). */
