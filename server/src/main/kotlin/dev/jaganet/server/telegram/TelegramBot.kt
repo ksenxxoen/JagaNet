@@ -1,6 +1,7 @@
 package dev.jaganet.server.telegram
 
 import dev.jaganet.api.AccessKey
+import dev.jaganet.api.Entitlement
 import dev.jaganet.api.Format
 import dev.jaganet.api.PlanId
 import dev.jaganet.api.ReferralPeriod
@@ -17,7 +18,9 @@ import dev.jaganet.server.services.Order
 import dev.jaganet.server.services.PaidListener
 import dev.jaganet.server.services.VlessLinks
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -36,14 +39,21 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
-/** One button: opens a URL, opens the mini app at [webApp] (issue #87), or sends callback [data] back to the bot. */
-data class Btn(val text: String, val data: String? = null, val url: String? = null, val webApp: String? = null)
+/**
+ * One button: opens a URL, opens the mini app at [webApp] (issue #87), copies [copy] to the clipboard
+ * (issue #160), or sends callback [data] back to the bot.
+ */
+data class Btn(val text: String, val data: String? = null, val url: String? = null, val webApp: String? = null, val copy: String? = null)
 
-/** Who we are talking to: their account, chat and language. */
-class Who(val userId: String, val chat: Long, val lang: Lang, val tgId: Long = chat, val editMessageId: Long? = null) {
+/**
+ * Who we are talking to: their account, chat and language. [editMessageId] is the message they
+ * tapped, [editMedia] whether it is a picture (then only its caption or picture can be edited).
+ */
+class Who(val userId: String, val chat: Long, val lang: Lang, val tgId: Long = chat, val editMessageId: Long? = null, val editMedia: Boolean = false) {
     fun t(en: String, vararg args: Pair<String, Any?>) = I18n.tr(lang, en, *args)
     fun tp(n: Number, forms: String, vararg args: Pair<String, Any?>) = I18n.plural(lang, n.toLong(), forms, *args)
-    fun editing(messageId: Long?) = Who(userId, chat, lang, tgId, messageId)
+    fun editing(messageId: Long?, media: Boolean = false) = Who(userId, chat, lang, tgId, messageId, media)
+    fun withLang(l: Lang) = Who(userId, chat, l, tgId, editMessageId, editMedia)
 }
 
 /**
@@ -56,9 +66,21 @@ class Who(val userId: String, val chat: Long, val lang: Lang, val tgId: Long = c
  * failures stay inside the bot and never reach the panel's own requests. [scope] runs work that
  * other parts of the panel trigger (a payment) in the background; null = inline (tests).
  */
-class TelegramBot(private val s: Services, private val api: TelegramApi, private val scope: CoroutineScope? = null) {
+class TelegramBot(
+    private val s: Services,
+    rawApi: TelegramApi,
+    private val scope: CoroutineScope? = null,
+    /** The banners and the welcome animation; tests pass their own files. */
+    val media: BotMedia = BotMedia(s.ctx),
+) {
     private val log = LoggerFactory.getLogger("telegram")
     private val ctx = s.ctx
+    /** Speed of the Bot API and of answering (issue #160), for the monitoring page. */
+    val metrics = BotMetrics({ ctx.now() })
+    private val api: TelegramApi = MeteredTelegramApi(rawApi, metrics)
+    /** What the menu shows about a user, for a few seconds (issue #160); dropped on payments, admin changes and devices. */
+    private val accountCache = TtlCache<String, Account>(java.time.Duration.ofSeconds(15))
+    private val tariffCache = TtlCache<Lang, List<Tariff>>(java.time.Duration.ofSeconds(20))
     val accounts = TelegramAccounts(ctx, s.auth, s.tunnels)
     @Volatile var username: String? = null
         internal set
@@ -68,22 +90,53 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
 
     /** Telegram users who pressed Support: their next messages go to the support chat, until this time. */
     private val supportMode = ConcurrentHashMap<Long, Instant>()
-    /** Last navigation message in each chat, so taps can edit it instead of sending a new one. */
-    private val lastNav = ConcurrentHashMap<Long, Long>()
-    /** Chats that already have the single «Меню» reply keyboard in this process. */
-    private val keyboardReady = ConcurrentHashMap.newKeySet<Long>()
+    /** Last navigation message in each chat (and whether it is a picture), so taps can edit it instead of sending a new one. */
+    private val lastNav = ConcurrentHashMap<Long, Nav>()
+    /** Users whose chat has the «Меню» reply keyboard (also kept in users.tg_keyboard_at). */
+    private val keyboardReady = ConcurrentHashMap.newKeySet<String>()
+
+    private data class Nav(val id: Long, val media: Boolean)
 
     init {
         s.payments.listeners.add(PaidListener { order, key, until -> background { onPaid(order, key, until) } })
     }
 
-    private suspend fun background(block: suspend () -> Unit) {
+    /** Work other parts of the panel trigger; [lowPriority] goes through the background connections ([BackgroundWork]). */
+    private suspend fun background(lowPriority: Boolean = false, block: suspend () -> Unit) {
         val sc = scope
         if (sc == null) {
-            runCatching { block() }.onFailure { log.warn("telegram: ${it.message}") }
+            runCatching { if (lowPriority) withContext(BackgroundWork) { block() } else block() }.onFailure { log.warn("telegram: ${it.message}") }
             return
         }
-        sc.launch { runCatching { block() }.onFailure { log.warn("telegram: ${it.message}") } }
+        sc.launch(if (lowPriority) BackgroundWork else kotlin.coroutines.EmptyCoroutineContext) { runCatching { block() }.onFailure { log.warn("telegram: ${it.message}") } }
+    }
+
+    /**
+     * Starts [block] right here and lets the caller go on as soon as it waits for the network:
+     * answering a tap or deleting an old message never delays the next screen. Failures are only logged.
+     */
+    private suspend fun detach(block: suspend () -> Unit) {
+        val sc = scope
+        if (sc == null) {
+            // Tests: inline, so what they check has happened.
+            runCatching { block() }.onFailure { log.debug("telegram: ${it.message}") }
+            return
+        }
+        sc.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { block() }.onFailure { log.debug("telegram: ${it.message}") }
+        }
+    }
+
+    /** Drops what the menu remembers about [userId]: after a payment, an admin change, a device change. */
+    fun invalidate(userId: String) = accountCache.invalidate(userId)
+
+    /** The admin changed the tariffs. */
+    fun tariffsChanged() = tariffCache.clear()
+
+    /** A tap skipped because a newer one came (see [ChatLanes]): only stop its spinner. */
+    suspend fun answerStale(update: JsonObject) {
+        val id = update["callback_query"]?.jsonObject?.get("id")?.jsonPrimitive?.content ?: return
+        api.call("answerCallbackQuery", buildJsonObject { put("callback_query_id", id) })
     }
 
     /** getMe and the command menu. Throws when Telegram can't be reached (the runtime retries). */
@@ -133,14 +186,20 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
 
     suspend fun handle(update: JsonObject) {
         val started = System.nanoTime()
+        val trace = UpdateTrace()
         try {
             lastPollOk = ctx.now()
-            update["message"]?.jsonObject?.let { onMessage(it) }
-            update["callback_query"]?.jsonObject?.let { onCallback(it) }
-            update["widget_query"]?.jsonObject?.let { onWidgetQuery(it) }
+            withContext(trace) {
+                update["message"]?.jsonObject?.let { onMessage(it) }
+                update["callback_query"]?.jsonObject?.let { onCallback(it) }
+                update["widget_query"]?.jsonObject?.let { onWidgetQuery(it) }
+            }
         } finally {
             val ms = (System.nanoTime() - started) / 1_000_000L
-            if (ms >= 1_000) log.warn("update handled in {} ms", ms) else log.debug("update handled in {} ms", ms)
+            metrics.update(ms, trace.slowest)
+            // The slowest Bot API call says where the time went (method and ms only: no token, no chat).
+            if (ms >= 1_000) log.warn("update handled in {} ms, slowest call: {}", ms, trace.slowest ?: "none")
+            else log.debug("update handled in {} ms", ms)
         }
     }
 
@@ -188,15 +247,15 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         when (cmd) {
             "/start" -> when (arg.lowercase()) {
                 StartPayload.LOGIN -> loginAction(who)
-                StartPayload.KEYS -> keysAction(who)
+                StartPayload.KEYS -> connectAction(who)
                 StartPayload.PAY -> payAction(who)
                 StartPayload.SUPPORT -> supportAction(who)
                 StartPayload.DEVICES -> devicesAction(who)
-                else -> menu(who, refreshKeyboard = true)
+                else -> startAction(who)
             }
             "/menu" -> menu(who)
             "/help" -> helpAction(who)
-            "/keys", "/key" -> keysAction(who)
+            "/keys", "/key" -> connectAction(who)
             "/pay", "/buy" -> payAction(who)
             "/devices" -> devicesAction(who)
             "/support" -> supportAction(who)
@@ -212,12 +271,16 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     }
 
     private suspend fun onCallback(q: JsonObject) {
-        runCatching { api.call("answerCallbackQuery", buildJsonObject { put("callback_query_id", q["id"]!!.jsonPrimitive.content) }) }
+        // Stop the button's spinner at once, without waiting for the answer (issue #160): the screen
+        // below is drawn meanwhile, and a lost answer only leaves the spinner a little longer.
+        val queryId = q["id"]!!.jsonPrimitive.content
+        detach { api.call("answerCallbackQuery", buildJsonObject { put("callback_query_id", queryId) }) }
         val from = q["from"]!!.jsonObject
         val msg = q["message"]?.jsonObject
         val chat = msg?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.long ?: from["id"]!!.jsonPrimitive.long
         val tg = tgUser(from)
-        val who = who(tg, chat).editing(msg?.get("message_id")?.jsonPrimitive?.longOrNull)
+        val picture = msg != null && listOf("photo", "animation", "video", "document").any { msg[it] != null }
+        val who = who(tg, chat).editing(msg?.get("message_id")?.jsonPrimitive?.longOrNull, picture)
         val data = q["data"]?.jsonPrimitive?.content.orEmpty()
         if (isBlocked(who) && data != "support") return blockedNotice(who)
         if (data != "support") supportMode.remove(tg.id)
@@ -225,7 +288,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
             data.startsWith("lang:") -> {
                 val lang = Lang.of(data.removePrefix("lang:")) ?: Lang.DEFAULT
                 ctx.db.run { it.exec("UPDATE users SET lang=? WHERE id=?::uuid", lang.code, who.userId) }
-                menu(Who(who.userId, chat, lang, tg.id, who.editMessageId))
+                menu(who.withLang(lang))
             }
             data.startsWith("buy:") -> buyAction(who, data.removePrefix("buy:"))
             data.startsWith("del:") -> deleteAsk(who, data.removePrefix("del:"))
@@ -237,9 +300,10 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     /** Opens a screen by callback data or a reply-keyboard tap. Unknown data shows the main menu. */
     private suspend fun open(u: Who, data: String) {
         when {
-            data == "section:keys" -> keysSection(u)
+            // "section:keys", "keys" and "key": buttons of older messages still in chats.
+            data == "connect" || data == "section:keys" || data == "keys" || data == "key" -> connectAction(u)
+            data == "qr" -> qrAction(u)
             data == "section:settings" -> settingsSection(u)
-            data == "keys" || data == "key" -> keysAction(u)
             data == "pay" -> payAction(u)
             data == "devices" -> devicesAction(u)
             data == "notify" -> notifyAction(u)
@@ -260,36 +324,109 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
 
     /* ---------------- menu ---------------- */
 
-    private suspend fun menu(u: Who, head: String? = null, refreshKeyboard: Boolean = false) {
-        val until = proUntil(u.userId)
-        val text = buildString {
-            head?.let { appendLine(it); appendLine() }
-            appendLine(u.t("Boop VPN is fast and secure. It encrypts all your traffic."))
-            appendLine()
-            append(if (until != null) "✅ " + u.t("Subscription active until {date}.", "date" to Format.date(until.toString(), u.lang)) else u.t("No active subscription."))
-        }
-        val active = until != null
-        val needKeyboard = refreshKeyboard || !keyboardReady.contains(u.chat)
-        if (sendCard(u, text, active)) {
-            if (needKeyboard) installReplyKeyboard(u)
-            return
-        }
-        val buttons = mainButtons(u, active)
-        if (needKeyboard) showWithKeyboard(u, text, buttons)
-        else show(u, text, buttons)
+    /**
+     * Bare /start (or a referral link): the welcome once for someone new to the bot, then the menu
+     * as a new message at the bottom of the chat (the previous menu is removed in the background).
+     */
+    private suspend fun startAction(u: Who) {
+        welcomeOnce(u)
+        menu(u, fresh = true)
     }
 
     /**
-     * The main menu: one buy / extend button, then the sections. That button starts the order flow.
-     * The gift entry is only shown while rewards are on (or for referral admins).
+     * The welcome (issue #160): the animation with its caption the first time someone opens the
+     * bot, never again (users.tg_welcomed_at; people who used the bot before the redesign are
+     * marked by the migration). It carries the «Меню» keyboard, so a new chat needs no extra message
+     * for it. Without the animation file the same text goes as a message.
      */
-    private suspend fun mainButtons(u: Who, active: Boolean): List<List<Btn>> = buildList {
-        add(listOf(Btn("💳 " + (if (active) u.t("Extend") else u.t("Buy a subscription")), "pay")))
-        add(listOf(Btn("🔑 " + u.t("Keys and connections"), "section:keys")))
-        add(listOf(Btn("⚙️ " + u.t("Settings"), "section:settings")))
-        add(listOf(Btn("🆘 " + u.t("Help"), "help")))
-        if (invitesFor(u.userId)) add(listOf(Btn("🎁 " + u.t("Get 14 days free"), "invite")))
+    private suspend fun welcomeOnce(u: Who) {
+        val first = ctx.db.run {
+            it.one("UPDATE users SET tg_welcomed_at=? WHERE id=?::uuid AND tg_welcomed_at IS NULL RETURNING 1 AS one", ctx.now(), u.userId)
+        } != null
+        if (!first) return
+        val text = welcomeText(u)
+        try {
+            val ref = media.ref(BotMedia.WELCOME)
+            if (ref != null && text.length <= CAPTION_MAX) sendMedia(u, ref, text, menuKeyboard(u))
+            else api.call("sendMessage", buildJsonObject {
+                put("chat_id", u.chat); put("text", text)
+                put("link_preview_options", buildJsonObject { put("is_disabled", true) })
+                put("reply_markup", menuKeyboard(u))
+            })
+            keyboardInstalled(u)
+        } catch (e: TelegramException) {
+            if (e.chatGone) throw e
+            log.warn("telegram: welcome not sent: ${e.message}")
+        }
     }
+
+    private fun welcomeText(u: Who) = buildString {
+        appendLine(u.t("BoopVPN is a fast, stable and easy VPN. Connect in a few seconds and try it for free!"))
+        appendLine()
+        appendLine("🚀 " + u.t("High speed"))
+        appendLine("🌍 " + u.t("Access to all websites"))
+        appendLine("🎥 " + u.t("YouTube in 8K without ads"))
+        ctx.live.plans.freeDays.takeIf { it > 0 }?.let { appendLine("🎁 " + u.t("Trial {days} free", "days" to u.tp(it, "{n} day|{n} days"))) }
+        rewardDays()?.let { appendLine("👫 " + u.t("+{days} for each friend", "days" to u.tp(it, "{n} day|{n} days"))) }
+        appendLine()
+        append(u.t("Start the bot with /start"))
+    }
+
+    /**
+     * The main menu (issue #160): what the subscription is (plan, traffic, devices, until when) and
+     * the buttons. [fresh] sends it as a new message (/start), else it replaces the screen the user tapped.
+     */
+    private suspend fun menu(u: Who, head: String? = null, fresh: Boolean = false) {
+        val acc = account(u.userId)
+        val text = menuText(u, acc, head)
+        if (sendCard(u, text)) return ensureKeyboard(u)
+        val buttons = mainButtons(u)
+        if (fresh) showNew(u, text, buttons, BotMedia.MENU) else show(u, text, buttons, BotMedia.MENU)
+        ensureKeyboard(u)
+    }
+
+    private fun menuText(u: Who, a: Account, head: String?): String = buildString {
+        head?.let { appendLine(it); appendLine() }
+        val e = a.ent
+        val pro = e.plan == PlanId.PRO
+        appendLine("📦 " + u.t("Subscription info"))
+        appendLine("💎 " + u.t("Plan: {plan}", "plan" to if (pro) "Pro" else u.t("Trial")))
+        val limit = e.monthlyDataLimitBytes
+        appendLine("📊 " + u.t("Traffic: {used} / {limit}", "used" to gb(a.usage, u.lang), "limit" to (limit?.let { gb(it, u.lang) } ?: u.t("unlimited"))))
+        appendLine("📱 " + u.t("Devices: {used} of {limit}", "used" to a.devices, "limit" to e.deviceLimit))
+        appendLine()
+        append(
+            when {
+                pro -> "✅ " + u.t("Subscription active until {date}.", "date" to Format.date(a.proUntil.toString(), u.lang))
+                e.freeEnded -> "⛔ " + u.t("The trial has ended.")
+                e.expiresAt != null -> "🎁 " + u.t("Trial until {date}.", "date" to Format.date(e.expiresAt, u.lang))
+                else -> u.t("Subscription is not active.")
+            },
+        )
+    }
+
+    /** "12,3 ГБ": gigabytes with one decimal, as in the design. */
+    private fun gb(bytes: Long, lang: Lang): String {
+        val tenths = Math.round(bytes / 1e8)
+        return "${tenths / 10}${if (lang == Lang.EN) "." else ","}${tenths % 10} " + (if (lang == Lang.RU) "ГБ" else "GB")
+    }
+
+    /**
+     * The main menu's buttons: connect, pay (the order flow starts here), the website and the news,
+     * settings and help, and the invite entry while invite rewards are on.
+     */
+    private fun mainButtons(u: Who): List<List<Btn>> = buildList {
+        add(listOf(Btn("🔑 " + u.t("Connect VPN"), "connect")))
+        add(listOf(Btn("💳 " + u.t("Extend subscription"), "pay")))
+        add(listOfNotNull(Btn("🌐 " + u.t("Website"), url = siteUrl(u)), ctx.cfg.telegram.newsUrl?.let { Btn("📰 " + u.t("News"), url = it) }))
+        add(listOf(Btn("⚙️ " + u.t("Settings"), "section:settings"), Btn("🆘 " + u.t("Help"), "help")))
+        rewardDays()?.let { add(listOf(Btn("🎁 " + u.tp(it, "Get {n} day free|Get {n} days free"), "invite"))) }
+    }
+
+    private fun siteUrl(u: Who) = "${ctx.cfg.publicUrl.trimEnd('/')}/?lang=${u.lang.code}"
+
+    /** Days a friend brings, or null while invite rewards are off (then no invite button and no line about it). */
+    private fun rewardDays(): Int? = ctx.live.referralRewards.takeIf { it.enabled }?.days
 
     /** Persistent reply keyboard: only «Меню», which reopens the main menu. */
     private fun menuKeyboard(u: Who) = buildJsonObject {
@@ -298,52 +435,44 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         put("is_persistent", true)
     }
 
-    /**
-     * Installs the persistent «Меню» keyboard without leaving a hint message in the chat:
-     * the installer message is deleted; the keyboard stays.
-     */
-    private suspend fun installReplyKeyboard(u: Who) {
-        val result = runCatching {
-            api.call("sendMessage", buildJsonObject {
-                put("chat_id", u.chat)
-                put("text", u.t("Menu"))
-                put("reply_markup", menuKeyboard(u))
-            })
-        }.getOrNull()
-        keyboardReady.add(u.chat)
-        val id = result?.let { messageId(it) } ?: return
-        runCatching { api.call("deleteMessage", buildJsonObject { put("chat_id", u.chat); put("message_id", id) }) }
+    private suspend fun keyboardInstalled(u: Who) {
+        keyboardReady += u.userId
+        ctx.db.run { it.exec("UPDATE users SET tg_keyboard_at=? WHERE id=?::uuid", ctx.now(), u.userId) }
     }
 
     /**
-     * Shows [text] with inline buttons and installs the reply keyboard in one visible message:
-     * send with the reply keyboard, then edit the same message to attach the inline buttons.
+     * The «Меню» keyboard, once per chat (users.tg_keyboard_at, issue #160): a message that carries it
+     * and is deleted right away (the keyboard stays). In the background: the menu never waits for it.
      */
-    private suspend fun showWithKeyboard(u: Who, text: String, buttons: List<List<Btn>>) {
-        val previous = lastNav[u.chat]
-        val result = api.call("sendMessage", buildJsonObject {
-            put("chat_id", u.chat); put("text", text)
-            put("link_preview_options", buildJsonObject { put("is_disabled", true) })
-            put("reply_markup", menuKeyboard(u))
-        })
-        keyboardReady.add(u.chat)
-        val id = messageId(result)
-        if (id != null && editMessage(u, id, text, buttons)) {
-            if (previous != null && previous != id) {
-                runCatching { api.call("deleteMessage", buildJsonObject { put("chat_id", u.chat); put("message_id", previous) }) }
-            }
+    private suspend fun ensureKeyboard(u: Who) {
+        if (u.userId in keyboardReady) return
+        if (ctx.db.run { it.one("SELECT tg_keyboard_at FROM users WHERE id=?::uuid", u.userId) }?.get("tg_keyboard_at") != null) {
+            keyboardReady += u.userId
             return
         }
-        if (id != null) runCatching { api.call("deleteMessage", buildJsonObject { put("chat_id", u.chat); put("message_id", id) }) }
-        show(u, text, buttons)
+        keyboardReady += u.userId
+        detach {
+            val result = try {
+                api.call("sendMessage", buildJsonObject {
+                    put("chat_id", u.chat)
+                    put("text", u.t("Menu"))
+                    put("reply_markup", menuKeyboard(u))
+                })
+            } catch (e: TelegramException) {
+                keyboardReady -= u.userId
+                throw e
+            }
+            messageId(result)?.let { id -> runCatching { api.call("deleteMessage", buildJsonObject { put("chat_id", u.chat); put("message_id", id) }) } }
+            keyboardInstalled(u)
+        }
     }
 
-    /** A reply-keyboard tap: "menu", a stale section label from the old keyboard, or null if this is ordinary text. */
+    /** A reply-keyboard tap: "menu", a section label from an older keyboard, or null if this is ordinary text. */
     private fun replyTap(text: String): String? {
         if (Lang.entries.any { I18n.tr(it, "Menu") == text }) return "menu"
         fun match(en: String, emoji: String) = Lang.entries.any { "$emoji " + I18n.tr(it, en) == text }
         return when {
-            match("Keys and connections", "🔑") -> "section:keys"
+            match("Keys and connections", "🔑") || match("Connect VPN", "🔑") -> "connect"
             match("Settings", "⚙️") -> "section:settings"
             match("Help", "🆘") -> "help"
             match("Get 14 days free", "🎁") -> "invite"
@@ -352,50 +481,66 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     }
 
     private fun backButtons(u: Who, to: String = "menu") = listOf(listOf(Btn("⬅️ " + when (to) {
-        "section:keys" -> u.t("Keys and connections")
+        "connect" -> u.t("Connect VPN")
         "section:settings" -> u.t("Settings")
         "help" -> u.t("Help")
         else -> u.t("Menu")
     }, to)))
 
-    /** Optional photo for a menu section. Reserved for later; unused while no file is configured. */
-    private fun sectionImage(@Suppress("UNUSED_PARAMETER") section: String): Upload? = null
+    /** «Поддержка»: TELEGRAM_SUPPORT_URL when it is set, else the support chat inside the bot. */
+    private fun supportBtn(u: Who, label: String) =
+        ctx.cfg.telegram.supportUrl?.let { Btn(label, url = it) } ?: Btn(label, "support")
 
-    private suspend fun sendSection(u: Who, section: String, text: String, buttons: List<List<Btn>>) {
-        val photo = sectionImage(section)
-        if (photo != null) {
-            api.call(
-                "sendPhoto",
-                buildJsonObject {
-                    put("chat_id", u.chat)
-                    put("caption", text)
-                    put("reply_markup", keyboard(buttons))
-                },
-                photo,
-            )
-        } else {
-            show(u, text, buttons)
+    /**
+     * «Подключить VPN» (issue #160): the subscription link in the screen itself, how to connect, and
+     * buttons to copy the key and to get its QR code (sent only when asked). Devices and the app
+     * are one tap away from here. Without VLESS nodes: the AmneziaWG key as before.
+     */
+    private suspend fun connectAction(u: Who) {
+        runCatching { s.vlessKeys.ensureFor(u.userId) }.onFailure { log.warn("VLESS key for ${u.userId}: ${it.message}") }
+        val v = s.vlessKeys.links(u.userId)
+        if (v == null || v.links.isEmpty()) return keysAction(u)
+        val sub = subscriptionUrl(v)
+        val text = buildString {
+            appendLine("🔑 " + u.t("Your subscription link"))
+            appendLine(sub)
+            appendLine()
+            appendLine("🔗 " + u.t("How to connect"))
+            appendLine(u.t("1. Install Happ, Incy, Hiddify or v2RayTun from the App Store or Google Play."))
+            appendLine(u.t("2. Add the link in the app with + and Import from clipboard, or scan the QR code."))
+            appendLine(u.t("3. Connect."))
+            appendLine()
+            append("⚠️ " + u.t("Keep the link private. Anyone who has it uses your subscription."))
         }
+        val buttons = listOf(
+            listOf(Btn("📋 " + u.t("Copy key"), copy = sub), Btn("🔳 " + u.t("Open QR code"), "qr")),
+            listOf(Btn("📱 " + u.t("Devices"), "devices"), Btn("📲 " + u.t("Get the app"), "app")),
+            listOf(supportBtn(u, "💬 " + u.t("Write to support"))),
+        ) + backButtons(u)
+        show(u, text, buttons, BotMedia.CONNECT)
     }
 
-    private suspend fun keysSection(u: Who) = sendSection(
-        u, "keys",
-        "🔑 " + u.t("Keys and connections") + "\n\n" + u.t("Keys, the subscription link and how to connect."),
-        listOf(
-            listOf(Btn("🔑 " + u.t("My keys and connection"), "keys")),
-            listOf(Btn("📱 " + u.t("Devices"), "devices")),
-            listOf(Btn("📲 " + u.t("Get the app"), "app")),
-        ) + backButtons(u),
-    )
+    private fun subscriptionUrl(v: VlessLinks) = "${ctx.cfg.publicUrl.trimEnd('/')}/k/${v.token}/vless"
 
-    private suspend fun settingsSection(u: Who) = sendSection(
-        u, "settings",
+    /** «Открыть QR-код»: the subscription's QR code as a new picture under the screen. */
+    private suspend fun qrAction(u: Who) {
+        val v = s.vlessKeys.links(u.userId)?.takeIf { it.links.isNotEmpty() } ?: return connectAction(u)
+        api.call(
+            "sendPhoto",
+            buildJsonObject { put("chat_id", u.chat); put("caption", u.t("QR code of your subscription. Scan it in the app.")) },
+            Upload("photo", "boop-subscription.png", "image/png", Keys.qrPng(subscriptionUrl(v))),
+        )
+    }
+
+    private suspend fun settingsSection(u: Who) = show(
+        u,
         "⚙️ " + u.t("Settings") + "\n\n" + u.t("Notifications, language and sign-in on the website."),
         listOf(
             listOf(Btn("🔔 " + u.t("Notifications"), "notify")),
             listOf(Btn("🌐 " + u.t("Sign in on the website"), "login")),
-            listOf(Btn(u.t("Language") + " " + u.lang.nativeName, "language")),
+            listOf(Btn("🗣️ " + u.t("Change language / Language"), "language")),
         ) + backButtons(u),
+        BotMedia.SETTINGS,
     )
 
     private suspend fun isBlocked(u: Who): Boolean =
@@ -403,55 +548,69 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
 
     private suspend fun blockedNotice(u: Who) = show(
         u, u.t("This account is blocked. To find out why, write to support."),
-        listOf(listOf(Btn("💬 " + u.t("Support"), "support"))),
+        listOf(listOf(supportBtn(u, "💬 " + u.t("Support")))),
     )
 
     private suspend fun hint(u: Who) = show(
         u, u.t("Choose what to do in the menu. To write to support, tap Support."),
-        listOf(listOf(Btn("💬 " + u.t("Support"), "support"), Btn("⬅️ " + u.t("Menu"), "menu"))),
+        listOf(listOf(supportBtn(u, "💬 " + u.t("Support")), Btn("⬅️ " + u.t("Menu"), "menu"))),
     )
 
-    private suspend fun helpAction(u: Who) = sendSection(
-        u, "help",
+    private suspend fun helpAction(u: Who) = show(
+        u,
         buildString {
-            appendLine(u.t("Commands"))
+            appendLine("🆘 " + u.t("Commands"))
             appendLine("/start  " + u.t("Plans and menu"))
             appendLine("/menu  " + u.t("Menu"))
-            appendLine("/keys  " + u.t("My keys and connection"))
+            appendLine("/keys  " + u.t("Connect VPN"))
             appendLine("/pay  " + u.t("Buy or extend the subscription"))
             appendLine("/devices  " + u.t("Devices"))
             appendLine("/support  " + u.t("Write to support"))
             appendLine("/login  " + u.t("Sign in on the website"))
             communityUrl()?.let { appendLine("/community  " + u.t("Our Telegram group")) }
             appendLine()
-            append(u.t("How to connect is in My keys. Questions? Write to support, we answer here."))
+            append(u.t("How to connect is in Connect VPN. Questions? Write to support."))
             communityUrl()?.let { appendLine(); appendLine(); append(u.t("Our Telegram group") + ": " + it) }
         },
-        listOf(listOf(Btn("💬 " + u.t("Support"), "support"))) + communityRow(u) + backButtons(u),
+        listOf(listOf(supportBtn(u, "💬 " + u.t("Support")))) + communityRow(u) + backButtons(u),
+        BotMedia.HELP,
     )
 
     private suspend fun communityAction(u: Who) =
-        show(u, "👥 " + u.t("Chat with other Boop users and follow the news in our Telegram group."), communityRow(u) + backButtons(u))
+        show(u, "👥 " + u.t("Chat with other BoopVPN users and follow the news in our Telegram group."), communityRow(u) + backButtons(u))
 
     private suspend fun languageAction(u: Who) =
         show(u, u.t("Choose a language"), listOf(Lang.entries.map { Btn(it.nativeName + (if (it == u.lang) " (" + u.t("current") + ")" else ""), "lang:${it.code}") }) + backButtons(u, "section:settings"))
 
     /* ---------------- buying ---------------- */
 
+    /** The plans on sale (a few seconds' cache, dropped when the admin edits them). */
+    private suspend fun onSale(lang: Lang): List<Tariff> = tariffCache.get(lang) { s.tariffs.onSale(lang) }
+
+    /**
+     * «Продлить подписку» (issue #160): the active plans with their real prices and terms, the current
+     * end date, the invite entry while rewards are on, support and the menu.
+     */
     private suspend fun payAction(u: Who) {
         if (s.payments.provider == null) return show(u, translate(u.lang, "Payments are temporarily unavailable"), backButtons(u))
-        val tariffs = s.tariffs.onSale(u.lang)
+        val tariffs = onSale(u.lang)
         if (tariffs.isEmpty()) return show(u, u.t("No plans on sale right now."), backButtons(u))
         val until = proUntil(u.userId)
         val text = buildString {
-            appendLine(u.t("Choose a plan"))
-            for (t in tariffs) { appendLine(); append("${t.name}, ${period(t, u.lang)}, ${Format.terms(t.deviceLimit, t.monthlyDataLimitBytes, u.lang)}") }
+            append("💳 " + u.t("Choose a plan"))
+            for (t in tariffs) { appendLine(); append("• ${t.name}, ${period(t, u.lang)}, ${Format.terms(t.deviceLimit, t.monthlyDataLimitBytes, u.lang)}") }
             if (until != null) { appendLine(); appendLine(); append(u.t("Your subscription is active until {date}. A new payment adds to it.", "date" to Format.date(until.toString(), u.lang))) }
         }
-        show(u, text, buyButtons(u, tariffs) + backButtons(u))
+        val gift = rewardDays()?.let { listOf(listOf(Btn("🎁 " + u.tp(it, "{n} day of Pro for a friend|{n} days of Pro for a friend"), "invite"))) }.orEmpty()
+        show(
+            u, text,
+            buyButtons(u, tariffs) + gift + listOf(listOf(supportBtn(u, "🆘 " + u.t("Support")), Btn("⬅️ " + u.t("Menu"), "menu"))),
+            BotMedia.PAY,
+        )
     }
 
     private suspend fun buyAction(u: Who, tariffId: String) {
+        // Not from the cache: what is bought must be on sale right now.
         val tariff = s.tariffs.onSale(u.lang).firstOrNull { it.id == tariffId }
             ?: return show(u, translate(u.lang, "This plan is no longer on sale"), buyButtons(u))
         val order = try {
@@ -473,6 +632,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     private suspend fun onPaid(order: Order, key: AccessKey?, until: Instant) {
         val row = ctx.db.run { it.one("SELECT telegram_id, lang, tg_notify FROM users WHERE id=?::uuid", order.userId) } ?: return
         val chat = row.longOrNull("telegram_id") ?: return
+        invalidate(order.userId)
         val u = Who(order.userId, chat, Lang.of(row.strOrNull("lang")) ?: Lang.DEFAULT)
         val head = u.t("Payment received. Pro is active until {date}.", "date" to Format.date(until.toString(), u.lang))
         // The status card first: its update is silent, the messages below come with a notification.
@@ -480,7 +640,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         try {
             when {
                 order.channel == Channel.TELEGRAM -> keysAction(u, head, key, asNotice = true)
-                row.bool("tg_notify") -> send(u, "✅ $head", listOf(listOf(Btn("🔑 " + u.t("My keys and connection"), "keys"))))
+                row.bool("tg_notify") -> send(u, "✅ $head", listOf(listOf(Btn("🔑 " + u.t("Connect VPN"), "connect"))))
             }
         } catch (e: TelegramException) {
             if (e.chatGone) markBlocked(u.userId)
@@ -503,7 +663,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         if (existing == null && !active) {
             val text = if (v != null) u.t("Your key is off until the subscription is renewed.") else u.t("You don't have an active subscription yet. Choose a plan.")
             val out = listOfNotNull(head, text).joinToString("\n\n")
-            val buttons = buyButtons(u) + backButtons(u, "section:keys")
+            val buttons = buyButtons(u) + backButtons(u)
             return if (asNotice) send(u, out, buttons) else show(u, out, buttons)
         }
         val key = existing ?: try {
@@ -541,7 +701,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
             add(listOf(Btn("Happ", url = HAPP_URL), Btn("v2RayTun", url = V2RAYTUN_URL)))
             add(listOf(Btn("Hiddify", url = HIDDIFY_URL)))
             add(listOf(Btn(u.t("Open key page"), url = withLang(base, u.lang))))
-            add(listOf(Btn("📱 " + u.t("Devices"), "devices"), Btn("⬅️ " + u.t("Keys and connections"), "section:keys")))
+            add(listOf(Btn("📱 " + u.t("Devices"), "devices"), Btn("⬅️ " + u.t("Menu"), "menu")))
         }
         if (asNotice) send(u, text, buttons) else show(u, text, buttons)
     }
@@ -553,7 +713,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
             appendLine(head)
             appendLine()
             appendLine(u.t("How to connect"))
-            appendLine(u.t("1. Install AmneziaVPN (button below) or our Boop app."))
+            appendLine(u.t("1. Install AmneziaVPN (button below) or our BoopVPN app."))
             appendLine(u.t("2. Scan this QR code in the app from another screen or import the {file} file below.", "file" to Keys.CONFIG_FILE))
             appendLine(u.t("3. Connect."))
             appendLine()
@@ -562,8 +722,8 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         val buttons = buildList {
             add(listOf(Btn(u.t("Open key page"), url = withLang(key.pageUrl, u.lang))))
             s.site.otherApps.forEach { (n, url) -> add(listOf(Btn(n, url = url))) }
-            s.site.androidAppUrl()?.let { add(listOf(Btn(u.t("Boop for Android"), url = it))) }
-            add(listOf(Btn("📱 " + u.t("Devices"), "devices"), Btn("⬅️ " + u.t("Keys and connections"), "section:keys")))
+            s.site.androidAppUrl()?.let { add(listOf(Btn(u.t("BoopVPN for Android"), url = it))) }
+            add(listOf(Btn("📱 " + u.t("Devices"), "devices"), Btn("⬅️ " + u.t("Menu"), "menu")))
         }
         api.call("sendPhoto", buildJsonObject { put("chat_id", u.chat); put("caption", caption); put("reply_markup", keyboard(buttons)) },
             Upload("photo", "jaganet-key.png", "image/png", Keys.qrPng(cfg.text)))
@@ -597,10 +757,10 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
                 appendLine("${i + 1}. ${keyName(d.name, u.lang)}, $status")
             }
             appendLine()
-            append(u.t("The subscription link from My keys is not counted."))
+            append(u.t("The subscription link from Connect VPN is not counted."))
             if (list.isNotEmpty()) append(" " + u.t("Delete a device to free a place."))
         }
-        val buttons = list.map { d -> listOf(Btn("🗑 " + keyName(d.name, u.lang).take(40), "del:${d.id}")) } + backButtons(u)
+        val buttons = list.map { d -> listOf(Btn("🗑 " + keyName(d.name, u.lang).take(40), "del:${d.id}")) } + backButtons(u, "connect")
         show(u, text, buttons)
     }
 
@@ -617,6 +777,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         val head = try {
             s.tunnels.removeFor(u.userId, id)
             widgetChanged(u.userId)
+            invalidate(u.userId)
             "✅ " + u.t("Device deleted.")
         } catch (e: AppError) {
             translate(u.lang, e.message ?: "", e.args)
@@ -685,7 +846,8 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     private suspend fun markBlocked(userId: String) = ctx.db.run { it.exec("UPDATE users SET tg_blocked_at=? WHERE id=?::uuid", ctx.now(), userId) }
 
     /** "A new device was connected" for [deviceId], in the background (the request that made the device never waits for Telegram). */
-    suspend fun deviceConnected(userId: String, deviceId: String) = background {
+    suspend fun deviceConnected(userId: String, deviceId: String) = background(lowPriority = true) {
+        invalidate(userId)
         runCatching { refreshWidget(userId) }.onFailure { log.warn("telegram: status card: ${it.message}") }
         notifyNewDevice(userId, deviceId)
     }
@@ -725,6 +887,10 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     /* ---------------- support ---------------- */
 
     private suspend fun supportAction(u: Who) {
+        // TELEGRAM_SUPPORT_URL (issue #160): a support account or page instead of the chat inside the bot.
+        ctx.cfg.telegram.supportUrl?.let { url ->
+            return show(u, "💬 " + u.t("Write to support"), listOf(listOf(Btn("💬 " + u.t("Support"), url = url))) + backButtons(u))
+        }
         if (supportChat() == null) return show(u, u.t("Support chat isn't set up yet. Please try later."), backButtons(u))
         supportMode[u.tgId] = ctx.now().plus(SUPPORT_WINDOW)
         show(u, "💬 " + u.t("Write your question in one message. You can attach a screenshot. We answer here."), communityRow(u).let { c -> if (c.isEmpty()) listOf(listOf(Btn(u.t("Cancel"), "menu"))) else listOf(listOf(Btn(u.t("Cancel"), "menu"), c[0][0])) })
@@ -819,19 +985,19 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     private suspend fun appAction(u: Who) {
         val pair = s.auth.createPairingCodeFor(u.userId)
         val links = buildList {
-            s.site.androidAppUrl()?.let { add(listOf(Btn(u.t("Boop for Android"), url = it))) }
-            s.site.iosAppUrl()?.let { add(listOf(Btn(u.t("Boop for iPhone"), url = it))) }
+            s.site.androidAppUrl()?.let { add(listOf(Btn(u.t("BoopVPN for Android"), url = it))) }
+            s.site.iosAppUrl()?.let { add(listOf(Btn(u.t("BoopVPN for iPhone"), url = it))) }
         }
         show(
             u,
             buildString {
-                appendLine(u.t("Install the Boop app, tap Sign in with a device code and enter this code"))
+                appendLine(u.t("Install the BoopVPN app, tap Sign in with a device code and enter this code"))
                 appendLine()
                 appendLine(pair.code)
                 appendLine()
                 append(u.t("The code works for 10 minutes. The app uses this same subscription."))
             },
-            links + backButtons(u, "section:keys"),
+            links + backButtons(u, "connect"),
         )
     }
 
@@ -845,7 +1011,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         val text = buildString {
             if (inv.enabled) {
                 val days = u.tp(inv.rewardDays, "{n} day|{n} days")
-                appendLine("🎁 " + u.t("Get 14 days free"))
+                appendLine("🎁 " + u.tp(inv.rewardDays, "Get {n} day free|Get {n} days free"))
                 appendLine()
                 // The bonus is for the inviter, after the friend's first payment (or sign-up, if so configured).
                 appendLine(
@@ -855,17 +1021,17 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
                 if (inv.inviteeDays > 0) appendLine(u.t("Your friend gets {days} of Pro too.", "days" to u.tp(inv.inviteeDays, "{n} day|{n} days")))
                 appendLine()
             }
-            appendLine(u.t("Link to the website"))
+            appendLine("🌐 " + u.t("Link to the website"))
             appendLine(inv.webUrl)
-            inv.telegramUrl?.let { appendLine(u.t("Link to this bot")); appendLine(it) }
+            inv.telegramUrl?.let { appendLine("🤖 " + u.t("Link to this bot")); appendLine(it) }
             appendLine()
-            appendLine(u.t("Invited {n}", "n" to inv.invited))
-            appendLine(u.t("Paid {n}", "n" to inv.paid))
-            append(u.t("Days received {n}", "n" to inv.daysEarned))
+            appendLine("👫 " + u.t("Invited {n}", "n" to inv.invited))
+            appendLine("💳 " + u.t("Paid {n}", "n" to inv.paid))
+            append("🎁 " + u.t("Days received {n}", "n" to inv.daysEarned))
             if (admin) {
                 val f = s.referrals.stats(u.userId, ReferralPeriod.D30).totals
                 appendLine(); appendLine()
-                appendLine(u.t("Last 30 days"))
+                appendLine("📈 " + u.t("Last 30 days"))
                 appendLine(u.t("Clicks {n}", "n" to f.clicks))
                 appendLine(u.t("Sign-ups {n}", "n" to f.signups))
                 appendLine(u.t("Paid {n}", "n" to f.paidUsers))
@@ -873,21 +1039,21 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
             }
         }
         val page = if (admin) "#/referrals" else "#/invite"
-        sendSection(u, "invite", text, listOf(listOf(Btn(u.t("Open statistics"), url = "${ctx.cfg.publicUrl.trimEnd('/')}/?lang=${u.lang.code}$page"))) + backButtons(u))
+        show(u, text, listOf(listOf(Btn("🌐 " + u.t("Open statistics"), url = "${ctx.cfg.publicUrl.trimEnd('/')}/?lang=${u.lang.code}$page"))) + backButtons(u), BotMedia.INVITE)
     }
 
     private suspend fun statusAction(u: Who) {
         val pro = proUntil(u.userId)
         if (pro == null) {
-            if (sendCard(u, u.t("No active subscription."), false)) return
+            if (sendCard(u, u.t("No active subscription."))) return
             return show(u, u.t("No active subscription."), buyButtons(u) + backButtons(u))
         }
         val (devices, limit) = devicesOf(u.userId)
         val text = u.t("Subscription active until {date}.", "date" to Format.date(pro.toString(), u.lang)) + "\n" + u.t("Devices {used} of {limit}", "used" to devices.size, "limit" to limit)
-        if (sendCard(u, text, true)) return
+        if (sendCard(u, text)) return
         show(
             u, text,
-            listOf(listOf(Btn("🔑 " + u.t("My keys and connection"), "keys")), listOf(Btn("💳 " + u.t("Extend"), "pay"), Btn("⬅️ " + u.t("Menu"), "menu"))),
+            listOf(listOf(Btn("🔑 " + u.t("Connect VPN"), "connect")), listOf(Btn("💳 " + u.t("Extend subscription"), "pay"), Btn("⬅️ " + u.t("Menu"), "menu"))),
         )
     }
 
@@ -896,7 +1062,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     /** Whether [u] gets the status card instead of the text menu: TELEGRAM_WIDGET=all, or =owner and this is the owner. */
     private suspend fun widgetFor(userId: String): Boolean = when (ctx.cfg.telegram.widget) {
         TelegramConfig.WIDGET_ALL -> true
-        TelegramConfig.WIDGET_OWNER -> ctx.db.run { it.one("SELECT 1 FROM users WHERE id=?::uuid AND role='owner'", userId) } != null
+        TelegramConfig.WIDGET_OWNER -> account(userId).owner
         else -> false
     }
 
@@ -916,14 +1082,14 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     }
 
     /** The same buttons as the text menu (buy / extend and the sections), under the card. The mini app stays on the chat menu button. */
-    private suspend fun cardButtons(u: Who, active: Boolean) = mainButtons(u, active)
+    private fun cardButtons(u: Who) = mainButtons(u)
 
     /**
      * Sends the status card with [caption] (what older Telegram apps show instead) when the card is on
      * for this user, and remembers it as their last card. False when it is off or sendWidget failed:
      * then the caller sends the text menu as before. A chat that is gone throws, as any message would.
      */
-    private suspend fun sendCard(u: Who, caption: String, active: Boolean): Boolean {
+    private suspend fun sendCard(u: Who, caption: String): Boolean {
         if (!widgetFor(u.userId)) return false
         val state = widgetState(u.userId)
         val revision = ctx.now().toEpochMilli()
@@ -934,7 +1100,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
                 put("chat_data", StatusWidget.chatData(state, revision))
                 put("caption", caption)
                 put("allow_queries", true)
-                put("reply_markup", keyboard(cardButtons(u, active)))
+                put("reply_markup", keyboard(cardButtons(u)))
             })
         } catch (e: TelegramException) {
             if (e.chatGone) throw e
@@ -954,7 +1120,10 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     }
 
     /** [refreshWidget] in the background: payments, admin changes, rewards and devices never wait for Telegram. */
-    suspend fun widgetChanged(userId: String) = background { refreshWidget(userId) }
+    suspend fun widgetChanged(userId: String) {
+        invalidate(userId)
+        background(lowPriority = true) { refreshWidget(userId) }
+    }
 
     /**
      * Updates the user's last card in place (editMessageWidgetData: silent, no "edited" mark).
@@ -1020,21 +1189,33 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
 
     private fun period(t: Tariff, lang: Lang) = Format.period(t.durationValue, t.durationUnit, lang)
 
-    private suspend fun buyButtons(u: Who, tariffs: List<Tariff>? = null): List<List<Btn>> = (tariffs ?: s.tariffs.onSale(u.lang)).map { t ->
+    private suspend fun buyButtons(u: Who, tariffs: List<Tariff>? = null): List<List<Btn>> = (tariffs ?: onSale(u.lang)).map { t ->
         listOf(Btn(u.t("{product} for {price}", "product" to t.name, "price" to Format.money(t.priceMinor, t.currency, u.lang)), data = "buy:${t.id}"))
     }
 
-    /** Whether this user sees "Get 14 days free": everyone while invite rewards are on, else as [referralsFor]. */
-    private suspend fun invitesFor(userId: String): Boolean = ctx.live.referralRewards.enabled || referralsFor(userId)
-
-    /** Whether this user sees the referral program (admins only, unless REFERRALS_PUBLIC=1). */
-    private suspend fun referralsFor(userId: String): Boolean = ctx.db.run { sql ->
-        ctx.cfg.referralsPublic || sql.one("SELECT 1 FROM users WHERE id=?::uuid AND role='owner'", userId) != null
-    }
+    /** Whether this user sees the referral program's numbers (admins only, unless REFERRALS_PUBLIC=1). */
+    private suspend fun referralsFor(userId: String): Boolean = ctx.cfg.referralsPublic || account(userId).owner
 
     /** End of the paid (or gift) subscription, far future for the owner, null on the free plan. */
-    private suspend fun proUntil(userId: String): Instant? = ctx.db.run { sql ->
-        s.ent.entitlement(sql, userId).takeIf { it.plan == PlanId.PRO }?.let { e -> e.expiresAt?.let(Instant::parse) ?: Instant.parse("2999-12-31T00:00:00Z") }
+    private suspend fun proUntil(userId: String): Instant? = account(userId).proUntil
+
+    /** What the menu shows about a user: plan, traffic this month, devices; whether they are the owner. */
+    private class Account(val ent: Entitlement, val owner: Boolean, val usage: Long, val devices: Int) {
+        val proUntil: Instant? get() = if (ent.plan != PlanId.PRO) null else ent.expiresAt?.let(Instant::parse) ?: FOREVER
+    }
+
+    /** One database round (one connection, the queries back to back), kept a few seconds ([invalidate] drops it). */
+    private suspend fun account(userId: String): Account = accountCache.get(userId) {
+        ctx.db.run { sql ->
+            val e = s.ent.entitlement(sql, userId)
+            val owner = sql.one("SELECT 1 FROM users WHERE id=?::uuid AND role='owner'", userId) != null
+            val devices = sql.one(
+                """SELECT count(DISTINCT d.id)::int AS n FROM devices d JOIN tunnels t ON t.device_id = d.id
+                    WHERE d.user_id=?::uuid AND d.removed_at IS NULL AND d.kind = 'device'""",
+                userId,
+            )!!.int("n")
+            Account(e, owner, s.ent.monthlyUsageBytes(sql, userId), devices)
+        }
     }
 
     private fun tgUser(from: JsonObject) = TgUser(
@@ -1064,6 +1245,7 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
                     when {
                         b.webApp != null -> putJsonObject("web_app") { put("url", b.webApp) }
                         b.url != null -> put("url", b.url)
+                        b.copy != null -> putJsonObject("copy_text") { put("text", b.copy) }
                         else -> put("callback_data", b.data ?: "menu")
                     }
                 }
@@ -1077,39 +1259,129 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
     }
 
     /**
-     * Navigation reply: edits the message the user tapped, or the last menu message in this chat.
-     * Falls back to a new message when there is nothing to edit.
+     * Navigation reply in one Bot API call (issue #160): edits the message the user tapped, or the last
+     * menu message in this chat; a new message only when there is nothing to edit.
+     * A screen with a [banner] is a picture with the text as its caption: a picture message gets the
+     * new picture and caption (editMessageMedia, by file_id); a screen without its own banner keeps
+     * the picture and changes the caption. A text message can't become a picture: then the screen is
+     * a new message and the old menu goes in the background. Without the banner file, plain text as before.
      */
-    private suspend fun show(u: Who, text: String, buttons: List<List<Btn>> = emptyList()) {
-        val editId = u.editMessageId ?: lastNav[u.chat]
-        if (editId != null && editMessage(u, editId, text, buttons)) return
-        val result = api.call("sendMessage", buildJsonObject {
-            put("chat_id", u.chat); put("text", text)
-            put("link_preview_options", buildJsonObject { put("is_disabled", true) })
-            if (buttons.isNotEmpty()) put("reply_markup", keyboard(buttons))
-        })
-        messageId(result)?.let { lastNav[u.chat] = it }
+    private suspend fun show(u: Who, text: String, buttons: List<List<Btn>> = emptyList(), banner: String? = null) {
+        val ref = if (banner != null && text.length <= CAPTION_MAX) media.ref(banner) else null
+        val nav = lastNav[u.chat]
+        val target = u.editMessageId?.let { Nav(it, u.editMedia) } ?: nav
+        if (target != null) {
+            val done = when {
+                ref != null && target.media -> editMedia(u, target.id, ref, text, buttons)
+                ref == null && target.media -> text.length <= CAPTION_MAX && editCaption(u, target.id, text, buttons)
+                ref == null -> editMessage(u, target.id, text, buttons)
+                else -> false
+            }
+            if (done) return
+        }
+        sendScreen(u, text, buttons, ref)
+        // The old menu message would stay above the new one: remove it (only our own menu message, never a notice).
+        if (target != null && nav != null && nav.id == target.id) deleteLater(u.chat, target.id)
     }
 
-    private suspend fun editMessage(u: Who, messageId: Long, text: String, buttons: List<List<Btn>>): Boolean {
-        try {
-            api.call("editMessageText", buildJsonObject {
-                put("chat_id", u.chat); put("message_id", messageId); put("text", text)
-                put("link_preview_options", buildJsonObject { put("is_disabled", true) })
-                put("reply_markup", keyboard(buttons))
-            })
-            lastNav[u.chat] = messageId
-            return true
-        } catch (e: TelegramException) {
-            val msg = e.message.orEmpty()
-            if ("message is not modified" in msg) {
-                lastNav[u.chat] = messageId
-                return true
-            }
-            if (e.chatGone) throw e
-            if (e.code == 400) return false
-            throw e
+    /** A screen as a new message at the bottom of the chat (/start); the previous menu message goes. */
+    private suspend fun showNew(u: Who, text: String, buttons: List<List<Btn>>, banner: String?) {
+        val previous = lastNav[u.chat]
+        val ref = if (banner != null && text.length <= CAPTION_MAX) media.ref(banner) else null
+        sendScreen(u, text, buttons, ref)
+        if (previous != null && previous.id != lastNav[u.chat]?.id) deleteLater(u.chat, previous.id)
+    }
+
+    private suspend fun sendScreen(u: Who, text: String, buttons: List<List<Btn>>, ref: BotMedia.Ref?) {
+        val markup = if (buttons.isNotEmpty()) keyboard(buttons) else null
+        val result = if (ref != null) sendMedia(u, ref, text, markup) else api.call("sendMessage", buildJsonObject {
+            put("chat_id", u.chat); put("text", text)
+            put("link_preview_options", buildJsonObject { put("is_disabled", true) })
+            markup?.let { put("reply_markup", it) }
+        })
+        messageId(result)?.let { lastNav[u.chat] = Nav(it, ref != null) }
+    }
+
+    /**
+     * Sends a picture or the animation: by file_id when Telegram has it, else uploads the file once
+     * and keeps the new id. A file_id Telegram no longer knows is forgotten and the file uploaded again (once).
+     */
+    private suspend fun sendMedia(u: Who, ref: BotMedia.Ref, caption: String, markup: JsonObject?): JsonElement {
+        val kind = ref.asset.kind
+        fun params(fileId: String?) = buildJsonObject {
+            put("chat_id", u.chat); put("caption", caption)
+            fileId?.let { put(kind.field, it) }
+            markup?.let { put("reply_markup", it) }
         }
+        if (ref.fileId != null) {
+            try {
+                return api.call(kind.method, params(ref.fileId))
+            } catch (e: TelegramException) {
+                if (!BotMedia.badFileId(e)) throw e
+                media.forget(ref.asset)
+            }
+        }
+        return api.call(kind.method, params(null), ref.asset.upload()).also { media.remember(ref.asset, it) }
+    }
+
+    /** The picture and caption of a picture message, in one call. False when the message can't be edited. */
+    private suspend fun editMedia(u: Who, messageId: Long, ref: BotMedia.Ref, caption: String, buttons: List<List<Btn>>): Boolean {
+        suspend fun attempt(fileId: String?) = api.call(
+            "editMessageMedia",
+            buildJsonObject {
+                put("chat_id", u.chat); put("message_id", messageId)
+                putJsonObject("media") {
+                    put("type", ref.asset.kind.mediaType)
+                    put("media", fileId ?: "attach://banner")
+                    put("caption", caption)
+                }
+                put("reply_markup", keyboard(buttons))
+            },
+            if (fileId == null) ref.asset.upload("banner") else null,
+        ).also { if (fileId == null) media.remember(ref.asset, it) }
+        return edited(u, messageId, media = true) {
+            try {
+                attempt(ref.fileId)
+            } catch (e: TelegramException) {
+                if (ref.fileId == null || !BotMedia.badFileId(e)) throw e
+                media.forget(ref.asset)
+                attempt(null)
+            }
+        }
+    }
+
+    private suspend fun editCaption(u: Who, messageId: Long, caption: String, buttons: List<List<Btn>>): Boolean = edited(u, messageId, media = true) {
+        api.call("editMessageCaption", buildJsonObject {
+            put("chat_id", u.chat); put("message_id", messageId); put("caption", caption)
+            put("reply_markup", keyboard(buttons))
+        })
+    }
+
+    private suspend fun editMessage(u: Who, messageId: Long, text: String, buttons: List<List<Btn>>): Boolean = edited(u, messageId, media = false) {
+        api.call("editMessageText", buildJsonObject {
+            put("chat_id", u.chat); put("message_id", messageId); put("text", text)
+            put("link_preview_options", buildJsonObject { put("is_disabled", true) })
+            put("reply_markup", keyboard(buttons))
+        })
+    }
+
+    /** Runs an edit: "message is not modified" counts as done; other refusals (400) mean "send a new message instead". */
+    private suspend fun edited(u: Who, messageId: Long, media: Boolean, call: suspend () -> Unit): Boolean {
+        try {
+            call()
+        } catch (e: TelegramException) {
+            if (e.chatGone) throw e
+            if ("message is not modified" !in e.message.orEmpty()) {
+                if (e.code == 400) return false
+                throw e
+            }
+        }
+        lastNav[u.chat] = Nav(messageId, media)
+        return true
+    }
+
+    private suspend fun deleteLater(chat: Long, messageId: Long) = detach {
+        api.call("deleteMessage", buildJsonObject { put("chat_id", chat); put("message_id", messageId) })
     }
 
     /** A new message (payments, reminders, support). Does not replace the last menu message. */
@@ -1128,11 +1400,14 @@ class TelegramBot(private val s: Services, private val api: TelegramApi, private
         const val HAPP_URL = "https://www.happ.su/main/"
         const val V2RAYTUN_URL = "https://v2raytun.com/"
         const val HIDDIFY_URL = "https://hiddify.com/"
+        /** Telegram's limit for a picture's caption; a longer screen goes as text. */
+        const val CAPTION_MAX = 1024
+        private val FOREVER: Instant = Instant.parse("2999-12-31T00:00:00Z")
 
         val COMMANDS = listOf(
             "start" to "Plans and menu",
             "menu" to "Menu",
-            "keys" to "My keys and connection",
+            "keys" to "Connect VPN",
             "pay" to "Buy or extend the subscription",
             "devices" to "Devices",
             "support" to "Write to support",

@@ -32,6 +32,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.long
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
@@ -42,24 +45,36 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** A fake Bot API that numbers sent messages (support needs message ids) and can play "Telegram is down". */
-class NumberedTelegram : TelegramApi {
-    val calls = mutableListOf<Pair<String, JsonObject>>()
-    val uploads = mutableListOf<Pair<String, Upload>>()
-    var down = false
-    /** Errors to throw for one method (sendWidget, editMessageWidgetData…), as Telegram would answer. */
-    val fail = mutableMapOf<String, TelegramException>()
-    private var next = 100L
-    fun sent(method: String) = calls.filter { it.first == method }.map { it.second }
-    fun texts(chat: Long) = calls.filter { it.first in setOf("sendMessage", "editMessageText") && it.second["chat_id"]!!.jsonPrimitive.content == chat.toString() }
-        .map { it.second["text"]!!.jsonPrimitive.content }
+/** The text of a message or screen: its text, its caption, or the caption of its new picture. */
+fun JsonObject.screenText(): String =
+    (this["text"] ?: this["caption"] ?: this["media"]?.jsonObject?.get("caption"))?.jsonPrimitive?.content.orEmpty()
 
-    /** The last visible navigation screen (an edit, or a new message with inline buttons). */
-    fun lastScreen(): JsonObject = calls.last { it.first == "editMessageText" || (it.first == "sendMessage" && it.second.buttons().isNotEmpty()) }.second
+/**
+ * A fake Bot API that numbers sent messages (support needs message ids) and can play "Telegram is down".
+ * Pictures sent with a file get a file_id back ("fid-<n>"), as Telegram does. [delays] makes a method
+ * slow (milliseconds, a real suspension), to measure what waits for what.
+ */
+class NumberedTelegram : TelegramApi {
+    val calls = java.util.concurrent.CopyOnWriteArrayList<Pair<String, JsonObject>>()
+    val uploads = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Upload>>()
+    @Volatile var down = false
+    /** Errors to throw for one method (sendWidget, editMessageWidgetData…), as Telegram would answer. */
+    val fail = java.util.concurrent.ConcurrentHashMap<String, TelegramException>()
+    /** Errors to throw once, then the method works again. */
+    val failOnce = java.util.concurrent.ConcurrentHashMap<String, TelegramException>()
+    /** Milliseconds a method takes; "*" for every method. */
+    val delays = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val next = java.util.concurrent.atomic.AtomicLong(100L)
+    fun sent(method: String) = calls.filter { it.first == method }.map { it.second }
+    fun texts(chat: Long) = calls.filter { it.first in SCREENS && it.second["chat_id"]!!.jsonPrimitive.content == chat.toString() }
+        .map { it.second.screenText() }
+
+    /** The last visible navigation screen (an edit, or a new message or picture with inline buttons). */
+    fun lastScreen(): JsonObject = calls.last { it.first in EDITS || (it.first in SENDS && it.second.buttons().isNotEmpty()) }.second
 
     /** Message id the fake API would have returned for the last [method] call. */
     fun lastMessageId(method: String): Long {
-        val allocate = setOf("sendMessage", "sendPhoto", "sendDocument", "sendWidget", "forwardMessage", "copyMessage")
+        val allocate = ALLOCATE
         var next = 100L
         var found: Long? = null
         for ((m, _) in calls) if (m in allocate) {
@@ -70,15 +85,33 @@ class NumberedTelegram : TelegramApi {
     }
 
     override suspend fun call(method: String, params: JsonObject, upload: Upload?): JsonElement {
+        (delays[method] ?: delays["*"])?.let { kotlinx.coroutines.delay(it) }
         if (down) throw TelegramException("$method: ConnectException", -1)
         calls += method to params
         fail[method]?.let { throw it }
+        failOnce.remove(method)?.let { throw it }
         upload?.let { uploads += method to it }
         return when (method) {
             "getMe" -> buildJsonObject { put("username", "boop_test_bot") }
-            "sendMessage", "sendPhoto", "sendDocument", "sendWidget", "forwardMessage", "copyMessage" -> buildJsonObject { put("message_id", next++) }
+            in ALLOCATE -> buildJsonObject {
+                val id = next.getAndIncrement()
+                put("message_id", id)
+                if (upload != null && method == "sendPhoto") putJsonArray("photo") { addJsonObject { put("file_id", "fid-small-$id") }; addJsonObject { put("file_id", "fid-$id") } }
+                if (upload != null && method == "sendAnimation") putJsonObject("animation") { put("file_id", "fid-$id") }
+            }
+            "editMessageMedia" -> buildJsonObject {
+                put("message_id", params["message_id"]!!.jsonPrimitive.long)
+                if (upload != null) putJsonArray("photo") { addJsonObject { put("file_id", "fid-edit-${next.getAndIncrement()}") } }
+            }
             else -> JsonObject(emptyMap())
         }
+    }
+
+    companion object {
+        val SENDS = setOf("sendMessage", "sendPhoto", "sendAnimation")
+        val EDITS = setOf("editMessageText", "editMessageCaption", "editMessageMedia")
+        val SCREENS = SENDS + EDITS
+        val ALLOCATE = setOf("sendMessage", "sendPhoto", "sendAnimation", "sendDocument", "sendWidget", "forwardMessage", "copyMessage")
     }
 }
 
@@ -96,19 +129,22 @@ fun tgMessage(chat: Long, text: String, fromId: Long = chat, messageId: Long = 1
     }
 }
 
-fun tgCallback(chat: Long, data: String, messageId: Long = 2) = buildJsonObject {
+fun tgCallback(chat: Long, data: String, messageId: Long = 2, photo: Boolean = false) = buildJsonObject {
     put("update_id", updateId++)
     putJsonObject("callback_query") {
         put("id", "q$updateId"); put("from", from(chat)); put("data", data)
-        putJsonObject("message") { put("message_id", messageId); putJsonObject("chat") { put("id", chat); put("type", "private") } }
+        putJsonObject("message") {
+            put("message_id", messageId); putJsonObject("chat") { put("id", chat); put("type", "private") }
+            if (photo) putJsonArray("photo") { addJsonObject { put("file_id", "x") } }
+        }
     }
 }
 
-/** Every inline button of the last message: text to callback data, URL or mini app URL. */
+/** Every inline button of the last message: text to callback data, URL, mini app URL or the text it copies. */
 fun JsonObject.buttons(): List<Pair<String, String>> =
     (this["reply_markup"]?.jsonObject?.get("inline_keyboard")?.jsonArray ?: emptyList()).flatMap { it.jsonArray }.map { b ->
         val o = b.jsonObject
-        o["text"]!!.jsonPrimitive.content to (o["callback_data"] ?: o["url"] ?: o["web_app"]?.jsonObject?.get("url"))!!.jsonPrimitive.content
+        o["text"]!!.jsonPrimitive.content to (o["callback_data"] ?: o["url"] ?: o["web_app"]?.jsonObject?.get("url") ?: o["copy_text"]?.jsonObject?.get("text"))!!.jsonPrimitive.content
     }
 
 /** Labels of a persistent reply keyboard, or an empty list when the message has none. */
@@ -248,7 +284,7 @@ class TelegramBotTest {
 
         // The code works once.
         bot.handle(tgMessage(78, "/start " + url.substringAfter("start=")))
-        assertTrue("использована или устарела" in tg.texts(78).last(), tg.texts(78).last())
+        assertTrue("использована или устарела" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
         assertEquals(mail.session.user.id, userIdOfTelegram(77))
 
         // Status for the website, then unlink.
@@ -344,23 +380,49 @@ class TelegramBotTest {
         )
     }
 
-    @Test fun `keys come as a subscription link with a QR code, app tips and no server names`() = harness {
+    @Test fun `Connect VPN shows the subscription link with copy and QR buttons, app tips and no server names`() = harness {
         vlessNode()
         val tg = NumberedTelegram()
         val bot = bot(tg)
         bot.handle(tgMessage(41, "/keys"))
         val token = ctx.db.run { it.one("SELECT k.link_token FROM vless_keys k JOIN users u ON u.id = k.user_id WHERE u.telegram_id=41") }!!.str("link_token")
+        // The QR code only when asked.
+        assertTrue(tg.uploads.none { it.first == "sendPhoto" })
+        val screen = tg.lastScreen()
+        val text = screen.screenText()
+        assertTrue("/k/$token/vless" in text, text)
+        assertTrue("Ваша ссылка-подписка" in text && "Как подключиться" in text, text)
+        assertTrue(listOf("Happ", "Incy", "Hiddify", "v2RayTun").zipWithNext().all { (x, y) -> text.indexOf(x) in 0 until text.indexOf(y) }, text)
+        assertTrue("Не передавайте ссылку другим" in text, text)
+        for (hidden in listOf("vless://", "VLESS", "Финляндия", "Helsinki", "fi1.vpn", "Reality", "AmneziaWG")) assertFalse(hidden in text, "$hidden in $text")
+        val buttons = screen.buttons()
+        val copy = screen["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray[0].jsonArray[0].jsonObject
+        assertTrue(copy["text"]!!.jsonPrimitive.content.endsWith("Скопировать ключ"), copy.toString())
+        assertTrue(copy["copy_text"]!!.jsonObject["text"]!!.jsonPrimitive.content.endsWith("/k/$token/vless"))
+        for (d in listOf("qr", "devices", "app", "support", "menu")) assertTrue(d in buttons.map { it.second }, "$d in $buttons")
+        assertTrue(buttons.any { it.first.endsWith("Написать в поддержку") })
+
+        bot.handle(tgCallback(41, "qr", messageId = tg.lastMessageId("sendMessage")))
         val photo = tg.uploads.single { it.first == "sendPhoto" }.second
         assertEquals("image/png", photo.contentType)
-        val text = tg.texts(41).last()
-        assertTrue("/k/$token/vless" in text, text)
-        assertTrue("/k/$token?lang=ru" in text, text)
-        assertTrue(text.indexOf("Happ") < text.indexOf("v2RayTun") && text.indexOf("v2RayTun") < text.indexOf("Hiddify"), text)
-        for (hidden in listOf("vless://", "VLESS", "Финляндия", "Helsinki", "fi1.vpn", "Reality", "AmneziaWG")) assertFalse(hidden in text, "$hidden in $text")
-        val buttons = tg.sent("sendMessage").last().buttons().map { it.first }
-        assertEquals(listOf("Happ", "v2RayTun", "Hiddify"), buttons.take(3))
+        assertTrue("QR-код" in tg.sent("sendPhoto").single().screenText())
         // The link the bot gave is the real subscription.
         assertEquals(HttpStatusCode.OK, b.createClient {}.get("/k/$token/vless").status)
+    }
+
+    @Test fun `a payment in the bot still sends the key right away`() = harness {
+        vlessNode()
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(42, "/start"))
+        val uid = userIdOfTelegram(42)!!
+        services.payments.markPaid(services.payments.create(uid, tariff(MONTH), dev.jaganet.server.services.Channel.TELEGRAM).id)
+        val text = tg.texts(42).takeLast(2).joinToString("\n")
+        assertTrue("Оплата получена" in text && "/vless" in text, text)
+        assertEquals("image/png", tg.uploads.single { it.first == "sendPhoto" }.second.contentType)
+        // The menu shows the new subscription at once (the cache is dropped by the payment).
+        bot.handle(tgMessage(42, "/menu"))
+        assertTrue("Подписка активна до" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
     }
 
     @Test fun `devices list and delete, within the plan's limit, the subscription key outside it`() = harness {
@@ -431,7 +493,7 @@ class TelegramBotTest {
         assertEquals(1, bot.remind())
         assertTrue("Подписка закончилась" in tg.texts(71).last())
         assertEquals(0, bot.remind())
-        assertTrue(tg.texts(72).none { "Подписка" in it })
+        assertTrue(tg.texts(72).none { "Подписка закончи" in it || "Осталось" in it })
 
         // A renewal (new end date) starts the reminders over.
         subscriptionUntil(a, clock.plus(Duration.ofDays(2)))
@@ -494,12 +556,15 @@ class TelegramBotTest {
         assertNull(userIdOfTelegram(999))
     }
 
-    @Test fun `the main menu has buy and the four sections as inline buttons and only Menu on the reply keyboard`() = harness {
+    @Test fun `the main menu has the new buttons and only Menu on the reply keyboard`() = harness(mapOf("TELEGRAM_NEWS_URL" to "https://t.me/example_news")) {
         val tg = NumberedTelegram()
         val bot = bot(tg)
+        val site = "http://localhost:4000/?lang=ru"
         val sections = listOf(
-            "💳 Купить подписку" to "pay",
-            "🔑 Ключи и подключения" to "section:keys",
+            "🔑 Подключить VPN" to "connect",
+            "💳 Продлить подписку" to "pay",
+            "🌐 Сайт" to site,
+            "📰 Новости" to "https://t.me/example_news",
             "⚙️ Настройки" to "section:settings",
             "🆘 Помощь" to "help",
             "🎁 Получить 14 дней бесплатно" to "invite",
@@ -509,36 +574,45 @@ class TelegramBotTest {
             val kb = tg.sent("sendMessage").lastReply()
             assertEquals(listOf("Меню"), kb.replyButtons(), kb["reply_markup"].toString())
             assertTrue(kb["reply_markup"]!!.jsonObject["is_persistent"]!!.jsonPrimitive.content.toBoolean())
-            assertTrue(tg.texts(11).none { "всегда внизу" in it || "always at the bottom" in it }, tg.texts(11).toString())
         }
         bot.handle(tgMessage(11, "/start"))
+        // A new user: the welcome (it carries the «Меню» keyboard), then the menu. Two messages, no edits, no deletes.
+        assertEquals(listOf("sendMessage", "sendMessage"), tg.calls.map { it.first }.filter { it != "setMyCommands" })
+        val welcome = tg.sent("sendMessage").first()
+        assertTrue(welcome.screenText().startsWith("BoopVPN: быстрый"), welcome.screenText())
+        assertEquals(listOf("Меню"), welcome.replyButtons())
         val start = tg.lastScreen()
-        assertTrue("Boop VPN" in start["text"]!!.jsonPrimitive.content)
+        assertTrue("Boop VPN" !in start.screenText())
         assertTrue("Открыть Boop" !in start.toString())
         assertMenu()
-        assertTrue(tg.sent("editMessageText").isNotEmpty())
 
         bot.handle(tgMessage(11, "/menu"))
         assertMenu()
         val afterStart = tg.sent("sendMessage").size
         bot.handle(tgMessage(11, "Меню"))
         assertMenu()
-        // Later «Меню» taps edit the existing menu instead of sending another one.
+        // Later «Меню» taps edit the existing menu instead of sending another one; the keyboard is not installed again.
         assertEquals(afterStart, tg.sent("sendMessage").size)
-        assertTrue("Нет активной подписки" in tg.lastScreen()["text"]!!.jsonPrimitive.content)
+        assertTrue("Информация о подписке" in tg.lastScreen().screenText())
+        // A second /start: no second welcome, one new menu message, the old one removed.
+        tg.calls.clear()
+        bot.handle(tgMessage(11, "/start"))
+        assertEquals(listOf("sendMessage", "deleteMessage"), tg.calls.map { it.first })
+        assertTrue(tg.texts(11).none { it.startsWith("BoopVPN: быстрый") })
 
-        // Labels from the old five-button keyboard still open the same sections.
+        // Labels from the older keyboards still open the same sections.
         bot.handle(tgMessage(11, "🔑 Ключи и подключения"))
-        val keys = tg.lastScreen().buttons().map { it.second }
-        for (d in listOf("keys", "devices", "app", "menu")) assertTrue(d in keys, "$d in $keys")
+        assertTrue(tg.lastScreen().buttons().any { it.second == "menu" })
         bot.handle(tgMessage(11, "⚙️ Настройки"))
-        val settings = tg.lastScreen().buttons().map { it.second }
-        assertTrue("pay" !in settings, settings.toString())
-        for (d in listOf("notify", "login", "language", "menu")) assertTrue(d in settings, "$d in $settings")
+        val settings = tg.lastScreen()
+        assertTrue("pay" !in settings.buttons().map { it.second }, settings.toString())
+        assertEquals(listOf("🔔 Уведомления", "🌐 Войти на сайте", "🗣️ Сменить язык / Language", "⬅️ Меню"), settings.buttons().map { it.first })
+        assertTrue("Уведомления, язык и вход на сайт" in settings.screenText())
         bot.handle(tgMessage(11, "🆘 Помощь"))
         val help = tg.lastScreen()
-        assertTrue("support" in help.buttons().map { it.second }, help.buttons().toString())
-        for (c in listOf("/start", "/menu", "/keys", "/pay", "/support")) assertTrue(c in help["text"]!!.jsonPrimitive.content, help["text"].toString())
+        assertEquals(listOf("support", "menu"), help.buttons().map { it.second })
+        for (c in listOf("/start", "/menu", "/keys", "/pay", "/devices", "/support", "/login")) assertTrue(c in help.screenText(), help.screenText())
+        assertTrue("«Подключить VPN»" in help.screenText(), help.screenText())
         bot.handle(tgMessage(11, "🎁 Получить 14 дней бесплатно"))
         val invite = tg.texts(11).last()
         assertTrue("впервые оплатит подписку" in invite, invite)
@@ -549,6 +623,12 @@ class TelegramBotTest {
         bot.prepare()
         val commands = tg.sent("setMyCommands").first()["commands"]!!.jsonArray.map { it.jsonObject["command"]!!.jsonPrimitive.content }
         assertTrue(commands.containsAll(listOf("start", "menu", "help", "keys", "pay", "support")), commands.toString())
+
+        // After a restart (a new bot) the keyboard is remembered in the database: not installed again.
+        val again = NumberedTelegram()
+        bot(again).handle(tgMessage(11, "/menu"))
+        assertTrue(again.sent("sendMessage").none { it.replyButtons().isNotEmpty() }, again.calls.toString())
+        assertTrue(again.sent("deleteMessage").isEmpty())
     }
 
     @Test fun `a devices list with no devices does not ask to delete one`() = harness {
@@ -558,7 +638,7 @@ class TelegramBotTest {
         bot.handle(tgCallback(12, "devices", messageId = tg.lastMessageId("sendMessage")))
         val text = tg.lastScreen()["text"]!!.jsonPrimitive.content
         assertTrue("Подключённых устройств пока нет" in text, text)
-        assertTrue("Ссылка-подписка из «Мои ключи» не входит в лимит" in text, text)
+        assertTrue("Ссылка-подписка из «Подключить VPN» не входит в лимит" in text, text)
         assertTrue("Удалите устройство" !in text, text)
     }
 
@@ -652,7 +732,8 @@ class TelegramBotTest {
         bot.handle(tgMessage(601, "/status"))
         bot.handle(tgCallback(601, "menu", messageId = tg.lastMessageId("sendMessage")))
         assertTrue(tg.sent("sendWidget").isEmpty())
-        assertEquals(1, tg.sent("sendMessage").size)
+        // The welcome and the menu; then edits.
+        assertEquals(2, tg.sent("sendMessage").size)
         assertTrue(tg.sent("editMessageText").size >= 2)
         val uid = userIdOfTelegram(601)!!
         services.payments.markPaid(services.payments.create(uid, tariff(MONTH), dev.jaganet.server.services.Channel.WEB).id)
@@ -665,11 +746,12 @@ class TelegramBotTest {
         val bot = bot(tg)
         bot.handle(tgMessage(602, "/start"))
         val card = tg.sent("sendWidget").single()
-        assertTrue("Нет активной подписки" in card["caption"]!!.jsonPrimitive.content, card.toString())
+        assertTrue("Информация о подписке" in card["caption"]!!.jsonPrimitive.content, card.toString())
         assertEquals(
             listOf(
-                "💳 Купить подписку" to "pay",
-                "🔑 Ключи и подключения" to "section:keys",
+                "🔑 Подключить VPN" to "connect",
+                "💳 Продлить подписку" to "pay",
+                "🌐 Сайт" to "https://boop.example/?lang=ru",
                 "⚙️ Настройки" to "section:settings",
                 "🆘 Помощь" to "help",
                 "🎁 Получить 14 дней бесплатно" to "invite",
@@ -688,8 +770,7 @@ class TelegramBotTest {
         val status = tg.sent("sendWidget").last()
         assertTrue("Подписка активна до" in status["caption"]!!.jsonPrimitive.content && "Устройства" in status["caption"]!!.jsonPrimitive.content)
         assertEquals("🎁 Получить 14 дней бесплатно" to "invite", status.buttons().last())
-        // With a subscription the first button extends it (issue #154).
-        assertEquals("💳 Продлить" to "pay", status.buttons().first())
+        assertEquals("💳 Продлить подписку" to "pay", status.buttons()[1])
         val d = status.data()
         assertEquals("active", d["st"]!!.jsonPrimitive.content)
         assertNotNull(d["exp"]); assertNotNull(d["from"])
@@ -707,7 +788,7 @@ class TelegramBotTest {
     @Test fun `without the mini app the card keeps the whole menu under it`() = harness(mapOf("TELEGRAM_WIDGET" to "all")) {
         val tg = NumberedTelegram()
         bot(tg).handle(tgMessage(603, "/start"))
-        assertEquals(listOf("pay", "section:keys", "section:settings", "help", "invite"), tg.sent("sendWidget").single().buttons().map { it.second })
+        assertEquals(listOf("connect", "pay", "http://localhost:4000/?lang=ru", "section:settings", "help", "invite"), tg.sent("sendWidget").single().buttons().map { it.second })
         assertEquals(listOf("Меню"), tg.sent("sendMessage").single().replyButtons())
     }
 
@@ -717,6 +798,7 @@ class TelegramBotTest {
         bot.handle(tgMessage(604, "/start"))
         assertTrue(tg.sent("sendWidget").isEmpty())
         ctx.db.run { it.exec("UPDATE users SET role='owner' WHERE telegram_id=604") }
+        bot.invalidate(userIdOfTelegram(604)!!)
         bot.handle(tgMessage(604, "/start"))
         assertEquals(1, tg.sent("sendWidget").size)
     }
@@ -727,7 +809,7 @@ class TelegramBotTest {
         bot(tg).handle(tgMessage(605, "/start"))
         assertEquals(1, tg.sent("sendWidget").size)
         assertEquals(
-            listOf("pay", "section:keys", "section:settings", "help", "invite"),
+            listOf("connect", "pay", "https://boop.example/?lang=ru", "section:settings", "help", "invite"),
             tg.lastScreen().buttons().map { it.second },
         )
         assertEquals(listOf("Меню"), tg.sent("sendMessage").lastReply().replyButtons())

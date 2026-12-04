@@ -131,6 +131,7 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
         },
         botAlive = { bot?.lastPollOk },
         botEnabled = ctx.cfg.telegramBotToken != null,
+        botStats = { bot?.metrics?.snapshot() },
         blocklists = blocklists,
     )
     /** The owner's status page in one answer (GET /admin/servers/overview). */

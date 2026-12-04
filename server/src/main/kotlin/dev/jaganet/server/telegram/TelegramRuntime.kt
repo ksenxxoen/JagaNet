@@ -15,8 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -44,7 +44,7 @@ fun webhookSecret(s: Services): String =
 /**
  * Starts the bot when TELEGRAM_BOT_TOKEN is set (called from Main.kt). Long polling by default,
  * webhook with TELEGRAM_MODE=webhook. Everything runs in its own supervisor scope: when Telegram
- * is unreachable the bot keeps retrying with growing pauses, and nothing it does can stop the panel.
+ * is unreachable the bot keeps retrying, and nothing it does can stop the panel.
  */
 fun Application.startTelegramBot(s: Services) {
     val token = s.ctx.cfg.telegramBotToken ?: return
@@ -53,6 +53,7 @@ fun Application.startTelegramBot(s: Services) {
     val api = HttpTelegramApi(token, cfg)
     val bot = TelegramBot(s, api, scope)
     s.bot = bot
+    val runner = TelegramRunner(bot, api, cfg, s, scope)
     if (cfg.webhook) {
         val secret = webhookSecret(s)
         routing {
@@ -62,13 +63,14 @@ fun Application.startTelegramBot(s: Services) {
                 }
                 val update = runCatching { Json.parseToJsonElement(call.receiveText()).jsonObject }.getOrNull()
                 // Answer at once: Telegram resends updates that take long, and our work may call Telegram back.
-                if (update != null) scope.launch { runCatching { bot.handle(update) }.onFailure { log.error("update failed", it) } }
+                if (update != null) runner.submit(update)
                 call.respondText("ok")
             }
         }
     }
-    scope.launch { TelegramRunner(bot, api, cfg, s, scope).run(webhookSecret(s)) }
-    scope.launch {
+    scope.launch { runner.run(webhookSecret(s)) }
+    // Reminders and status cards: background work with its own connections (never in front of a tap).
+    scope.launch(BackgroundWork) {
         delay(60_000)
         while (true) {
             runCatching { bot.remind() }.onSuccess { if (it > 0) log.info("Telegram reminders sent: {}", it) }.onFailure { log.warn("Telegram reminders: ${it.message}") }
@@ -80,10 +82,18 @@ fun Application.startTelegramBot(s: Services) {
 }
 
 /** Connects to Telegram and keeps receiving updates. Split out so tests can run it against a fake Bot API. */
-class TelegramRunner(private val bot: TelegramBot, private val api: TelegramApi, private val cfg: TelegramConfig, private val s: Services, private val scope: CoroutineScope? = null) {
-    private val chatLocks = ConcurrentHashMap<Long, Mutex>()
-    /** Pause after the n-th failure in a row: 5 s, 10 s, 20 s… up to 2 minutes. */
-    private fun backoff(failures: Int) = (5_000L shl (failures - 1).coerceIn(0, 5)).coerceAtMost(120_000L)
+class TelegramRunner(
+    private val bot: TelegramBot,
+    private val api: TelegramApi,
+    private val cfg: TelegramConfig,
+    private val s: Services,
+    private val scope: CoroutineScope? = null,
+    /** Telegram's long-poll timeout in seconds; the HTTP timeout is this plus [TelegramTiming.pollExtra]. */
+    private val pollTimeout: Int = POLL_TIMEOUT,
+    /** How long one update may hold its chat's queue before the next one starts (see [ChatLanes]). */
+    stall: Duration = Duration.ofSeconds(6),
+) {
+    private val lanes = scope?.let { sc -> ChatLanes(sc, stall, handle = { u -> handleSafely(u) }, dropped = { u -> bot.answerStale(u) }) }
 
     suspend fun run(secret: String, maxPolls: Int = Int.MAX_VALUE) {
         var failures = 0
@@ -103,6 +113,23 @@ class TelegramRunner(private val bot: TelegramBot, private val api: TelegramApi,
         if (cfg.webhook) keepWebhook(secret) else poll(maxPolls)
     }
 
+    /** One update from polling or the webhook: in order per chat, stale taps skipped; inline without a scope (tests). */
+    suspend fun submit(update: JsonObject) {
+        val l = lanes ?: return handleSafely(update)
+        val chat = updateChatId(update)
+        if (chat == null) scope!!.launch { handleSafely(update) } else l.submit(chat, update)
+    }
+
+    private suspend fun handleSafely(update: JsonObject) {
+        try {
+            bot.handle(update)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.error("update failed", e)
+        }
+    }
+
     private suspend fun poll(maxPolls: Int) {
         // A webhook left from an earlier setup would make getUpdates fail with 409.
         runCatching { api.call("deleteWebhook", buildJsonObject { put("drop_pending_updates", false) }) }
@@ -111,7 +138,7 @@ class TelegramRunner(private val bot: TelegramBot, private val api: TelegramApi,
         repeat(maxPolls) {
             val updates = try {
                 api.call("getUpdates", buildJsonObject {
-                    put("offset", offset); put("timeout", 50)
+                    put("offset", offset); put("timeout", pollTimeout)
                     putJsonArray("allowed_updates") { allowedUpdates(cfg).forEach { add(it) } }
                 }).jsonArray.also { bot.lastPollOk = s.ctx.now(); failures = 0 }
             } catch (e: CancellationException) {
@@ -119,41 +146,16 @@ class TelegramRunner(private val bot: TelegramBot, private val api: TelegramApi,
             } catch (e: Exception) {
                 failures++
                 log.warn("getUpdates: ${e.message}")
+                bot.metrics.call("getUpdates", 0, error = true, timeout = (e as? TelegramException)?.timeout == true)
                 delay(backoff(failures))
                 return@repeat
             }
             for (u in updates) {
                 val update = u.jsonObject
                 offset = update["update_id"]!!.jsonPrimitive.long + 1
-                val run = suspend {
-                    try {
-                        bot.handle(update)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        log.error("update failed", e)
-                    }
-                }
-                val sc = scope
-                if (sc == null) {
-                    run()
-                } else {
-                    val chat = updateChatId(update)
-                    sc.launch {
-                        if (chat == null) run()
-                        else chatLocks.getOrPut(chat) { Mutex() }.withLock { run() }
-                    }
-                }
+                submit(update)
             }
         }
-    }
-
-    private fun updateChatId(u: JsonObject): Long? {
-        val msg = u["message"]?.jsonObject ?: u["callback_query"]?.jsonObject?.get("message")?.jsonObject
-        msg?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
-        u["callback_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
-        u["widget_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
-        return null
     }
 
     /** Registers the webhook (again after failures) and checks it every minute for the monitoring page. */
@@ -184,4 +186,81 @@ class TelegramRunner(private val bot: TelegramBot, private val api: TelegramApi,
             }
         }
     }
+
+    companion object {
+        /** Seconds Telegram holds getUpdates open (issue #160: shorter than the gateway's idle limits). */
+        const val POLL_TIMEOUT = 25
+
+        /**
+         * Pause after the n-th failure in a row: 1 s, 2 s, 4 s… up to a minute. One lost request
+         * (the gateway dropped it) costs a second, not five; only a run of failures backs off for long.
+         */
+        fun backoff(failures: Int): Long = (1_000L shl (failures - 1).coerceIn(0, 6)).coerceAtMost(60_000L)
+
+        fun updateChatId(u: JsonObject): Long? {
+            val msg = u["message"]?.jsonObject ?: u["callback_query"]?.jsonObject?.get("message")?.jsonObject
+            msg?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+            u["callback_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+            u["widget_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+            return null
+        }
+    }
+}
+
+/**
+ * Updates of one chat run one after another, so a user's messages are answered in order; chats
+ * don't wait for each other. Two guards against a slow Telegram (issue #160):
+ *  - taps (callback queries) still waiting when a newer tap of the same chat arrives are skipped:
+ *    only the latest screen is drawn, the skipped ones just get their answerCallbackQuery ([dropped]);
+ *  - one update holds its chat for at most [stall]: if it is still waiting for Telegram after that,
+ *    it finishes in the background and the next update of the chat starts.
+ */
+class ChatLanes(
+    private val scope: CoroutineScope,
+    private val stall: Duration,
+    private val handle: suspend (JsonObject) -> Unit,
+    private val dropped: suspend (JsonObject) -> Unit,
+) {
+    private class Lane {
+        val queue = ArrayDeque<JsonObject>()
+        var running = false
+        var closed = false
+    }
+
+    private val lanes = ConcurrentHashMap<Long, Lane>()
+
+    fun submit(chat: Long, update: JsonObject) {
+        while (true) {
+            val lane = lanes.computeIfAbsent(chat) { Lane() }
+            val stale = mutableListOf<JsonObject>()
+            val start = synchronized(lane) {
+                if (lane.closed) null
+                else {
+                    if (isTap(update)) lane.queue.removeAll { old -> isTap(old).also { if (it) stale += old } }
+                    lane.queue.addLast(update)
+                    (!lane.running).also { lane.running = true }
+                }
+            } ?: continue
+            for (old in stale) scope.launch { runCatching { dropped(old) } }
+            if (start) scope.launch { drain(chat, lane) }
+            return
+        }
+    }
+
+    private suspend fun drain(chat: Long, lane: Lane) {
+        while (true) {
+            val next = synchronized(lane) {
+                lane.queue.removeFirstOrNull() ?: run {
+                    lane.running = false
+                    lane.closed = true
+                    lanes.remove(chat, lane)
+                    null
+                }
+            } ?: return
+            val job = scope.launch { handle(next) }
+            withTimeoutOrNull(stall.toMillis()) { job.join() }
+        }
+    }
+
+    private fun isTap(u: JsonObject) = u["callback_query"] != null
 }
