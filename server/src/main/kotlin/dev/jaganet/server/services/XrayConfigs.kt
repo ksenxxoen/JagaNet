@@ -19,8 +19,9 @@ import kotlinx.serialization.json.putJsonObject
  * import one per server and run as they are: the only way to hand them DNS and routing together
  * (https://www.happ.su/main/dev-docs/examples-of-links-and-parameters, "JSON Arrays").
  *
- * First "✅ Самый быстрый": every location's Vision (TCP) link behind an Xray `leastPing` balancer
- * with the `observatory`, as the sing-box and Clash profiles have it; then one config per link of
+ * First "✅ Самый быстрый": an Xray `leastPing` balancer with the `observatory` over every variant
+ * (XHTTP included) of the balancing entries, or, without an entry, over every location's Vision
+ * (TCP) link, as the sing-box and Clash profiles have it ([VlessSubscription.balanced]); then one config per link of
  * the base64 list, in its order and with its names (XHTTP backups included, placeholders after a
  * balancing entry and before the other locations). Placeholders are not in the balancer.
  *
@@ -54,9 +55,9 @@ object XrayConfigs {
         pretty.encodeToString(JsonElement.serializer(), configs(locations, lang, options)) + "\n"
 
     fun configs(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): JsonArray = buildJsonArray {
-        val tcp = VlessSubscription.tcp(locations, lang)
-        if (tcp.isNotEmpty()) {
-            val outbounds = tcp.mapIndexed { i, (uuid, _, v) -> outbound(if (i == 0) PROXY else "$PROXY-${i + 1}", uuid, v) }
+        val members = VlessSubscription.balanced(locations, lang)
+        if (members.isNotEmpty()) {
+            val outbounds = members.mapIndexed { i, (uuid, _, v) -> outbound(if (i == 0) PROXY else "$PROXY-${i + 1}", uuid, v) }
             add(config(VlessSubscription.autoName(lang), outbounds, balanced = true, options))
         }
         for (item in SubscriptionLayout.items(locations, lang)) when (item) {

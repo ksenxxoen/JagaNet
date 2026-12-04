@@ -428,6 +428,43 @@ class VlessLocationsTest {
         assertTrue(list.none { it.startsWith("🇷🇺") }, list.toString())
     }
 
+    @Test fun `Happ JSON balances over the entry's variants only, XHTTP included, when there is an entry`() = harness(mapOf("PUBLIC_URL" to "https://boop.example", "VLESS_BALANCER" to "1")) {
+        node("XX", "entry.example.com", displayName = "Entry", role = "entry", sortOrder = 0)
+        node("NL", "nl.example.com", displayName = "Exit", role = "exit", sortOrder = 1)
+        val u = signIn("entry-balance@example.com")
+        services.vlessKeys.sync()
+        val happ = Json.parseToJsonElement(sub(tokenOf(u.session.user.id), ua = "Happ/1.63.1").bodyAsText()).jsonArray
+        val auto = happ[0].jsonObject
+        assertEquals("✅ Самый быстрый", auto["remarks"]!!.jsonPrimitive.content)
+        val proxies = auto["outbounds"]!!.jsonArray.map { it.jsonObject }.filter { it["protocol"]!!.jsonPrimitive.content == "vless" }
+        fun hostOf(o: JsonObject) = o["settings"]!!.jsonObject["vnext"]!!.jsonArray.single().jsonObject["address"]!!.jsonPrimitive.content
+        fun netOf(o: JsonObject) = o["streamSettings"]!!.jsonObject["network"]!!.jsonPrimitive.content
+        assertEquals(listOf("entry.example.com", "entry.example.com"), proxies.map { hostOf(it) })
+        assertEquals(listOf("tcp", "xhttp"), proxies.map { netOf(it) })
+        assertEquals(listOf("proxy", "proxy-2"), proxies.map { it["tag"]!!.jsonPrimitive.content })
+        val routing = auto["routing"]!!.jsonObject
+        val balancer = routing["balancers"]!!.jsonArray.single().jsonObject
+        assertEquals("leastPing", balancer["strategy"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(listOf("proxy"), balancer["selector"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("proxy"), auto["observatory"]!!.jsonObject["subjectSelector"]!!.jsonArray.map { it.jsonPrimitive.content })
+        // The exit keeps its own entries after the group.
+        val rest = happ.drop(1).map { it.jsonObject }
+        assertTrue(rest.any { e -> e["outbounds"]!!.jsonArray.any { o -> o.jsonObject["protocol"]!!.jsonPrimitive.content == "vless" && runCatching { hostOf(o.jsonObject) }.getOrNull() == "nl.example.com" } })
+    }
+
+    @Test fun `Happ JSON without an entry still balances over every location's Vision link`() = harness(mapOf("PUBLIC_URL" to "https://boop.example")) {
+        node("FI", "fi.example.com", sortOrder = 0)
+        node("NL", "nl.example.com", sortOrder = 1)
+        val u = signIn("no-entry-balance@example.com")
+        services.vlessKeys.sync()
+        val happ = Json.parseToJsonElement(sub(tokenOf(u.session.user.id), ua = "Happ/1.63.1").bodyAsText()).jsonArray
+        val proxies = happ[0].jsonObject["outbounds"]!!.jsonArray.map { it.jsonObject }.filter { it["protocol"]!!.jsonPrimitive.content == "vless" }
+        assertEquals(
+            listOf("fi.example.com" to "tcp", "nl.example.com" to "tcp"),
+            proxies.map { it["settings"]!!.jsonObject["vnext"]!!.jsonArray.single().jsonObject["address"]!!.jsonPrimitive.content to it["streamSettings"]!!.jsonObject["network"]!!.jsonPrimitive.content },
+        )
+    }
+
     @Test fun `VLESS_SUB_ANNOUNCE is sent as a base64 announce header and omitted when off`() {
         val text = "⚡ — low ping\nTorrent✅ — only on marked servers"
         harness(mapOf("PUBLIC_URL" to "https://boop.example", "VLESS_SUB_ANNOUNCE" to "⚡ — low ping\nTorrent✅ — only on marked servers")) {
