@@ -65,6 +65,8 @@ class Monitor(
     /** Last successful Telegram poll; null when the bot is off. */
     private val botAlive: () -> Instant? = { null },
     private val botEnabled: Boolean = false,
+    /** The bot's speed over the last hour (issue #160); null when the bot is off. */
+    private val botStats: () -> dev.jaganet.server.telegram.BotMetrics.Snapshot? = { null },
     private val lang: Lang = Lang.DEFAULT,
     /** Roskomnadzor and throttled-range lists (cheburcheck.ru's sources); null = not checked. */
     private val blocklists: dev.jaganet.server.services.Blocklists? = null,
@@ -195,6 +197,7 @@ class Monitor(
         val cert = certDays(now)
         val dnsMs = probe.dns("cloudflare.com")
         val botOk = botAlive()?.let { Duration.between(it, now) < Duration.ofMinutes(3) } == true
+        val stats = runCatching { botStats() }.getOrNull()
 
         // ---- checks, worded in any language (the status page asks in its reader's language)
         fun build(L: Lang): List<HealthCheck> = buildList {
@@ -210,7 +213,19 @@ class Monitor(
                 if (cert == Long.MIN_VALUE) HealthCheck("cert", CheckLevel.WARNING, "Can't read the certificate")
                 else HealthCheck("cert", when { cert < 3 -> CheckLevel.CRITICAL; cert < 14 -> CheckLevel.WARNING; else -> CheckLevel.OK }, "Valid for {n} more days", mapOf("n" to "$cert")),
             )
-            if (botEnabled) add(if (botOk) HealthCheck("bot", CheckLevel.OK, "Working") else HealthCheck("bot", CheckLevel.WARNING, "The bot can't reach Telegram"))
+            if (botEnabled) add(
+                when {
+                    !botOk -> HealthCheck("bot", CheckLevel.WARNING, "The bot can't reach Telegram")
+                    stats?.updateP50 == null -> HealthCheck("bot", CheckLevel.OK, "Working")
+                    else -> HealthCheck(
+                        "bot", CheckLevel.OK, "Working, answers in {p50} ms (p95 {p95} ms), Bot API p95 {api} ms, in an hour {errors} errors and {timeouts} timeouts",
+                        mapOf(
+                            "p50" to "${stats.updateP50}", "p95" to "${stats.updateP95}", "api" to "${stats.callP95 ?: 0}",
+                            "errors" to "${stats.errors}", "timeouts" to "${stats.timeouts}",
+                        ),
+                    )
+                },
+            )
             add(level(cpu, 0.9, 1.01).let { HealthCheck("cpu", it, "Load {p}%", mapOf("p" to pct(cpu))) })
             val memShare = memUsed.toDouble() / memTotal.coerceAtLeast(1)
             add(HealthCheck("memory", level(memShare, 0.9, 0.97), "{used} of {total} used", mapOf("used" to bytes(memUsed), "total" to bytes(memTotal))))

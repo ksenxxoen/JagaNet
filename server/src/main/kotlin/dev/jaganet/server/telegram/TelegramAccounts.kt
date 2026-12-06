@@ -127,15 +127,17 @@ class TelegramAccounts(private val ctx: Ctx, private val auth: AuthService, priv
             null -> {}
             else -> return@tx LinkResult.ACCOUNT_HAS_OTHER to email
         }
-        val other = sql.one("SELECT id, email FROM users WHERE telegram_id=? FOR UPDATE", tg.id)
+        val other = sql.one("SELECT id, email, tg_keyboard_at FROM users WHERE telegram_id=? FOR UPDATE", tg.id)
         if (other != null) {
             if (!isPlaceholder(other.str("email"))) return@tx LinkResult.TELEGRAM_ON_OTHER to email
             if (hasPurchases(sql, other.str("id"))) return@tx LinkResult.TELEGRAM_HAS_PURCHASES to email
             deleteAccount(sql, other.str("id"))
         }
+        // The chat stays the same: its «Меню» keyboard is already there, and the person has seen the bot (no welcome later).
         sql.exec(
-            "UPDATE users SET telegram_id=?, tg_username=?, tg_first_name=?, tg_last_name=?, tg_blocked_at=NULL WHERE id=?::uuid",
-            tg.id, tg.username, tg.firstName, tg.lastName, userId,
+            """UPDATE users SET telegram_id=?, tg_username=?, tg_first_name=?, tg_last_name=?, tg_blocked_at=NULL,
+                 tg_keyboard_at=?, tg_welcomed_at=coalesce(tg_welcomed_at, ?) WHERE id=?::uuid""",
+            tg.id, tg.username, tg.firstName, tg.lastName, other?.instantOrNull("tg_keyboard_at"), ctx.now(), userId,
         )
         LinkResult.LINKED to email
     }

@@ -81,8 +81,8 @@ fun Route.adminApi(s: Services) {
     }
     delete("/admin/test-accounts/{id}") { call.owner(); s.testAccounts.delete(call.parameters["id"]!!); call.respond(OkRes()) }
     get("/admin/tariffs") { call.owner(); call.respond(AdminTariffsRes(s.tariffs.all())) }
-    post("/admin/tariffs") { call.owner(); s.tariffs.create(call.receive<TariffReq>()); call.respond(AdminTariffsRes(s.tariffs.all())) }
-    put("/admin/tariffs/{id}") { call.owner(); s.tariffs.update(call.parameters["id"]!!, call.receive<TariffReq>()); call.respond(AdminTariffsRes(s.tariffs.all())) }
+    post("/admin/tariffs") { call.owner(); s.tariffs.create(call.receive<TariffReq>()); s.bot?.tariffsChanged(); call.respond(AdminTariffsRes(s.tariffs.all())) }
+    put("/admin/tariffs/{id}") { call.owner(); s.tariffs.update(call.parameters["id"]!!, call.receive<TariffReq>()); s.bot?.tariffsChanged(); call.respond(AdminTariffsRes(s.tariffs.all())) }
     get("/admin/finance") {
         call.owner()
         val q = call.request.queryParameters["period"]

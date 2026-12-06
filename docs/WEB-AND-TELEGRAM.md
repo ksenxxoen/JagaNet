@@ -56,10 +56,52 @@ curl -fsSL https://raw.githubusercontent.com/ksenxxoen/JagaNet/claude/adoring-br
 | `TELEGRAM_MINIAPP_URL` | `$PUBLIC_URL/tg/app` | Where the mini app opens (https only). |
 | `TELEGRAM_WIDGET` | `off` | The status card in the chat (below): `off` (the text menu, as before), `owner` (only the owner gets the card), `all`. |
 | `TELEGRAM_COMMUNITY_URL` | empty | The project's Telegram group or channel (`https://t.me/...` or `https://telegram.me/...`; anything else is ignored with a warning in the log). When set: a «Наша группа в Telegram» button in the bot menu, `/help` and the support message, the `/community` command, a card in the mini app's Support tab and a row in its Profile, and a link in the website's footer and on `#/support`. Empty: none of these. It is also in `GET /v1/site` as `communityUrl`. |
+| `TELEGRAM_NEWS_URL` | empty | The project's news (any `https://` link). When set: «📰 Новости» in the bot's main menu. Empty: no button. |
+| `TELEGRAM_SUPPORT_URL` | empty | A support account or page (any `https://` link, e.g. `https://t.me/<support account>`). When set: every «Поддержка» button and `/support` open it. Empty: the support chat inside the bot (`TELEGRAM_SUPPORT_CHAT_ID`), as before. |
 
-If Telegram can't be reached the bot retries with growing pauses (5 s up to 2 min); every call has
-a short timeout, payments and the website never wait for Telegram, and the status page shows
-"The bot can't reach Telegram".
+If Telegram can't be reached the bot retries with growing pauses (1 s, 2 s, 4 s… up to a minute);
+every call has a short timeout, payments and the website never wait for Telegram, and the status
+page shows "The bot can't reach Telegram".
+
+### Speed (issue #160)
+
+The bot talks to the Bot API through whatever is in `TELEGRAM_API_URL` (a gateway, a proxy). That
+chain usually answers in 0.1 to 0.2 s but sometimes takes 3 to 10 s or never answers. So:
+
+- **A tap costs one round trip.** `answerCallbackQuery` goes out at once and nobody waits for it;
+  each screen is one call (`editMessageText`, or `editMessageMedia` / `editMessageCaption` for a
+  picture). `/start` of a returning user is one new message (the old menu is deleted in the background).
+- **Short timeouts.** 5 s per call (20 s with a file), connection 3 s. A call that is safe to repeat
+  (edits, answers, deletes) gets a second, parallel request if the first hasn't answered in 1.2 s,
+  and the first answer wins. A message is never sent twice: `sendMessage` is repeated only when
+  the connection could not be made. 5xx and 429 (up to 5 s) are retried once.
+- **Polling.** `getUpdates` with `timeout=25`, HTTP timeout 35 s, on its own connections. After a
+  failed poll the next comes in 1 s; longer pauses only after several failures in a row.
+- **Queues.** Updates of one chat run in order, chats in parallel. A tap that is still waiting when a
+  newer tap of the same chat arrives is skipped (only its spinner is stopped): fast tapping draws
+  only the last screen. One update holds its chat for at most 6 s. Reminders and status cards use
+  separate connections, two at a time, and never queue in front of a user's tap.
+- **Cache.** The plans on sale (20 s) and what the menu shows about a user (15 s: plan, traffic,
+  devices, owner) are cached; a payment, an admin change, a reward or a device change drops the
+  user's entry at once, a tariff edit drops the plans.
+- **Monitoring.** The status page's bot line shows the answer time (p50 / p95 over the last hour),
+  the Bot API's p95, errors and timeouts. A log warning "update handled in N ms, slowest call: <method> <ms> ms"
+  says where the time went (no token, no chat).
+
+### Banners and the welcome animation
+
+Each main screen can have a banner (a picture with the text as its caption), and the first `/start`
+of a new user shows the welcome animation. The files live in
+`server/src/main/resources/telegram/banners/`: `welcome.mp4`, `menu.jpg`, `connect.jpg`, `pay.jpg`,
+`invite.jpg`, `settings.jpg`, `help.jpg`. Make them from the design's sources with
+`scripts/telegram/compress-banners.sh <sources>` (JPEG 1280x427 up to 150 KB, MP4 H.264 without
+sound up to 300 KB; a test checks the sizes). Each file is uploaded to Telegram once; then only its
+`file_id` is sent (table `telegram_media`, keyed by the name and a hash of the file, so a new
+picture is uploaded again). If Telegram stops accepting an id the file is uploaded again, once.
+A missing file just means that screen is text, as before.
+
+The «Меню» keyboard is installed once per chat and remembered in the database (`users.tg_keyboard_at`);
+for a new user it comes with the welcome message.
 
 Commands: `/start` (menu), `/keys`, `/pay`, `/devices`, `/support`, `/help`, `/login`, plus the older
 `/key`, `/app`, `/status`, `/language`, `/invite`, `/myid`. Everything is also on inline buttons.
@@ -123,6 +165,15 @@ Telegram over HTTPS on 443, 80, 88 or 8443: set `TELEGRAM_MODE=webhook` (and
 `TELEGRAM_WEBHOOK_URL` if the public URL differs), restart. The bot registers the webhook itself
 and checks it every minute. Back to polling: remove `TELEGRAM_MODE`, restart (the webhook is
 deleted on start).
+
+Polling or webhook for speed (issue #160): with polling an update reaches the bot as soon as the
+open `getUpdates` returns, so the delivery delay is one trip through the gateway, the same as
+Telegram's own push to a webhook. The answers (`editMessageText` and the rest) go through the
+gateway in both modes, and they are where the time is lost. A webhook removes the hanging
+long-poll connection and the 1 s gap after a lost poll, but needs Telegram to reach the panel
+directly over HTTPS. Recommendation: stay on polling while outbound HTTPS through the gateway is
+the only way to Telegram; switch to a webhook only if the panel is reachable from Telegram and
+the status page keeps showing poll errors or timeouts after the gateway's IPv6 problem is fixed.
 
 ### Мини-приложение: как включить
 
