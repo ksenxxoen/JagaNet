@@ -84,6 +84,20 @@ class NumberedTelegram : TelegramApi {
         return found ?: error("no $method call")
     }
 
+    /** The message that installed the persistent reply keyboard (the welcome animation, or a text message). */
+    fun replyKeyboard(): JsonObject = calls.last { it.second.replyButtons().isNotEmpty() }.second
+
+    /** Id of the last screen sent with inline buttons (a photo, an animation, or a text message). */
+    fun screenId(): Long {
+        var next = 100L
+        var found: Long? = null
+        for ((m, p) in calls) if (m in ALLOCATE) {
+            if (m in SENDS && p.buttons().isNotEmpty()) found = next
+            next++
+        }
+        return found ?: error("no screen with buttons")
+    }
+
     override suspend fun call(method: String, params: JsonObject, upload: Upload?): JsonElement {
         (delays[method] ?: delays["*"])?.let { kotlinx.coroutines.delay(it) }
         if (down) throw TelegramException("$method: ConnectException", -1)
@@ -386,8 +400,8 @@ class TelegramBotTest {
         val bot = bot(tg)
         bot.handle(tgMessage(41, "/keys"))
         val token = ctx.db.run { it.one("SELECT k.link_token FROM vless_keys k JOIN users u ON u.id = k.user_id WHERE u.telegram_id=41") }!!.str("link_token")
-        // The QR code only when asked.
-        assertTrue(tg.uploads.none { it.first == "sendPhoto" })
+        // The QR code only when asked. The connect screen's banner is a JPEG, not that PNG.
+        assertTrue(tg.uploads.none { it.second.contentType == "image/png" })
         val screen = tg.lastScreen()
         val text = screen.screenText()
         assertTrue("/k/$token/vless" in text, text)
@@ -402,10 +416,10 @@ class TelegramBotTest {
         for (d in listOf("qr", "devices", "app", "support", "menu")) assertTrue(d in buttons.map { it.second }, "$d in $buttons")
         assertTrue(buttons.any { it.first.endsWith("Написать в поддержку") })
 
-        bot.handle(tgCallback(41, "qr", messageId = tg.lastMessageId("sendMessage")))
-        val photo = tg.uploads.single { it.first == "sendPhoto" }.second
+        bot.handle(tgCallback(41, "qr", messageId = tg.screenId(), photo = true))
+        val photo = tg.uploads.single { it.second.contentType == "image/png" }.second
         assertEquals("image/png", photo.contentType)
-        assertTrue("QR-код" in tg.sent("sendPhoto").single().screenText())
+        assertTrue("QR-код" in tg.sent("sendPhoto").last().screenText())
         // The link the bot gave is the real subscription.
         assertEquals(HttpStatusCode.OK, b.createClient {}.get("/k/$token/vless").status)
     }
@@ -419,7 +433,7 @@ class TelegramBotTest {
         services.payments.markPaid(services.payments.create(uid, tariff(MONTH), dev.jaganet.server.services.Channel.TELEGRAM).id)
         val text = tg.texts(42).takeLast(2).joinToString("\n")
         assertTrue("Оплата получена" in text && "/vless" in text, text)
-        assertEquals("image/png", tg.uploads.single { it.first == "sendPhoto" }.second.contentType)
+        assertEquals("image/png", tg.uploads.single { it.second.contentType == "image/png" }.second.contentType)
         // The menu shows the new subscription at once (the cache is dropped by the payment).
         bot.handle(tgMessage(42, "/menu"))
         assertTrue("Подписка активна до" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
@@ -440,13 +454,13 @@ class TelegramBotTest {
 
         bot.handle(tgMessage(51, "/devices"))
         val msg = tg.lastScreen()
-        val text = msg["text"]!!.jsonPrimitive.content
+        val text = msg.screenText()
         // The paid key from markPaid and the phone; the VLESS key is not in the list.
         assertTrue("Устройства 2 из 5" in text, text)
         assertTrue("Pixel" in text, text)
         assertFalse("VLESS" in text, text)
         val del = msg.buttons().first { "Pixel" in it.first }.second
-        bot.handle(tgCallback(51, del, messageId = tg.lastMessageId("sendMessage")))
+        bot.handle(tgCallback(51, del, messageId = tg.screenId(), photo = true))
         assertEquals("delok:" + del.removePrefix("del:"), tg.lastScreen().buttons().first().second)
         bot.handle(tgCallback(51, "delok:" + del.removePrefix("del:")))
         assertTrue("Устройство удалено" in tg.texts(51).last(), tg.texts(51).last())
@@ -571,14 +585,14 @@ class TelegramBotTest {
         )
         fun assertMenu() {
             assertEquals(sections, tg.lastScreen().buttons())
-            val kb = tg.sent("sendMessage").lastReply()
+            val kb = tg.replyKeyboard()
             assertEquals(listOf("Меню"), kb.replyButtons(), kb["reply_markup"].toString())
             assertTrue(kb["reply_markup"]!!.jsonObject["is_persistent"]!!.jsonPrimitive.content.toBoolean())
         }
         bot.handle(tgMessage(11, "/start"))
-        // A new user: the welcome (it carries the «Меню» keyboard), then the menu. Two messages, no edits, no deletes.
-        assertEquals(listOf("sendMessage", "sendMessage"), tg.calls.map { it.first }.filter { it != "setMyCommands" })
-        val welcome = tg.sent("sendMessage").first()
+        // A new user: the welcome animation (it carries the «Меню» keyboard), then the menu photo. No edits, no deletes.
+        assertEquals(listOf("sendAnimation", "sendPhoto"), tg.calls.map { it.first }.filter { it != "setMyCommands" })
+        val welcome = tg.sent("sendAnimation").first()
         assertTrue(welcome.screenText().startsWith("BoopVPN: быстрый"), welcome.screenText())
         assertEquals(listOf("Меню"), welcome.replyButtons())
         val start = tg.lastScreen()
@@ -588,16 +602,16 @@ class TelegramBotTest {
 
         bot.handle(tgMessage(11, "/menu"))
         assertMenu()
-        val afterStart = tg.sent("sendMessage").size
+        val afterStart = tg.sent("sendPhoto").size
         bot.handle(tgMessage(11, "Меню"))
         assertMenu()
         // Later «Меню» taps edit the existing menu instead of sending another one; the keyboard is not installed again.
-        assertEquals(afterStart, tg.sent("sendMessage").size)
+        assertEquals(afterStart, tg.sent("sendPhoto").size)
         assertTrue("Информация о подписке" in tg.lastScreen().screenText())
         // A second /start: no second welcome, one new menu message, the old one removed.
         tg.calls.clear()
         bot.handle(tgMessage(11, "/start"))
-        assertEquals(listOf("sendMessage", "deleteMessage"), tg.calls.map { it.first })
+        assertEquals(listOf("sendPhoto", "deleteMessage"), tg.calls.map { it.first })
         assertTrue(tg.texts(11).none { it.startsWith("BoopVPN: быстрый") })
 
         // Labels from the older keyboards still open the same sections.
@@ -635,8 +649,8 @@ class TelegramBotTest {
         val tg = NumberedTelegram()
         val bot = bot(tg)
         bot.handle(tgMessage(12, "/start"))
-        bot.handle(tgCallback(12, "devices", messageId = tg.lastMessageId("sendMessage")))
-        val text = tg.lastScreen()["text"]!!.jsonPrimitive.content
+        bot.handle(tgCallback(12, "devices", messageId = tg.screenId(), photo = true))
+        val text = tg.lastScreen().screenText()
         assertTrue("Подключённых устройств пока нет" in text, text)
         assertTrue("Ссылка-подписка из «Подключить VPN» не входит в лимит" in text, text)
         assertTrue("Удалите устройство" !in text, text)
@@ -646,14 +660,14 @@ class TelegramBotTest {
         val tg = NumberedTelegram()
         val bot = bot(tg)
         bot.handle(tgMessage(13, "/start"))
-        val menuId = tg.lastMessageId("sendMessage")
-        val sent = tg.sent("sendMessage").size
-        bot.handle(tgCallback(13, "section:settings", messageId = menuId))
-        assertEquals(sent, tg.sent("sendMessage").size)
-        assertEquals(menuId.toString(), tg.sent("editMessageText").last()["message_id"]!!.jsonPrimitive.content)
+        val menuId = tg.screenId()
+        val sent = tg.calls.count { it.first in NumberedTelegram.SENDS }
+        bot.handle(tgCallback(13, "section:settings", messageId = menuId, photo = true))
+        assertEquals(sent, tg.calls.count { it.first in NumberedTelegram.SENDS })
+        assertEquals(menuId.toString(), tg.sent("editMessageMedia").last()["message_id"]!!.jsonPrimitive.content)
         assertTrue("pay" !in tg.lastScreen().buttons().map { it.second })
-        bot.handle(tgCallback(13, "pay", messageId = menuId))
-        assertEquals(sent, tg.sent("sendMessage").size)
+        bot.handle(tgCallback(13, "pay", messageId = menuId, photo = true))
+        assertEquals(sent, tg.calls.count { it.first in NumberedTelegram.SENDS })
         assertTrue(tg.lastScreen().buttons().any { it.second.startsWith("buy:") || it.second == "menu" }, tg.lastScreen().buttons().toString())
     }
 
@@ -667,15 +681,15 @@ class TelegramBotTest {
         val group = "👥 Наша группа в Telegram" to community
         bot.handle(tgMessage(31, "/start"))
         assertTrue(tg.lastScreen().buttons().none { it == group }, tg.lastScreen().toString())
-        assertTrue(tg.sent("sendMessage").lastReply().replyButtons().none { "группа" in it })
-        bot.handle(tgCallback(31, "menu", messageId = tg.lastMessageId("sendMessage")))
-        assertTrue(tg.sent("sendMessage").lastReply().replyButtons().none { "группа" in it })
+        assertTrue(tg.replyKeyboard().replyButtons().none { "группа" in it })
+        bot.handle(tgCallback(31, "menu", messageId = tg.screenId(), photo = true))
+        assertTrue(tg.replyKeyboard().replyButtons().none { "группа" in it })
         bot.handle(tgMessage(31, "/help"))
         assertTrue("/community" in tg.texts(31).last() && community in tg.texts(31).last(), tg.texts(31).last())
         assertTrue(group in tg.lastScreen().buttons())
         bot.handle(tgMessage(31, "/community"))
         assertTrue(group in tg.lastScreen().buttons())
-        bot.handle(tgCallback(31, "support", messageId = tg.sent("editMessageText").last()["message_id"]!!.jsonPrimitive.content.toLong()))
+        bot.handle(tgCallback(31, "support", messageId = tg.lastScreen()["message_id"]!!.jsonPrimitive.content.toLong(), photo = true))
         val b = tg.lastScreen().buttons()
         assertTrue(group in b && "menu" in b.map { it.second }, b.toString())
         bot.prepare()
@@ -730,11 +744,13 @@ class TelegramBotTest {
         val bot = bot(tg)
         bot.handle(tgMessage(601, "/start"))
         bot.handle(tgMessage(601, "/status"))
-        bot.handle(tgCallback(601, "menu", messageId = tg.lastMessageId("sendMessage")))
+        bot.handle(tgCallback(601, "menu", messageId = tg.screenId(), photo = true))
         assertTrue(tg.sent("sendWidget").isEmpty())
-        // The welcome and the menu; then edits.
-        assertEquals(2, tg.sent("sendMessage").size)
-        assertTrue(tg.sent("editMessageText").size >= 2)
+        // The welcome animation and the menu photo; status and the menu tap edit that photo.
+        assertEquals(1, tg.sent("sendAnimation").size)
+        assertEquals(1, tg.sent("sendPhoto").size)
+        assertEquals(1, tg.sent("editMessageCaption").size)
+        assertEquals(1, tg.sent("editMessageMedia").size)
         val uid = userIdOfTelegram(601)!!
         services.payments.markPaid(services.payments.create(uid, tariff(MONTH), dev.jaganet.server.services.Channel.WEB).id)
         assertTrue(tg.sent("editMessageWidgetData").isEmpty())
@@ -758,7 +774,7 @@ class TelegramBotTest {
             ),
             card.buttons(),
         )
-        assertEquals(listOf("Меню"), tg.sent("sendMessage").single().replyButtons())
+        assertEquals(listOf("Меню"), tg.sent("sendAnimation").single().replyButtons())
         assertEquals("true", card["allow_queries"]!!.jsonPrimitive.content)
         assertEquals("none", card.data()["st"]!!.jsonPrimitive.content)
         val html = card["html"]!!.jsonPrimitive.content
@@ -789,7 +805,7 @@ class TelegramBotTest {
         val tg = NumberedTelegram()
         bot(tg).handle(tgMessage(603, "/start"))
         assertEquals(listOf("connect", "pay", "http://localhost:4000/?lang=ru", "section:settings", "help", "invite"), tg.sent("sendWidget").single().buttons().map { it.second })
-        assertEquals(listOf("Меню"), tg.sent("sendMessage").single().replyButtons())
+        assertEquals(listOf("Меню"), tg.sent("sendAnimation").single().replyButtons())
     }
 
     @Test fun `TELEGRAM_WIDGET=owner shows the card to the owner only`() = harness(cardOn + ("TELEGRAM_WIDGET" to "owner")) {
@@ -812,7 +828,7 @@ class TelegramBotTest {
             listOf("connect", "pay", "https://boop.example/?lang=ru", "section:settings", "help", "invite"),
             tg.lastScreen().buttons().map { it.second },
         )
-        assertEquals(listOf("Меню"), tg.sent("sendMessage").lastReply().replyButtons())
+        assertEquals(listOf("Меню"), tg.replyKeyboard().replyButtons())
         assertEquals(0, count("SELECT count(*)::int AS n FROM telegram_widgets"))
     }
 
