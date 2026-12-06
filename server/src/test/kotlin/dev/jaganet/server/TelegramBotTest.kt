@@ -180,6 +180,14 @@ fun JsonObject.replyButtons(): List<String> =
         it.jsonObject["text"]!!.jsonPrimitive.content
     }
 
+/** Inline buttons as sent, including fields the text/action pair drops. */
+fun JsonObject.inlineButtons(): List<JsonObject> =
+    (this["reply_markup"]?.jsonObject?.get("inline_keyboard")?.jsonArray ?: emptyList()).flatMap { it.jsonArray }.map { it.jsonObject }
+
+/** Reply-keyboard buttons as sent. */
+fun JsonObject.replyButtonObjects(): List<JsonObject> =
+    (this["reply_markup"]?.jsonObject?.get("keyboard")?.jsonArray ?: emptyList()).flatMap { it.jsonArray }.map { it.jsonObject }
+
 /** The last outgoing message that carries inline buttons (the main menu, not the «Меню» keyboard installer). */
 fun List<JsonObject>.lastInline(): JsonObject = last { it.buttons().isNotEmpty() }
 
@@ -656,6 +664,116 @@ class TelegramBotTest {
         bot(again).handle(tgMessage(11, "/menu"))
         assertTrue(again.sent("sendMessage").none { it.replyButtons().isNotEmpty() }, again.calls.toString())
         assertTrue(again.sent("deleteMessage").isEmpty())
+    }
+
+    @Test fun `connect and pay are primary and the site link is success in every language`() = harness(mapOf("TELEGRAM_NEWS_URL" to "https://t.me/example_news")) {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        fun assertColored(screen: JsonObject, site: String) {
+            val buttons = screen.inlineButtons()
+            assertTrue(buttons.any { it["callback_data"]?.jsonPrimitive?.content == "connect" }, buttons.toString())
+            assertTrue(buttons.any { it["callback_data"]?.jsonPrimitive?.content == "pay" }, buttons.toString())
+            assertTrue(buttons.any { it["url"]?.jsonPrimitive?.content == site }, buttons.toString())
+            for (b in buttons) {
+                val action = b["callback_data"]?.jsonPrimitive?.content ?: b["url"]?.jsonPrimitive?.content
+                val expect = when (action) {
+                    "connect", "pay" -> "primary"
+                    site -> "success"
+                    else -> null
+                }
+                if (expect == null) assertFalse(b.containsKey("style"), b.toString())
+                else assertEquals(expect, b["style"]!!.jsonPrimitive.content, b.toString())
+            }
+        }
+
+        bot.handle(tgMessage(11, "/start"))
+        assertColored(tg.lastScreen(), "http://localhost:4000/?lang=ru")
+        val welcomeKey = tg.sent("sendAnimation").single().replyButtonObjects().single()
+        assertEquals("Меню", welcomeKey["text"]!!.jsonPrimitive.content)
+        assertFalse(welcomeKey.containsKey("style"), welcomeKey.toString())
+
+        // Same colors after the labels change.
+        bot.handle(tgCallback(11, "lang:en", messageId = tg.screenId(), photo = true))
+        val en = tg.lastScreen()
+        assertTrue(en.buttons().any { it.first.endsWith("Connect VPN") && it.second == "connect" })
+        assertTrue(en.buttons().any { it.first.endsWith("Extend subscription") && it.second == "pay" })
+        assertColored(en, "http://localhost:4000/?lang=en")
+        bot.handle(tgCallback(11, "lang:de", messageId = tg.screenId(), photo = true))
+        val de = tg.lastScreen()
+        assertTrue(de.buttons().any { it.first.endsWith("VPN verbinden") && it.second == "connect" })
+        assertTrue(de.buttons().any { it.first.endsWith("Abo verlängern") && it.second == "pay" })
+        assertColored(de, "http://localhost:4000/?lang=de")
+
+        // Screens that do not offer those actions carry no color.
+        bot.handle(tgCallback(11, "section:settings", messageId = tg.screenId(), photo = true))
+        assertTrue(tg.lastScreen().inlineButtons().all { !it.containsKey("style") }, tg.lastScreen().inlineButtons().toString())
+        bot.handle(tgMessage(11, "/pay"))
+        assertTrue(tg.lastScreen().inlineButtons().all { !it.containsKey("style") }, tg.lastScreen().inlineButtons().toString())
+        bot.handle(tgCallback(11, "connect", messageId = tg.screenId(), photo = true))
+        assertTrue(tg.lastScreen().inlineButtons().all { !it.containsKey("style") }, tg.lastScreen().inlineButtons().toString())
+
+        // The way back to connect is the same callback, so it is primary too. The other buttons are not.
+        bot.handle(tgCallback(11, "devices", messageId = tg.screenId(), photo = true))
+        val devices = tg.lastScreen().inlineButtons()
+        assertEquals("primary", devices.single { it["callback_data"]?.jsonPrimitive?.content == "connect" }["style"]!!.jsonPrimitive.content)
+        assertTrue(devices.filter { it["callback_data"]?.jsonPrimitive?.content != "connect" }.all { !it.containsKey("style") })
+
+        // Status without a subscription has neither button. With one, both are primary and Menu is not.
+        bot.handle(tgMessage(11, "/status"))
+        assertTrue(tg.lastScreen().inlineButtons().all { !it.containsKey("style") }, tg.lastScreen().inlineButtons().toString())
+        val uid = userIdOfTelegram(11)!!
+        subscriptionUntil(uid, clock.plus(Duration.ofHours(60)))
+        bot.invalidate(uid)
+        bot.handle(tgMessage(11, "/status"))
+        val status = tg.lastScreen().inlineButtons()
+        assertEquals(listOf("connect", "pay", "menu"), status.map { it["callback_data"]!!.jsonPrimitive.content })
+        assertEquals("primary", status[0]["style"]!!.jsonPrimitive.content)
+        assertEquals("primary", status[1]["style"]!!.jsonPrimitive.content)
+        assertFalse(status[2].containsKey("style"))
+
+        // The reminder uses the shorter label and the same callback.
+        assertEquals(1, bot.remind())
+        val reminder = tg.sent("sendMessage").last { it["chat_id"]!!.jsonPrimitive.content == "11" }.inlineButtons()
+        assertEquals("pay", reminder[0]["callback_data"]!!.jsonPrimitive.content)
+        assertEquals("primary", reminder[0]["style"]!!.jsonPrimitive.content)
+        assertEquals("notify:off", reminder[1]["callback_data"]!!.jsonPrimitive.content)
+        assertFalse(reminder[1].containsKey("style"))
+
+        // A payment on the site announces connect, in the same color.
+        bot.handle(tgMessage(12, "/start"))
+        val payer = userIdOfTelegram(12)!!
+        services.payments.markPaid(services.payments.create(payer, tariff(MONTH), dev.jaganet.server.services.Channel.WEB).id)
+        val notice = tg.sent("sendMessage").last { it["chat_id"]!!.jsonPrimitive.content == "12" }.inlineButtons().single()
+        assertEquals("connect", notice["callback_data"]!!.jsonPrimitive.content)
+        assertEquals("primary", notice["style"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `the status card uses the same button colors`() = harness(mapOf("TELEGRAM_WIDGET" to "all", "PUBLIC_URL" to "https://boop.example", "TELEGRAM_NEWS_URL" to "https://t.me/example_news")) {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(21, "/start"))
+        val site = "https://boop.example/?lang=ru"
+        val card = tg.sent("sendWidget").single().inlineButtons()
+        for (b in card) {
+            val action = b["callback_data"]?.jsonPrimitive?.content ?: b["url"]?.jsonPrimitive?.content
+            val expect = when (action) {
+                "connect", "pay" -> "primary"
+                site -> "success"
+                else -> null
+            }
+            if (expect == null) assertFalse(b.containsKey("style"), b.toString())
+            else assertEquals(expect, b["style"]!!.jsonPrimitive.content, b.toString())
+        }
+        val welcomeKey = tg.sent("sendAnimation").single().replyButtonObjects().single()
+        assertFalse(welcomeKey.containsKey("style"), welcomeKey.toString())
+
+        val uid = userIdOfTelegram(21)!!
+        services.payments.markPaid(services.payments.create(uid, tariff(MONTH), dev.jaganet.server.services.Channel.WEB).id)
+        bot.handle(tgMessage(21, "/status"))
+        val status = tg.sent("sendWidget").last().inlineButtons()
+        assertEquals("primary", status.first { it["callback_data"]?.jsonPrimitive?.content == "connect" }["style"]!!.jsonPrimitive.content)
+        assertEquals("primary", status.first { it["callback_data"]?.jsonPrimitive?.content == "pay" }["style"]!!.jsonPrimitive.content)
+        assertEquals("success", status.first { it["url"]?.jsonPrimitive?.content == site }["style"]!!.jsonPrimitive.content)
     }
 
     @Test fun `the welcome is shown again after the user blocks or stops the bot`() = harness(mapOf("TELEGRAM_SUPPORT_CHAT_ID" to "-10074")) {
