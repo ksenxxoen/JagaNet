@@ -94,6 +94,7 @@ object XrayBalancer {
                         put("publicKey", e.settings.publicKey)
                         put("shortId", e.settings.shortId)
                     }
+                    t.finalmask?.let { put("finalmask", it) }
                     if (t.type == Vless.XHTTP) putJsonObject("xhttpSettings") {
                         put("path", t.path ?: "/")
                         put("mode", t.mode ?: "auto")

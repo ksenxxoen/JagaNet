@@ -90,7 +90,11 @@ object XrayConfigs {
         }
     }
 
-    /** One VLESS outbound for a variant of a location. Reality unless the variant's security is none. */
+    /**
+     * One VLESS outbound for a variant of a location. Reality unless the variant's security is none.
+     * A set [Vless.Variant.finalmask] is copied into `streamSettings.finalmask` (Xray 26.10.29,
+     * `infra/conf/transport_internet.go`).
+     */
     fun outbound(tag: String, uuid: String, v: Vless.Variant): JsonObject = buildJsonObject {
         put("tag", tag)
         put("protocol", "vless")
@@ -118,6 +122,7 @@ object XrayConfigs {
                 put("publicKey", v.pbk)
                 put("shortId", v.sid)
             }
+            v.finalmask?.let { put("finalmask", it) }
             if (v.transport == Vless.XHTTP) putJsonObject("xhttpSettings") {
                 put("path", v.path ?: "/")
                 put("mode", v.mode ?: "auto")

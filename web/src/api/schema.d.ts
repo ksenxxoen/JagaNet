@@ -3720,6 +3720,10 @@ export interface components {
             xhttp?: components["schemas"]["VlessXhttpTuning"] | null;
             security?: string;
             encryption?: string;
+            /** @description Xray finalmask object (streamSettings.finalmask). Only with security none. */
+            finalmask?: {
+                [key: string]: unknown;
+            } | null;
         };
         VlessXhttpTuning: {
             preset?: string | null;

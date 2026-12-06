@@ -1,10 +1,16 @@
 package xray
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
+	"github.com/xtls/xray-core/transport/internet/finalmask/header/custom"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 )
@@ -215,6 +222,128 @@ func TestBuildEncryption(t *testing.T) {
 	p.Variants[0].Encryption = "x25519." + pub
 	if _, err := Build(p.UUID, p.Variants[0], netip.MustParseAddr("203.0.113.70")); err == nil {
 		t.Fatal("x25519 prefix accepted by this core")
+	}
+}
+
+// mqttFinalMask is an Xray finalmask object: a TCP header-custom that sends an
+// MQTT CONNECT (random 12-byte client id) and expects CONNACK. Xray 26.10.29
+// reads it as streamSettings.finalmask (infra/conf/transport_internet.go).
+const mqttFinalMask = `{"tcp":[{"type":"header-custom","settings":{"clients":[[{"delay":0,"type":"hex","packet":"101800044d51545404020000000c"},{"delay":0,"type":"array","rand":12,"randRange":"97-122"}]],"servers":[[{"delay":0,"type":"hex","packet":"20020000"}]]}}]}`
+
+func TestBuildFinalMask(t *testing.T) {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
+	enc := "mlkem768x25519plus.native.0rtt." + pub
+	raw := `{
+	  "uuid": "6286d380-3d9c-4118-b62e-8b761a279e20",
+	  "variants": [{"transport":"tcp","host":"enc.example.com","port":443,"flow":"xtls-rprx-vision",
+	    "security":"none","encryption":"` + enc + `","finalmask":` + mqttFinalMask + `}]
+	}`
+	p, err := ParseParams([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Build(p.UUID, p.Variants[0], netip.MustParseAddr("203.0.113.70"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, _ := outboundOf(t, cfg)
+	ss := sender.StreamSettings
+	if ss.SecurityType != "" || len(ss.Tcpmasks) != 1 {
+		t.Fatalf("masks %d security %q", len(ss.Tcpmasks), ss.SecurityType)
+	}
+	inst, err := ss.Tcpmasks[0].GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp := inst.(*custom.TCPConfig)
+	if len(tcp.Clients) != 1 || len(tcp.Clients[0].Sequence) != 2 || len(tcp.Servers) != 1 {
+		t.Fatalf("sequences clients=%d servers=%d", len(tcp.Clients), len(tcp.Servers))
+	}
+	want, _ := hex.DecodeString("101800044d51545404020000000c")
+	item := tcp.Clients[0].Sequence[0]
+	if !bytes.Equal(item.Packet, want) {
+		t.Fatalf("connect packet %x", item.Packet)
+	}
+	randItem := tcp.Clients[0].Sequence[1]
+	if randItem.Rand != 12 || randItem.RandMin != 97 || randItem.RandMax != 122 {
+		t.Fatalf("client id %+v", randItem)
+	}
+	ack, _ := hex.DecodeString("20020000")
+	if !bytes.Equal(tcp.Servers[0].Sequence[0].Packet, ack) {
+		t.Fatalf("connack %x", tcp.Servers[0].Sequence[0].Packet)
+	}
+	instCore, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instCore.Close()
+
+	p.Variants[0].FinalMask = `{"tcp":[{"type":"no-such","settings":{}}]}`
+	if _, err := Build(p.UUID, p.Variants[0], netip.MustParseAddr("203.0.113.70")); err == nil {
+		t.Fatal("unknown finalmask type accepted")
+	}
+}
+
+// TestFinalMaskXrayBinary runs the node Xray (26.10.29) on a client config whose
+// streamSettings.finalmask is the object the panel puts there. Skipped unless
+// BOOP_XRAY_BIN is set; CI sets it for ./vpn/xray.
+func TestFinalMaskXrayBinary(t *testing.T) {
+	bin := os.Getenv("BOOP_XRAY_BIN")
+	if bin == "" {
+		if os.Getenv("BOOP_XRAY_REQUIRED") != "" {
+			t.Fatal("BOOP_XRAY_REQUIRED is set but BOOP_XRAY_BIN is not")
+		}
+		t.Skip("BOOP_XRAY_BIN is not set")
+	}
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
+	var fm any
+	if err := json.Unmarshal([]byte(mqttFinalMask), &fm); err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{
+		"log": map[string]any{"loglevel": "warning"},
+		"inbounds": []any{map[string]any{
+			"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
+			"settings": map[string]any{"udp": true},
+		}},
+		"outbounds": []any{map[string]any{
+			"protocol": "vless",
+			"settings": map[string]any{"vnext": []any{map[string]any{
+				"address": "127.0.0.1", "port": 443,
+				"users": []any{map[string]any{
+					"id":         "6286d380-3d9c-4118-b62e-8b761a279e20",
+					"encryption": "mlkem768x25519plus.native.0rtt." + pub,
+					"flow":       "xtls-rprx-vision",
+				}},
+			}}},
+			"streamSettings": map[string]any{
+				"network": "tcp", "security": "none", "finalmask": fm,
+			},
+		}},
+	}
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "run", "-test", "-c", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("xray run -test: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("Configuration OK")) {
+		t.Fatalf("output:\n%s", out)
 	}
 }
 

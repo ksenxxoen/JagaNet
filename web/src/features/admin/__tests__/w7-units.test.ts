@@ -74,6 +74,19 @@ describe("nodeBody", () => {
     expect(vlessBody(vlessValues(was), was).transports.every((t) => !("security" in t) && !("encryption" in t))).toBe(true);
   });
 
+  it("editing a node keeps a transport finalmask, which the form has no field for", () => {
+    const was = vlessNode().vless!;
+    const enc = "mlkem768x25519plus.native.0rtt.placeholder";
+    const fm = { tcp: [{ type: "header-custom", settings: { clients: [], servers: [] } }] };
+    const tuned = {
+      ...was,
+      transports: was.transports.map((t) => (t.type === "tcp" ? { ...t, security: "none", encryption: enc, finalmask: fm } : t)),
+    };
+    const tcp = vlessBody(vlessValues(tuned), tuned).transports.find((t) => t.type === "tcp");
+    expect(tcp).toMatchObject({ security: "none", encryption: enc, finalmask: fm });
+    expect(vlessBody(vlessValues(was), was).transports.every((t) => !("finalmask" in t))).toBe(true);
+  });
+
   it("the main server never sends VLESS settings", () => {
     const main = adminNode({ remote: false });
     expect(nodeBody({ ...nodeValues(main), protocol: "vless" }, { local: true, was: main })).toMatchObject({ protocol: null, vless: null });

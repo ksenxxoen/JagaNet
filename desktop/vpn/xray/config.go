@@ -1,8 +1,11 @@
 package xray
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -15,6 +18,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
@@ -148,6 +152,9 @@ func BuildDirect(id string, v Variant, addr netip.Addr, d *Direct) (*core.Config
 	default:
 		return nil, errors.New("xray: transport " + v.Transport)
 	}
+	if err := applyFinalMask(stream, v.FinalMask); err != nil {
+		return nil, err
+	}
 	apps := []*serial.TypedMessage{
 		serial.ToTypedMessage(&dispatcher.Config{}),
 		serial.ToTypedMessage(&proxyman.OutboundConfig{}),
@@ -248,6 +255,46 @@ func applyVlessEncryption(account *vless.Account) bool {
 		account.Encryption = account.Encryption[padding:]
 	}
 	return account.Encryption != ""
+}
+
+// applyFinalMask copies an Xray finalmask object onto the stream the way
+// StreamConfig.Build does (infra/conf/transport_internet.go, json "finalmask";
+// the object itself is infra/conf/transport_finalmask.go FinalMask).
+func applyFinalMask(stream *internet.StreamConfig, raw FinalMaskJSON) error {
+	text := bytes.TrimSpace([]byte(raw))
+	if len(text) == 0 || bytes.Equal(text, []byte("null")) {
+		return nil
+	}
+	var fm conf.FinalMask
+	if err := json.Unmarshal(text, &fm); err != nil {
+		return fmt.Errorf("xray: finalmask: %w", err)
+	}
+	for _, mask := range fm.Tcp {
+		msg, err := mask.Build(true)
+		if err != nil {
+			return fmt.Errorf("xray: finalmask: %w", err)
+		}
+		stream.Tcpmasks = append(stream.Tcpmasks, serial.ToTypedMessage(msg))
+	}
+	for _, mask := range fm.Udp {
+		msg, err := mask.Build(false)
+		if err != nil {
+			return fmt.Errorf("xray: finalmask: %w", err)
+		}
+		stream.Udpmasks = append(stream.Udpmasks, serial.ToTypedMessage(msg))
+	}
+	if fm.QuicParams != nil {
+		msg, err := fm.QuicParams.Build()
+		if err != nil {
+			return fmt.Errorf("xray: finalmask: %w", err)
+		}
+		qp, ok := msg.(*internet.QuicParams)
+		if !ok {
+			return errors.New("xray: finalmask")
+		}
+		stream.QuicParams = qp
+	}
+	return nil
 }
 
 // xhttpConfig is what Xray's own JSON loader makes of {path, mode}: the same

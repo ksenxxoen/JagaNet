@@ -60,3 +60,30 @@ func TestParseEncryption(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFinalMask(t *testing.T) {
+	const id = "123e4567-e89b-12d3-a456-426614174000"
+	const enc = "mlkem768x25519plus.native.0rtt.placeholder"
+	const fm = `{"tcp":[{"type":"header-custom","settings":{"clients":[[{"delay":0,"type":"hex","packet":"101800044d51545404020000000c"},{"delay":0,"type":"array","rand":12,"randRange":"97-122"}]],"servers":[[{"delay":0,"type":"hex","packet":"20020000"}]]}}]}`
+	raw := func(v string) json.RawMessage {
+		return json.RawMessage(`{"uuid":"` + id + `","variants":[` + v + `]}`)
+	}
+	good := `{"transport":"tcp","host":"n.example","port":443,"flow":"xtls-rprx-vision","security":"none","encryption":"` + enc + `","finalmask":` + fm + `}`
+	p, err := ParseParams(raw(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(p.Variants[0].FinalMask) != fm || p.Variants[0].Security != "none" {
+		t.Fatalf("%+v", p.Variants[0])
+	}
+	reality := `{"transport":"tcp","host":"n.example","port":443,"flow":"xtls-rprx-vision","security":"reality","sni":"s.example","pbk":"` + goodKey + `","sid":"ab","fp":"chrome","finalmask":` + fm + `}`
+	if _, err := ParseParams(raw(reality)); err == nil || !strings.Contains(err.Error(), "finalmask") {
+		t.Fatalf("reality+finalmask: %v", err)
+	}
+	for _, bad := range []string{`[]`, `"nope"`, `1`} {
+		v := strings.Replace(good, fm, bad, 1)
+		if _, err := ParseParams(raw(v)); err == nil || !strings.Contains(err.Error(), "finalmask") {
+			t.Errorf("finalmask %s: %v", bad, err)
+		}
+	}
+}

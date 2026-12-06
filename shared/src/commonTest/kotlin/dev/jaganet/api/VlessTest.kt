@@ -1,8 +1,12 @@
 package dev.jaganet.api
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class VlessTest {
     private val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
@@ -116,5 +120,31 @@ class VlessTest {
         assertEquals("transports.security", node.copy(transports = listOf(Vless.Transport("tcp", 443, security = "tls"))).problem())
         assertEquals("transports.encryption", node.copy(transports = listOf(Vless.Transport("tcp", 443, encryption = enc))).problem())
         assertEquals("publicKey", plain.copy(publicKey = "", transports = listOf(Vless.Transport("tcp", 443))).problem())
+    }
+
+    @Test fun finalmaskIsAJsonObjectAndOnlyWithoutTls() {
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val fm = Json.parseToJsonElement(
+            """{"tcp":[{"type":"header-custom","settings":{"clients":[[{"delay":0,"type":"hex","packet":"101800044d51545404020000000c"},{"delay":0,"type":"array","rand":12,"randRange":"97-122"}]],"servers":[[{"delay":0,"type":"hex","packet":"20020000"}]]}}]}""",
+        ).jsonObject
+        val plain = Vless.NodeSettings(
+            host = "enc.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc, finalmask = fm)),
+        )
+        assertNull(plain.problem())
+        val v = plain.params(uuid).variants.single()
+        assertEquals(fm, v.finalmask)
+        assertEquals(
+            "vless://$uuid@enc.example.com:443?encryption=$enc&security=none&type=tcp&flow=xtls-rprx-vision&fm=${Vless.encode(fm.toString())}#Enc",
+            Vless.link(uuid, v, "Enc"),
+        )
+        assertTrue("fm=" !in Vless.link(uuid, v.copy(finalmask = null), "Enc"))
+        // Stored as the object, not a string, and read back the same.
+        assertEquals(fm, Protocols.decode<Vless.NodeSettings>(Protocols.encode(plain)).transports.single().finalmask)
+        assertEquals("transports.finalmask", node.copy(transports = listOf(Vless.Transport("tcp", 443, finalmask = fm))).problem())
+        val base = """{"host":"enc.example.com","publicKey":"","shortIds":[],"sni":"","transports":[{"type":"tcp","port":443,"security":"none","encryption":"$enc","finalmask":%s}]}"""
+        assertFails { Protocols.json.decodeFromString(Vless.NodeSettings.serializer(), base.format("[]")) }
+        assertFails { Protocols.json.decodeFromString(Vless.NodeSettings.serializer(), base.format("\"nope\"")) }
+        assertFails { Protocols.json.decodeFromString(Vless.NodeSettings.serializer(), base.format("1")) }
     }
 }

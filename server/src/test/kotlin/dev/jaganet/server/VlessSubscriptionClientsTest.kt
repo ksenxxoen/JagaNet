@@ -434,4 +434,46 @@ class VlessSubscriptionClientsTest {
         assertEquals("reality", nlOut["streamSettings"]!!.jsonObject.str("security"))
         assertEquals(pbk, nlOut["streamSettings"]!!.jsonObject["realitySettings"]!!.jsonObject.str("publicKey"))
     }
+
+    @Test fun `finalmask is in the link and the xray outbound and left out of clash`() {
+        val uuid = "6286d380-3d9c-4118-b62e-8b761a279e20"
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val fm = Json.parseToJsonElement(
+            """{"tcp":[{"type":"header-custom","settings":{"clients":[[{"delay":0,"type":"hex","packet":"101800044d51545404020000000c"},{"delay":0,"type":"array","rand":12,"randRange":"97-122"}]],"servers":[[{"delay":0,"type":"hex","packet":"20020000"}]]}}]}""",
+        ).jsonObject
+        val masked = Vless.NodeSettings(
+            host = "mask.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc, finalmask = fm)),
+        )
+        assertNull(masked.problem())
+        val v = masked.params(uuid).variants.single()
+        val link = Vless.link(uuid, v, "Mask")
+        assertTrue(link.contains("fm=${Vless.encode(fm.toString())}"), link)
+        assertFalse("pbk=" in link)
+
+        val ss = XrayConfigs.outbound("proxy", uuid, v)["streamSettings"]!!.jsonObject
+        assertEquals(fm, ss["finalmask"]!!.jsonObject)
+        assertEquals("none", ss.str("security"))
+        assertEquals("tcp", ss.str("network"))
+        assertFalse("realitySettings" in ss)
+        assertFalse("finalmask" in XrayConfigs.outbound("proxy", uuid, settings("nl.example.com").params(uuid).variants.first())["streamSettings"]!!.jsonObject)
+
+        val maskLoc = VlessLocation("m", "Mask", "FI", masked.params(uuid))
+        val nl = VlessLocation("n", "NL", "NL", settings("nl.example.com").params(uuid))
+        val clash = VlessSubscription.clash(listOf(maskLoc, nl))
+        assertFalse("mask.example.com" in clash, clash)
+        assertTrue("nl.example.com" in clash)
+        assertFalse("finalmask" in clash)
+        assertFalse(VlessSubscription.hasClashGroups(listOf(maskLoc)))
+        assertTrue(VlessSubscription.hasClashGroups(listOf(nl, maskLoc)))
+        // sing-box already drops VLESS Encryption, so the masked transport is not there either.
+        val box = VlessSubscription.singBox(listOf(maskLoc, nl))
+        assertFalse("mask.example.com" in box)
+        assertTrue("nl.example.com" in box)
+
+        val frag = XrayBalancer.fragment(listOf("vision"), uuid, listOf(XrayBalancer.Exit("m", masked), XrayBalancer.Exit("n", settings("nl.example.com"))))
+        val outs = frag.arr("outbounds").dropLast(1)
+        assertEquals(fm, outs.single { it.str("tag").endsWith("m") }["streamSettings"]!!.jsonObject["finalmask"]!!.jsonObject)
+        assertFalse("finalmask" in outs.single { it.str("tag").endsWith("n") }["streamSettings"]!!.jsonObject)
+    }
 }

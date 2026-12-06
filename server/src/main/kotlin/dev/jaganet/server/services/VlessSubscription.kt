@@ -108,8 +108,9 @@ data class SubscriptionOptions(
  *  - [Format.CLASH]: a Clash Meta (mihomo) profile with the same two groups.
  * sing-box has no XHTTP and no VLESS Encryption, and older mihomo builds refuse XHTTP, so
  * sing-box carries Reality Vision (TCP) links only. Clash Meta carries those plus VLESS
- * Encryption (TCP, `tls: false`, mihomo 1.19.14 and newer). XHTTP stays in the base64 list
- * and the Xray configs.
+ * Encryption (TCP, `tls: false`, mihomo 1.19.14 and newer) and leaves out a transport that
+ * sets `finalmask`: mihomo has no equivalent, so that proxy would not connect. XHTTP stays
+ * in the base64 list and the Xray configs.
  * Every format but plain links gets the remote DNS and the QUIC block of [SubscriptionOptions].
  */
 object VlessSubscription {
@@ -205,15 +206,19 @@ object VlessSubscription {
         return list.zip(VlessLocations.unique(list.map { it.second })) { t, n -> t.copy(second = n) }
     }
 
-    /** False when no location has a Vision (TCP) link: then the profiles would be empty, and the base64 list is sent. */
-    fun hasGroups(locations: List<VlessLocation>): Boolean = locations.any { l -> l.params.variants.any { it.transport == Vless.TCP } }
-
     /**
      * sing-box cannot express VLESS Encryption (`encryption` other than "none"). False when every
      * TCP link is one of those: the profile would have no real outbound, and the base64 list is sent.
      */
     fun hasSingBoxGroups(locations: List<VlessLocation>): Boolean =
         locations.any { l -> l.params.variants.any { it.transport == Vless.TCP && it.encryption == "none" } }
+
+    /**
+     * mihomo has no Xray `finalmask`. False when every TCP link sets one: the profile would have
+     * no real outbound, and the base64 list is sent.
+     */
+    fun hasClashGroups(locations: List<VlessLocation>): Boolean =
+        locations.any { l -> l.params.variants.any { it.transport == Vless.TCP && it.finalmask == null } }
 
     /** The urltest/selector group: a leading check mark, then the translated "Fastest". */
     fun autoName(lang: Lang) = SubscriptionLayout.autoName(lang)
@@ -315,8 +320,10 @@ object VlessSubscription {
     /** A Clash Meta (mihomo) profile. Strings are written JSON-quoted, which YAML reads as they are. */
     fun clash(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): String {
         val auto = autoName(lang)
-        val entryTcp = tcp(locations.filter { it.entry }, lang)
-        val restTcp = tcp(locations.filter { !it.entry }, lang)
+        // mihomo has no finalmask, so a transport that sets one is left out (it would not connect).
+        val clashTcp: (Vless.Variant) -> Boolean = { it.finalmask == null }
+        val entryTcp = tcp(locations.filter { it.entry }, lang, clashTcp)
+        val restTcp = tcp(locations.filter { !it.entry }, lang, clashTcp)
         val proxies = (entryTcp + restTcp).let { list ->
             val uniq = VlessLocations.unique(list.map { it.second })
             list.zip(uniq) { t, n -> t.copy(second = n) }
