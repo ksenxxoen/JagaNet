@@ -47,6 +47,7 @@ func paramsFromLink(ctx context.Context, link string) (Params, netip.Addr, error
 			"transport": transport, "host": u.Hostname(), "port": port, "flow": q.Get("flow"),
 			"security": q.Get("security"), "sni": q.Get("sni"), "pbk": q.Get("pbk"), "sid": q.Get("sid"),
 			"fp": q.Get("fp"), "path": q.Get("path"), "mode": q.Get("mode"),
+			"encryption": q.Get("encryption"),
 		}},
 	})
 	p, err := ParseParams(raw)

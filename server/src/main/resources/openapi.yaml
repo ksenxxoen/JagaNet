@@ -4358,6 +4358,8 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/VlessXhttpTuning'}
           - {type: 'null'}
+        security: {type: string}
+        encryption: {type: string}
       required: [type, port]
       x-kotlin: dev.jaganet.api.Vless$Transport
     VlessXhttpTuning:

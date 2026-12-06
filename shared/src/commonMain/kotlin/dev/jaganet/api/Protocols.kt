@@ -148,6 +148,8 @@ object Vless {
     val TRANSPORTS = setOf(TCP, XHTTP)
     val FLOWS = setOf("", FLOW_VISION)
     val XHTTP_MODES = setOf("auto", "packet-up", "stream-up", "stream-one")
+    /** Stream security of a transport: Reality, or none (VLESS Encryption, no TLS). */
+    val SECURITIES = setOf("reality", "none")
 
     private val HOST = Regex("^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
     private val IPV6 = Regex("^[0-9A-Fa-f:.]{2,45}$")
@@ -178,6 +180,16 @@ object Vless {
         val host: String? = null,
         /** XHTTP only: client-side tuning ([XhttpTuning]) the subscriptions carry; null = the clients' defaults, nothing added. */
         val xhttp: XhttpTuning? = null,
+        /**
+         * "reality" (the default) or "none". "none" is VLESS Encryption with no TLS and no Reality:
+         * TCP only, and [encryption] is the client string (the server decryption stays on the node).
+         */
+        val security: String = "reality",
+        /**
+         * Client `encryption`. "none" with Reality. With [security] "none", the string from the node's
+         * `xray vlessenc` (it starts with `mlkem768x25519plus.` or `x25519.`).
+         */
+        val encryption: String = "none",
     )
 
     /** An xmux block of [XhttpTuning]; every part is a number or a `from-to` range, as Xray reads it. */
@@ -281,9 +293,21 @@ object Vless {
     private val RANGE = Regex("^(\\d{1,9})(?:-(\\d{1,9}))?$")
     val XHTTP_PRESETS = setOf("browser")
 
+    /** A client encryption string: one of the two prefixes, then the key material, no whitespace. */
+    private fun encryptionOk(s: String): Boolean {
+        if (s.length > 8192 || s.any { it <= ' ' || it.code >= 0x7f }) return false
+        val rest = when {
+            s.startsWith("mlkem768x25519plus.") -> s.removePrefix("mlkem768x25519plus.")
+            s.startsWith("x25519.") -> s.removePrefix("x25519.")
+            else -> return false
+        }
+        return rest.isNotEmpty()
+    }
+
     /**
-     * A VLESS node's settings in the panel (`servers.protocols.vless`). The owner enters them;
-     * no secrets: [publicKey] is Reality's public key, the private one stays in the node's config.
+     * A VLESS node's settings in the panel (`servers.protocols.vless`). The owner enters them.
+     * [publicKey] is Reality's public key; a transport with `security=none` stores the client
+     * encryption string instead. The Reality private key and the server decryption stay on the node.
      */
     @Serializable
     data class NodeSettings(
@@ -297,15 +321,23 @@ object Vless {
         val transports: List<Transport>,
     ) {
         /** Null when valid, else the name of the first wrong field (for the owner's error message). */
-        fun problem(): String? = when {
-            !isHost(host) -> "host"
-            !PUBLIC_KEY.matches(publicKey) -> "publicKey"
-            shortIds.isEmpty() || shortIds.size > 16 || shortIds.any { !SHORT_ID.matches(it) } -> "shortIds"
-            !HOST.matches(sni) -> "sni"
-            !FINGERPRINT.matches(fingerprint) -> "fingerprint"
-            transports.isEmpty() || transports.size > 8 -> "transports"
-            transports.map { it.tag }.toSet().size != transports.size -> "transports.tag"
-            else -> transports.firstNotNullOfOrNull { t -> t.problem() }
+        fun problem(): String? {
+            // Reality keys are required only when a transport still uses Reality. An encryption-only
+            // node (every transport security "none") leaves them empty; a filled one is still checked.
+            val plain = transports.isNotEmpty() && transports.all { it.security == "none" }
+            return when {
+                !isHost(host) -> "host"
+                !plain && !PUBLIC_KEY.matches(publicKey) -> "publicKey"
+                plain && publicKey.isNotEmpty() && !PUBLIC_KEY.matches(publicKey) -> "publicKey"
+                !plain && (shortIds.isEmpty() || shortIds.size > 16 || shortIds.any { !SHORT_ID.matches(it) }) -> "shortIds"
+                plain && (shortIds.size > 16 || shortIds.any { !SHORT_ID.matches(it) }) -> "shortIds"
+                !plain && !HOST.matches(sni) -> "sni"
+                plain && sni.isNotEmpty() && !HOST.matches(sni) -> "sni"
+                !(plain && fingerprint.isEmpty()) && !FINGERPRINT.matches(fingerprint) -> "fingerprint"
+                transports.isEmpty() || transports.size > 8 -> "transports"
+                transports.map { it.tag }.toSet().size != transports.size -> "transports.tag"
+                else -> transports.firstNotNullOfOrNull { t -> t.problem() }
+            }
         }
 
         private fun Transport.problem(): String? = when {
@@ -313,6 +345,10 @@ object Vless {
             port !in 1..65535 -> "transports.port"
             !TAG.matches(tag) -> "transports.tag"
             flow !in FLOWS -> "transports.flow"
+            security !in SECURITIES -> "transports.security"
+            security == "none" && type != TCP -> "transports.type"
+            security == "none" && !encryptionOk(encryption) -> "transports.encryption"
+            security != "none" && encryption != "none" -> "transports.encryption"
             host != null && !isHost(host) -> "transports.host"
             type == XHTTP && (path == null || !path.startsWith("/") || path.length > 200 || path.any { it.isWhitespace() || it == '#' || it == '?' }) -> "transports.path"
             type == XHTTP && mode != null && mode !in XHTTP_MODES -> "transports.mode"
@@ -327,11 +363,15 @@ object Vless {
 
         /** What the apps try, in order, as the user [uuid]. */
         fun params(uuid: String) = ServerParams(uuid, transports.map { t ->
+            val plain = t.security == "none"
             Variant(
                 transport = t.type, host = t.host ?: host, port = t.port, flow = t.flow,
-                sni = sni, pbk = publicKey, sid = shortId, fp = fingerprint,
+                security = t.security,
+                sni = if (plain) "" else sni, pbk = if (plain) "" else publicKey,
+                sid = if (plain) "" else shortId, fp = if (plain) "" else fingerprint,
                 path = t.path.takeIf { t.type == XHTTP }, mode = if (t.type == XHTTP) t.mode ?: "auto" else null,
                 xhttp = t.xhttp?.resolved()?.takeIf { t.type == XHTTP && it.extraJson().isNotEmpty() },
+                encryption = t.encryption,
             )
         })
     }
@@ -359,6 +399,11 @@ object Vless {
         val mode: String? = null,
         /** XHTTP only, set only when the node tunes it: tells the clients that read it (Xray configs, `extra=` of the link). Older apps ignore it. */
         val xhttp: XhttpTuning? = null,
+        /**
+         * Client `encryption` of the share link. "none" with Reality. With [security] "none", the
+         * VLESS Encryption client string; [pbk], [sid], [sni] and [fp] are then empty.
+         */
+        val encryption: String = "none",
     )
 
     /** Returned in TunnelConfig.params. */
@@ -369,19 +414,22 @@ object Vless {
      * The standard share link for one variant, which v2rayN, v2rayNG, Hiddify, Streisand,
      * NekoBox and others import:
      * `vless://<uuid>@<host>:<port>?encryption=none&security=reality&pbk=…&sid=…&sni=…&fp=…&type=tcp&flow=xtls-rprx-vision#<name>`
-     * Keys in this order; flow, path and mode only when set; values and the name percent-encoded
-     * (UTF-8, everything but `A-Z a-z 0-9 - . _ ~`). An IPv6 host goes in brackets.
+     * Keys in this order; flow, path and mode only when set. With `security=none` the Reality keys
+     * (pbk, sid, sni, fp) are left out and `encryption` is the client string. Values and the name
+     * are percent-encoded (UTF-8, everything but `A-Z a-z 0-9 - . _ ~`). An IPv6 host goes in brackets.
      */
     fun link(uuid: String, v: Variant, name: String): String = buildString {
         append("vless://").append(uuid).append('@')
         append(if (':' in v.host) "[${v.host}]" else v.host).append(':').append(v.port)
         val q = buildList {
-            add("encryption" to "none")
+            add("encryption" to v.encryption.ifEmpty { "none" })
             add("security" to v.security)
-            add("pbk" to v.pbk)
-            add("sid" to v.sid)
-            add("sni" to v.sni)
-            add("fp" to v.fp)
+            if (v.security != "none") {
+                add("pbk" to v.pbk)
+                add("sid" to v.sid)
+                add("sni" to v.sni)
+                add("fp" to v.fp)
+            }
             add("type" to v.transport)
             if (v.flow.isNotEmpty()) add("flow" to v.flow)
             v.path?.let { add("path" to it) }

@@ -76,6 +76,45 @@ class VlessTest {
         assertEquals("firefox", s.fingerprint)
         assertEquals(Vless.Transport("tcp", 443, "vision", "xtls-rprx-vision"), s.transports[0])
         assertEquals("xhttp", s.transports[1].tag)
+        assertEquals("reality", s.transports[0].security)
+        assertEquals("none", s.transports[0].encryption)
         assertEquals(false, "never-kept" in Protocols.encode(s).toString())
+    }
+
+    @Test fun encryptionWithoutTlsOmitsRealityKeys() {
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val plain = Vless.NodeSettings(
+            host = "enc.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc)),
+        )
+        assertNull(plain.problem())
+        assertNull(plain.copy(transports = listOf(Vless.Transport("tcp", 1883, security = "none", encryption = "x25519.placeholder"))).problem())
+        val v = plain.params(uuid).variants.single()
+        assertEquals("none", v.security)
+        assertEquals(enc, v.encryption)
+        assertEquals("xtls-rprx-vision", v.flow)
+        assertEquals("", v.pbk)
+        assertEquals("", v.sid)
+        assertEquals("", v.sni)
+        assertEquals("", v.fp)
+        assertEquals(
+            "vless://$uuid@enc.example.com:443?encryption=$enc&security=none&type=tcp&flow=xtls-rprx-vision#Enc",
+            Vless.link(uuid, v, "Enc"),
+        )
+    }
+
+    @Test fun encryptionTransportIsChecked() {
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val plain = Vless.NodeSettings(
+            host = "enc.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc)),
+        )
+        assertEquals("transports.encryption", plain.copy(transports = listOf(Vless.Transport("tcp", 443, security = "none"))).problem())
+        assertEquals("transports.encryption", plain.copy(transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = "none"))).problem())
+        assertEquals("transports.encryption", plain.copy(transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = "mlkem768x25519plus."))).problem())
+        assertEquals("transports.type", plain.copy(transports = listOf(Vless.Transport("xhttp", 8443, path = "/p", security = "none", encryption = enc))).problem())
+        assertEquals("transports.security", node.copy(transports = listOf(Vless.Transport("tcp", 443, security = "tls"))).problem())
+        assertEquals("transports.encryption", node.copy(transports = listOf(Vless.Transport("tcp", 443, encryption = enc))).problem())
+        assertEquals("publicKey", plain.copy(publicKey = "", transports = listOf(Vless.Transport("tcp", 443))).problem())
     }
 }

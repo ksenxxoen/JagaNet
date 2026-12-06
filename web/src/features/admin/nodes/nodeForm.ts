@@ -88,8 +88,18 @@ export function nodeValues(n?: Node): NodeValues {
 export function vlessBody(v: VlessValues, was?: Vless): Vless {
   const { vis, xh } = transportsOf(was);
   const transports: Vless["transports"] = [];
-  if (v.vision.trim())
-    transports.push({ type: "tcp", port: Number(v.vision), tag: vis?.tag || "vision", flow: vis?.flow ?? "xtls-rprx-vision" });
+  if (v.vision.trim()) {
+    // security and encryption have no fields in the form (set through the API): an edit keeps them.
+    const tcp: Vless["transports"][number] = {
+      type: "tcp",
+      port: Number(v.vision),
+      tag: vis?.tag || "vision",
+      flow: vis?.flow ?? "xtls-rprx-vision",
+    };
+    if (vis?.security && vis.security !== "reality") tcp.security = vis.security;
+    if (vis?.encryption && vis.encryption !== "none") tcp.encryption = vis.encryption;
+    transports.push(tcp);
+  }
   if (v.xhttp.trim())
     transports.push({
       type: "xhttp",

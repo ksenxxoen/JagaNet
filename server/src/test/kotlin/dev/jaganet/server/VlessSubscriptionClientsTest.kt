@@ -6,6 +6,8 @@ import dev.jaganet.server.services.DohServer
 import dev.jaganet.server.services.NodeRegisterReq
 import dev.jaganet.server.services.SubscriptionLayout
 import dev.jaganet.server.services.SubscriptionOptions
+import dev.jaganet.server.services.VlessLocation
+import dev.jaganet.server.services.VlessLocations
 import dev.jaganet.server.services.VlessSubscription
 import dev.jaganet.server.services.VlessSubscription.Format
 import dev.jaganet.server.services.XrayBalancer
@@ -360,5 +362,76 @@ class VlessSubscriptionClientsTest {
         services.nodes.create(NodeReq("VLESS FI", "City", "FI", maxPeers = 100, protocol = "vless", vless = settings("x1.example.com"), cascadeRole = "exit"))
         val f = services.nodes.balancer(entry.id)
         assertEquals(1, f["routing"]!!.jsonObject.arr("rules").size)
+    }
+
+    @Test fun `vless encryption without tls is in the link, the xray outbound and clash, and not in sing-box`() {
+        val uuid = "6286d380-3d9c-4118-b62e-8b761a279e20"
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val plain = Vless.NodeSettings(
+            host = "enc.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(
+                Vless.Transport("xhttp", 8443, path = "/p"),
+                Vless.Transport("tcp", 443, security = "none", encryption = enc),
+            ),
+        )
+        // The XHTTP transport is still Reality, so the node keeps its Reality fields; the TCP one does not use them.
+        val node = plain.copy(publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "enc.example.com")
+        assertNull(node.problem())
+        val params = node.params(uuid)
+        assertEquals(listOf("tcp", "xhttp"), VlessLocations.ordered(params.variants).map { it.transport })
+        val v = params.variants.single { it.security == "none" }
+        assertEquals(enc, v.encryption)
+        assertEquals("", v.pbk)
+        assertEquals("xtls-rprx-vision", v.flow)
+        val link = Vless.link(uuid, v, "Enc")
+        assertEquals("vless://$uuid@enc.example.com:443?encryption=$enc&security=none&type=tcp&flow=xtls-rprx-vision#Enc", link)
+        assertFalse("pbk=" in link || "sid=" in link || "sni=" in link || "fp=" in link)
+
+        val o = XrayConfigs.outbound("proxy", uuid, v)
+        val user = o["settings"]!!.jsonObject.arr("vnext").single().arr("users").single()
+        assertEquals(enc, user.str("encryption"))
+        assertEquals("xtls-rprx-vision", user.str("flow"))
+        val ss = o["streamSettings"]!!.jsonObject
+        assertEquals("none", ss.str("security"))
+        assertEquals("tcp", ss.str("network"))
+        assertFalse("realitySettings" in ss)
+
+        val reality = XrayConfigs.outbound("proxy", uuid, settings("nl.example.com").params(uuid).variants.first())
+        val realityUser = reality["settings"]!!.jsonObject.arr("vnext").single().arr("users").single()
+        assertEquals("none", realityUser.str("encryption"))
+        assertEquals(pbk, reality["streamSettings"]!!.jsonObject["realitySettings"]!!.jsonObject.str("publicKey"))
+
+        val encLoc = VlessLocation("e", "Encrypted", "FI", params)
+        val nl = VlessLocation("n", "NL", "NL", settings("nl.example.com").params(uuid))
+        val box = VlessSubscription.singBox(listOf(encLoc, nl))
+        assertFalse(enc in box)
+        assertFalse("enc.example.com" in box)
+        assertTrue("nl.example.com" in box)
+        assertFalse(VlessSubscription.hasSingBoxGroups(listOf(encLoc.copy(params = plain.copy(transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc))).params(uuid)))))
+
+        val clash = VlessSubscription.clash(listOf(encLoc, nl))
+        val encBlock = clash.substringAfter("server: \"enc.example.com\"").substringBefore("server: \"nl.example.com\"")
+        assertTrue("tls: false" in encBlock, encBlock)
+        assertTrue("encryption: \"$enc\"" in encBlock, encBlock)
+        assertTrue("flow: \"xtls-rprx-vision\"" in encBlock, encBlock)
+        assertFalse("reality-opts" in encBlock)
+        assertFalse("servername" in encBlock)
+        val nlBlock = clash.substringAfter("server: \"nl.example.com\"").substringBefore("proxy-groups:")
+        assertTrue("tls: true" in nlBlock, nlBlock)
+        assertTrue("reality-opts:" in nlBlock)
+        assertFalse("encryption:" in nlBlock)
+
+        val exit = XrayBalancer.fragment(
+            listOf("vision"), uuid,
+            listOf(XrayBalancer.Exit("e", node), XrayBalancer.Exit("n", settings("nl.example.com"))),
+        )
+        val outs = exit.arr("outbounds").dropLast(1)
+        val encOut = outs.single { it.str("tag").endsWith("e") }
+        assertEquals("none", encOut["streamSettings"]!!.jsonObject.str("security"))
+        assertFalse("realitySettings" in encOut["streamSettings"]!!.jsonObject)
+        assertEquals(enc, encOut["settings"]!!.jsonObject.arr("vnext").single().arr("users").single().str("encryption"))
+        val nlOut = outs.single { it.str("tag").endsWith("n") }
+        assertEquals("reality", nlOut["streamSettings"]!!.jsonObject.str("security"))
+        assertEquals(pbk, nlOut["streamSettings"]!!.jsonObject["realitySettings"]!!.jsonObject.str("publicKey"))
     }
 }

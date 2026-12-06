@@ -1,6 +1,8 @@
 package xray
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"net/netip"
 	"strings"
@@ -168,6 +170,52 @@ func TestBuildXHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst.Close()
+}
+
+func TestBuildEncryption(t *testing.T) {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
+	enc := "mlkem768x25519plus.native.0rtt." + pub
+	raw := `{
+	  "uuid": "6286d380-3d9c-4118-b62e-8b761a279e20",
+	  "variants": [{"transport":"tcp","host":"enc.example.com","port":443,"flow":"xtls-rprx-vision",
+	    "security":"none","encryption":"` + enc + `","sni":"ignored","pbk":"` + testPBK + `","sid":"ab","fp":"firefox"}]
+	}`
+	p, err := ParseParams([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Build(p.UUID, p.Variants[0], netip.MustParseAddr("203.0.113.70"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, vl := outboundOf(t, cfg)
+	acc, err := vl.Vnext.User.Account.GetInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := acc.(*vless.Account)
+	if a.Encryption != pub || a.Flow != FlowVision || a.Seconds != 1 || a.XorMode != 0 {
+		t.Fatalf("account %+v", a)
+	}
+	ss := sender.StreamSettings
+	if ss.ProtocolName != "tcp" || ss.SecurityType != "" || len(ss.SecuritySettings) != 0 {
+		t.Fatalf("stream security %q %+v", ss.SecurityType, ss.SecuritySettings)
+	}
+	inst, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Close()
+
+	// A prefix the panel accepts but this core's loader does not.
+	p.Variants[0].Encryption = "x25519." + pub
+	if _, err := Build(p.UUID, p.Variants[0], netip.MustParseAddr("203.0.113.70")); err == nil {
+		t.Fatal("x25519 prefix accepted by this core")
+	}
 }
 
 func TestBuildRefuses(t *testing.T) {

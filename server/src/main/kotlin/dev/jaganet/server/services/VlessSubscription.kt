@@ -106,8 +106,10 @@ data class SubscriptionOptions(
  *  - [Format.SINGBOX]: a sing-box (1.12+) profile: TUN, a selector with "✅ Самый быстрый" (urltest
  *    over every real location) first, then the locations and the two placeholder rows.
  *  - [Format.CLASH]: a Clash Meta (mihomo) profile with the same two groups.
- * sing-box has no XHTTP and older mihomo builds refuse it, so both profiles carry the Vision
- * (TCP) links only; XHTTP stays in the base64 list and the Xray configs.
+ * sing-box has no XHTTP and no VLESS Encryption, and older mihomo builds refuse XHTTP, so
+ * sing-box carries Reality Vision (TCP) links only. Clash Meta carries those plus VLESS
+ * Encryption (TCP, `tls: false`, mihomo 1.19.14 and newer). XHTTP stays in the base64 list
+ * and the Xray configs.
  * Every format but plain links gets the remote DNS and the QUIC block of [SubscriptionOptions].
  */
 object VlessSubscription {
@@ -174,9 +176,20 @@ object VlessSubscription {
 
     fun base64(links: List<String>): String = Base64.getEncoder().encodeToString(links.joinToString("\n").toByteArray())
 
-    /** The Vision (TCP) variants of every location with their names, as the profiles use them. */
-    internal fun tcp(locations: List<VlessLocation>, lang: Lang): List<Triple<String, String, Vless.Variant>> {
-        val list = locations.flatMap { l -> l.named(lang).filter { it.first.transport == Vless.TCP }.map { Triple(l.params.uuid, it.second, it.first) } }
+    /**
+     * The Vision (TCP) variants of every location with their names, as the profiles use them.
+     * [keep] drops variants a profile cannot express (sing-box: encryption other than "none")
+     * before names are made unique, so a dropped row does not leave a " 2" on the one that stays.
+     */
+    internal fun tcp(
+        locations: List<VlessLocation>,
+        lang: Lang,
+        keep: (Vless.Variant) -> Boolean = { true },
+    ): List<Triple<String, String, Vless.Variant>> {
+        val list = locations.flatMap { l ->
+            l.named(lang).filter { it.first.transport == Vless.TCP && keep(it.first) }
+                .map { Triple(l.params.uuid, it.second, it.first) }
+        }
         return list.zip(VlessLocations.unique(list.map { it.second })) { t, n -> t.copy(second = n) }
     }
 
@@ -195,6 +208,13 @@ object VlessSubscription {
     /** False when no location has a Vision (TCP) link: then the profiles would be empty, and the base64 list is sent. */
     fun hasGroups(locations: List<VlessLocation>): Boolean = locations.any { l -> l.params.variants.any { it.transport == Vless.TCP } }
 
+    /**
+     * sing-box cannot express VLESS Encryption (`encryption` other than "none"). False when every
+     * TCP link is one of those: the profile would have no real outbound, and the base64 list is sent.
+     */
+    fun hasSingBoxGroups(locations: List<VlessLocation>): Boolean =
+        locations.any { l -> l.params.variants.any { it.transport == Vless.TCP && it.encryption == "none" } }
+
     /** The urltest/selector group: a leading check mark, then the translated "Fastest". */
     fun autoName(lang: Lang) = SubscriptionLayout.autoName(lang)
 
@@ -207,8 +227,9 @@ object VlessSubscription {
     /** A sing-box profile (sing-box 1.12 and newer). */
     fun singBox(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): String {
         val auto = autoName(lang)
-        val entryTcp = tcp(locations.filter { it.entry }, lang)
-        val restTcp = tcp(locations.filter { !it.entry }, lang)
+        val singBoxTcp: (Vless.Variant) -> Boolean = { it.encryption == "none" }
+        val entryTcp = tcp(locations.filter { it.entry }, lang, singBoxTcp)
+        val restTcp = tcp(locations.filter { !it.entry }, lang, singBoxTcp)
         val named = (entryTcp + restTcp).let { list ->
             val uniq = VlessLocations.unique(list.map { it.second })
             list.zip(uniq) { t, n -> t.copy(second = n) }
@@ -334,13 +355,20 @@ object VlessSubscription {
                 appendLine("    uuid: ${q(uuid)}")
                 appendLine("    network: tcp")
                 appendLine("    udp: true")
-                appendLine("    tls: true")
+                // VLESS Encryption (mihomo 1.19.14+): no TLS, the client string in `encryption`.
+                // Reality stays tls with reality-opts and no encryption line, as before.
+                val plain = v.encryption != "none"
+                appendLine("    tls: ${if (plain) "false" else "true"}")
                 if (v.flow.isNotEmpty()) appendLine("    flow: ${q(v.flow)}")
-                appendLine("    servername: ${q(v.sni)}")
-                appendLine("    client-fingerprint: ${q(v.fp)}")
-                appendLine("    reality-opts:")
-                appendLine("      public-key: ${q(v.pbk)}")
-                appendLine("      short-id: ${q(v.sid)}")
+                if (plain) {
+                    appendLine("    encryption: ${q(v.encryption)}")
+                } else {
+                    appendLine("    servername: ${q(v.sni)}")
+                    appendLine("    client-fingerprint: ${q(v.fp)}")
+                    appendLine("    reality-opts:")
+                    appendLine("      public-key: ${q(v.pbk)}")
+                    appendLine("      short-id: ${q(v.sid)}")
+                }
             }
             for (name in SubscriptionLayout.PLACEHOLDERS) {
                 appendLine("  - name: ${q(name)}")

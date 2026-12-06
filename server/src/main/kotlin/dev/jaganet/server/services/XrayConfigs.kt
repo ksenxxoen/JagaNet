@@ -90,7 +90,7 @@ object XrayConfigs {
         }
     }
 
-    /** One VLESS+Reality outbound for a variant of a location. */
+    /** One VLESS outbound for a variant of a location. Reality unless the variant's security is none. */
     fun outbound(tag: String, uuid: String, v: Vless.Variant): JsonObject = buildJsonObject {
         put("tag", tag)
         put("protocol", "vless")
@@ -102,7 +102,7 @@ object XrayConfigs {
                     putJsonArray("users") {
                         addJsonObject {
                             put("id", uuid)
-                            put("encryption", "none")
+                            put("encryption", v.encryption.ifEmpty { "none" })
                             if (v.flow.isNotEmpty()) put("flow", v.flow)
                         }
                     }
@@ -112,7 +112,7 @@ object XrayConfigs {
         putJsonObject("streamSettings") {
             put("network", if (v.transport == Vless.XHTTP) "xhttp" else "tcp")
             put("security", v.security)
-            putJsonObject("realitySettings") {
+            if (v.security != "none") putJsonObject("realitySettings") {
                 put("serverName", v.sni)
                 put("fingerprint", v.fp)
                 put("publicKey", v.pbk)

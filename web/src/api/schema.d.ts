@@ -3718,6 +3718,8 @@ export interface components {
             mode?: string | null;
             host?: string | null;
             xhttp?: components["schemas"]["VlessXhttpTuning"] | null;
+            security?: string;
+            encryption?: string;
         };
         VlessXhttpTuning: {
             preset?: string | null;

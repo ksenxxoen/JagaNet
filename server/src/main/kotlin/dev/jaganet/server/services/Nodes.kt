@@ -354,7 +354,14 @@ class Nodes(private val ctx: Ctx) {
             host = v.host.trim().lowercase().trimEnd('.'), sni = v.sni.trim().lowercase().trimEnd('.'),
             publicKey = v.publicKey.trim(), shortIds = v.shortIds.map { it.trim().lowercase() }.distinct(),
             fingerprint = v.fingerprint.trim().lowercase(),
-            transports = v.transports.map { t -> t.copy(tag = t.tag.trim(), path = t.path?.trim(), mode = t.mode?.trim()?.ifEmpty { null }, host = t.host?.trim()?.lowercase()?.ifEmpty { null }) },
+            transports = v.transports.map { t ->
+                t.copy(
+                    tag = t.tag.trim(), path = t.path?.trim(), mode = t.mode?.trim()?.ifEmpty { null },
+                    host = t.host?.trim()?.lowercase()?.ifEmpty { null },
+                    security = t.security.trim().lowercase().ifEmpty { "reality" },
+                    encryption = t.encryption.trim().ifEmpty { "none" },
+                )
+            },
         )
         c.problem()?.let { throw AppError(400, ErrorCode.BAD_REQUEST, "Check the VLESS setting {field}", mapOf("field" to it)) }
         return c

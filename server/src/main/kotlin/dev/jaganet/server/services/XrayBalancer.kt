@@ -78,7 +78,7 @@ object XrayBalancer {
                             putJsonArray("users") {
                                 addJsonObject {
                                     put("id", cascadeUuid)
-                                    put("encryption", "none")
+                                    put("encryption", t.encryption.ifEmpty { "none" })
                                     if (t.flow.isNotEmpty()) put("flow", t.flow)
                                 }
                             }
@@ -87,8 +87,8 @@ object XrayBalancer {
                 }
                 putJsonObject("streamSettings") {
                     put("network", if (t.type == Vless.XHTTP) "xhttp" else "tcp")
-                    put("security", "reality")
-                    putJsonObject("realitySettings") {
+                    put("security", t.security)
+                    if (t.security != "none") putJsonObject("realitySettings") {
                         put("serverName", e.settings.sni)
                         put("fingerprint", e.settings.fingerprint)
                         put("publicKey", e.settings.publicKey)
