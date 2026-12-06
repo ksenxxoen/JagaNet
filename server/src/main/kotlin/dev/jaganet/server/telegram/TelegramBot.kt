@@ -42,8 +42,16 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * One button: opens a URL, opens the mini app at [webApp] (issue #87), copies [copy] to the clipboard
  * (issue #160), or sends callback [data] back to the bot.
+ * [style] is an optional color ("primary", "success", "danger"). It is left out of the markup when unset.
  */
-data class Btn(val text: String, val data: String? = null, val url: String? = null, val webApp: String? = null, val copy: String? = null)
+data class Btn(
+    val text: String,
+    val data: String? = null,
+    val url: String? = null,
+    val webApp: String? = null,
+    val copy: String? = null,
+    val style: String? = null,
+)
 
 /**
  * Who we are talking to: their account, chat and language. [editMessageId] is the message they
@@ -446,9 +454,16 @@ class TelegramBot(
 
     /** Persistent reply keyboard: only «Меню», which reopens the main menu. */
     private fun menuKeyboard(u: Who) = buildJsonObject {
-        put("keyboard", JsonArray(listOf(buildJsonArray { addJsonObject { put("text", u.t("Menu")) } })))
+        put("keyboard", JsonArray(listOf(buildJsonArray { add(replyButton(Btn(u.t("Menu")))) })))
         put("resize_keyboard", true)
         put("is_persistent", true)
+    }
+
+    /** One reply-keyboard button. [Btn.style] is written only when it is set. */
+    private fun replyButton(raw: Btn) = buildJsonObject {
+        val b = raw.colored()
+        put("text", b.text)
+        b.style?.let { put("style", it) }
     }
 
     private suspend fun keyboardInstalled(u: Who) {
@@ -1260,7 +1275,8 @@ class TelegramBot(
     private fun keyboard(rows: List<List<Btn>>) = buildJsonObject {
         put("inline_keyboard", JsonArray(rows.map { row ->
             buildJsonArray {
-                for (b in row) addJsonObject {
+                for (raw in row) addJsonObject {
+                    val b = raw.colored()
                     put("text", b.text)
                     when {
                         b.webApp != null -> putJsonObject("web_app") { put("url", b.webApp) }
@@ -1268,9 +1284,27 @@ class TelegramBot(
                         b.copy != null -> putJsonObject("copy_text") { put("text", b.copy) }
                         else -> put("callback_data", b.data ?: "menu")
                     }
+                    b.style?.let { put("style", it) }
                 }
             }
         }))
+    }
+
+    /**
+     * Color from what the button does, not from its label, so every language gets the same color.
+     * Connect and extend (callbacks `connect` and `pay`) are primary. The link to the site is success.
+     * A style set on the button itself is kept. Anything else stays uncolored and the field is omitted.
+     */
+    private fun Btn.colored(): Btn = if (style != null) this else copy(style = when {
+        data == "connect" || data == "pay" -> "primary"
+        url != null && isSiteHome(url) -> "success"
+        else -> null
+    })
+
+    /** The main menu's link to the site: the public address with only `?lang=`, in any language. */
+    private fun isSiteHome(url: String): Boolean {
+        val root = ctx.cfg.publicUrl.trimEnd('/')
+        return Lang.entries.any { url == "$root/?lang=${it.code}" }
     }
 
     /** Plain message to a chat (server alerts). */
