@@ -39,6 +39,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
 import dev.jaganet.server.telegram.TelegramConfig
+import dev.jaganet.server.telegram.TelegramRunner
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -140,6 +141,18 @@ fun tgMessage(chat: Long, text: String, fromId: Long = chat, messageId: Long = 1
     putJsonObject("message") {
         put("message_id", messageId); put("from", from(fromId)); putJsonObject("chat") { put("id", chat); put("type", type) }; put("text", text)
         replyTo?.let { putJsonObject("reply_to_message") { put("message_id", it) } }
+    }
+}
+
+/** my_chat_member: [status] is the bot's new status in [chat] (`kicked` = the user blocked or stopped the bot). */
+fun tgMyChatMember(chat: Long, status: String, type: String = "private") = buildJsonObject {
+    put("update_id", updateId++)
+    putJsonObject("my_chat_member") {
+        putJsonObject("chat") { put("id", chat); put("type", type) }
+        put("from", from(if (chat > 0) chat else 1))
+        put("date", 1)
+        putJsonObject("old_chat_member") { put("status", "member") }
+        putJsonObject("new_chat_member") { put("status", status) }
     }
 }
 
@@ -645,6 +658,98 @@ class TelegramBotTest {
         assertTrue(again.sent("deleteMessage").isEmpty())
     }
 
+    @Test fun `the welcome is shown again after the user blocks or stops the bot`() = harness(mapOf("TELEGRAM_SUPPORT_CHAT_ID" to "-10074")) {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        val chat = 74L
+        fun welcomeCount() = tg.sent("sendAnimation").size
+        suspend fun welcomed() = ctx.db.run { it.one("SELECT tg_welcomed_at FROM users WHERE telegram_id=?", chat) }!!["tg_welcomed_at"]
+        suspend fun blocked() = ctx.db.run { it.one("SELECT tg_blocked_at FROM users WHERE telegram_id=?", chat) }!!["tg_blocked_at"]
+
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(1, welcomeCount())
+        assertTrue(tg.sent("sendAnimation").single().screenText().startsWith("BoopVPN: быстрый"))
+        assertEquals(listOf("Меню"), tg.sent("sendAnimation").single().replyButtons())
+        val uid = userIdOfTelegram(chat)!!
+        assertNotNull(welcomed())
+
+        // Without a reset, a second /start does not show the welcome again.
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(1, welcomeCount())
+        assertNotNull(welcomed())
+
+        // A failed edit still throws, and does not forget the welcome.
+        tg.fail["editMessageMedia"] = TelegramException("editMessageMedia: Forbidden: bot was blocked by the user", 403)
+        val edited = runCatching { bot.handle(tgMessage(chat, "Меню")) }.exceptionOrNull()
+        assertTrue(edited is TelegramException && edited.chatGone, edited.toString())
+        assertNotNull(welcomed())
+        tg.fail.remove("editMessageMedia")
+
+        // The user blocked or stopped the bot. The welcome is forgotten; nothing else is marked.
+        val kicked = tgMyChatMember(chat, "kicked")
+        assertEquals(chat, TelegramRunner.updateChatId(kicked))
+        bot.handle(kicked)
+        assertNull(welcomed())
+        assertNull(blocked())
+        // No account for this id: the update is ignored.
+        bot.handle(tgMyChatMember(740001, "kicked"))
+
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(2, welcomeCount())
+        assertTrue(tg.sent("sendAnimation").last().screenText().startsWith("BoopVPN: быстрый"))
+        assertNotNull(welcomed())
+
+        // Only a private chat whose new status is kicked. A group, or any other status, leaves the welcome.
+        bot.handle(tgMyChatMember(chat, "member"))
+        bot.handle(tgMyChatMember(chat, "left"))
+        bot.handle(tgMyChatMember(chat, "kicked", type = "group"))
+        bot.handle(tgMyChatMember(-10074, "kicked", type = "supergroup"))
+        assertNotNull(welcomed())
+
+        // A failed send into the support chat is not this user's private chat.
+        tg.failOnce["sendMessage"] = TelegramException("sendMessage: Forbidden: bot was blocked by the user", 403)
+        bot.handle(tgCallback(chat, "support", messageId = tg.screenId(), photo = true))
+        bot.handle(tgMessage(chat, "hello", messageId = 9))
+        assertNotNull(welcomed())
+
+        // A send into the private chat that fails because the chat is gone forgets the welcome, and the error still propagates.
+        tg.fail["sendPhoto"] = TelegramException("sendPhoto: Bad Request: can't parse entities", 400)
+        val refused = runCatching { bot.handle(tgMessage(chat, "/start")) }.exceptionOrNull()
+        assertTrue(refused is TelegramException && !refused.chatGone, refused.toString())
+        assertNotNull(welcomed())
+        tg.fail["sendPhoto"] = TelegramException("sendPhoto: Forbidden: bot was blocked by the user", 403)
+        val blockedSend = runCatching { bot.handle(tgMessage(chat, "/start")) }.exceptionOrNull()
+        assertTrue(blockedSend is TelegramException && blockedSend.chatGone, blockedSend.toString())
+        assertNull(welcomed())
+        assertEquals(2, welcomeCount())
+        tg.fail.remove("sendPhoto")
+
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(3, welcomeCount())
+        assertNotNull(welcomed())
+
+        // "chat not found" is the same kind of failure.
+        tg.fail["sendPhoto"] = TelegramException("sendPhoto: Bad Request: chat not found", 400)
+        val notFound = runCatching { bot.handle(tgMessage(chat, "/start")) }.exceptionOrNull()
+        assertTrue(notFound is TelegramException && notFound.chatGone, notFound.toString())
+        assertNull(welcomed())
+        tg.fail.remove("sendPhoto")
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(4, welcomeCount())
+
+        // A reminder send that fails still marks the user blocked, and also forgets the welcome.
+        subscriptionUntil(uid, clock.plus(Duration.ofHours(20)))
+        tg.fail["sendMessage"] = TelegramException("sendMessage: Forbidden: user is deactivated", 403)
+        assertEquals(0, bot.remind())
+        assertNull(welcomed())
+        assertNotNull(blocked())
+        tg.fail.remove("sendMessage")
+        bot.handle(tgMessage(chat, "/start"))
+        assertEquals(5, welcomeCount())
+        assertNotNull(welcomed())
+        assertNull(blocked())
+    }
+
     @Test fun `a devices list with no devices does not ask to delete one`() = harness {
         val tg = NumberedTelegram()
         val bot = bot(tg)
@@ -738,8 +843,11 @@ class TelegramBotTest {
     @Test fun `with TELEGRAM_WIDGET off the bot sends the text menu as before`() = harness(mapOf("TELEGRAM_MINIAPP" to "1", "PUBLIC_URL" to "https://boop.example")) {
         assertEquals("off", TelegramConfig.load(emptyMap()).widget)
         assertEquals("off", TelegramConfig.load(mapOf("TELEGRAM_WIDGET" to "yes")).widget)
-        assertEquals(listOf("message", "callback_query"), dev.jaganet.server.telegram.allowedUpdates(TelegramConfig.load(emptyMap())))
-        assertTrue("widget_query" in dev.jaganet.server.telegram.allowedUpdates(TelegramConfig.load(mapOf("TELEGRAM_WIDGET" to "all"))))
+        assertEquals(listOf("message", "callback_query", "my_chat_member"), dev.jaganet.server.telegram.allowedUpdates(TelegramConfig.load(emptyMap())))
+        assertEquals(
+            listOf("message", "callback_query", "my_chat_member", "widget_query"),
+            dev.jaganet.server.telegram.allowedUpdates(TelegramConfig.load(mapOf("TELEGRAM_WIDGET" to "all"))),
+        )
         val tg = NumberedTelegram()
         val bot = bot(tg)
         bot.handle(tgMessage(601, "/start"))
@@ -892,6 +1000,8 @@ class TelegramBotTest {
         tg.fail["editMessageWidgetData"] = TelegramException("editMessageWidgetData: Forbidden: bot was blocked by the user", 403)
         assertFalse(bot.refreshWidget(uid))
         assertNotNull(ctx.db.run { it.one("SELECT tg_blocked_at FROM users WHERE id=?::uuid", uid) }!!["tg_blocked_at"])
+        // An edit is not a send: the chat is marked blocked, and the welcome stays until a send fails or the user blocks the bot.
+        assertNotNull(ctx.db.run { it.one("SELECT tg_welcomed_at FROM users WHERE id=?::uuid", uid) }!!["tg_welcomed_at"])
         // Telegram unreachable: the error goes to the caller (background work logs it), nothing else breaks.
         ctx.db.run { it.exec("UPDATE users SET tg_blocked_at=NULL WHERE id=?::uuid", uid) }
         tg.fail.remove("editMessageWidgetData")

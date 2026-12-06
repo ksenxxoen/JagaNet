@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -191,6 +192,8 @@ class TelegramTransportTest {
             assertEquals("stub_bot", bot.username)
             assertTrue(stub.sent("deleteWebhook").isNotEmpty(), "a webhook left over would block polling")
             assertTrue(stub.sent("setMyCommands").isNotEmpty())
+            val polled = stub.sent("getUpdates").first()["allowed_updates"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(listOf("message", "callback_query", "my_chat_member"), polled)
             // A new user: the welcome animation with the «Меню» keyboard, then the menu photo. No edits, no deletes.
             val welcome = stub.sent("sendAnimation")
             val menu = stub.sent("sendPhoto")
@@ -258,6 +261,7 @@ class TelegramTransportTest {
                 val set = stub.sent("setWebhook").single()
                 assertEquals("https://vpn.example.com/telegram/webhook", set["url"]!!.jsonPrimitive.content)
                 assertEquals(webhookSecret(services), set["secret_token"]!!.jsonPrimitive.content)
+                assertEquals(listOf("message", "callback_query", "my_chat_member"), set["allowed_updates"]!!.jsonArray.map { it.jsonPrimitive.content })
                 assertTrue(stub.sent("getUpdates").isEmpty())
                 assertTrue(stub.calls.none { it.first == "getUpdates" })
             }
