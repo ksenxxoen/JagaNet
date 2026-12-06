@@ -33,9 +33,13 @@ import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger("telegram")
 
-/** Updates the bot asks Telegram for: with the status card on (issue #140) also the card's requests for fresh data. */
+/**
+ * Updates the bot asks Telegram for: messages, button taps, and private-chat membership
+ * (a block or stop clears the welcome, so the next /start shows it again). With the status card
+ * on (issue #140) also the card's requests for fresh data.
+ */
 fun allowedUpdates(cfg: TelegramConfig): List<String> =
-    listOf("message", "callback_query") + (if (cfg.widget != TelegramConfig.WIDGET_OFF) listOf("widget_query") else emptyList())
+    listOf("message", "callback_query", "my_chat_member") + (if (cfg.widget != TelegramConfig.WIDGET_OFF) listOf("widget_query") else emptyList())
 
 /** The webhook's secret: TELEGRAM_WEBHOOK_SECRET, else derived from AUTH_SECRET (Telegram allows A-Z a-z 0-9 _ -). */
 fun webhookSecret(s: Services): String =
@@ -202,6 +206,7 @@ class TelegramRunner(
             msg?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
             u["callback_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
             u["widget_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+            u["my_chat_member"]?.jsonObject?.get("chat")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
             return null
         }
     }

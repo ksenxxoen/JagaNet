@@ -77,7 +77,9 @@ class TelegramBot(
     private val ctx = s.ctx
     /** Speed of the Bot API and of answering (issue #160), for the monitoring page. */
     val metrics = BotMetrics({ ctx.now() })
-    private val api: TelegramApi = MeteredTelegramApi(rawApi, metrics)
+    private val api: TelegramApi = WelcomeResetOnGoneChat(MeteredTelegramApi(rawApi, metrics)) { telegramId ->
+        forgetWelcome(telegramId)
+    }
     /** What the menu shows about a user, for a few seconds (issue #160); dropped on payments, admin changes and devices. */
     private val accountCache = TtlCache<String, Account>(java.time.Duration.ofSeconds(15))
     private val tariffCache = TtlCache<Lang, List<Tariff>>(java.time.Duration.ofSeconds(20))
@@ -193,6 +195,7 @@ class TelegramBot(
                 update["message"]?.jsonObject?.let { onMessage(it) }
                 update["callback_query"]?.jsonObject?.let { onCallback(it) }
                 update["widget_query"]?.jsonObject?.let { onWidgetQuery(it) }
+                update["my_chat_member"]?.jsonObject?.let { onMyChatMember(it) }
             }
         } finally {
             val ms = (System.nanoTime() - started) / 1_000_000L
@@ -201,6 +204,17 @@ class TelegramBot(
             if (ms >= 1_000) log.warn("update handled in {} ms, slowest call: {}", ms, trace.slowest ?: "none")
             else log.debug("update handled in {} ms", ms)
         }
+    }
+
+    /**
+     * Private chat membership. When the user blocks or stops the bot (`kicked`), the welcome is
+     * forgotten, so the next /start shows it again. In a private chat the chat id is that user's id.
+     */
+    private suspend fun onMyChatMember(m: JsonObject) {
+        val chat = m["chat"]?.jsonObject ?: return
+        if (chat["type"]?.jsonPrimitive?.content != "private") return
+        if (m["new_chat_member"]?.jsonObject?.get("status")?.jsonPrimitive?.content != "kicked") return
+        chat["id"]?.jsonPrimitive?.longOrNull?.let { forgetWelcome(it) }
     }
 
     /* ---------------- messages ---------------- */
@@ -325,8 +339,9 @@ class TelegramBot(
     /* ---------------- menu ---------------- */
 
     /**
-     * Bare /start (or a referral link): the welcome once for someone new to the bot, then the menu
-     * as a new message at the bottom of the chat (the previous menu is removed in the background).
+     * Bare /start (or a referral link): the welcome when this chat has not seen it yet (or the user
+     * has blocked or stopped the bot since), then the menu as a new message at the bottom of the
+     * chat (the previous menu is removed in the background).
      */
     private suspend fun startAction(u: Who) {
         welcomeOnce(u)
@@ -335,9 +350,10 @@ class TelegramBot(
 
     /**
      * The welcome (issue #160): the animation with its caption the first time someone opens the
-     * bot, never again (users.tg_welcomed_at; people who used the bot before the redesign are
-     * marked by the migration). It carries the «Меню» keyboard, so a new chat needs no extra message
-     * for it. Without the animation file the same text goes as a message.
+     * bot (users.tg_welcomed_at; people who used the bot before the redesign are marked by the
+     * migration). Shown again once that mark is cleared, which happens when the user blocks or
+     * stops the bot. It carries the «Меню» keyboard, so a new chat needs no extra message for it.
+     * Without the animation file the same text goes as a message.
      */
     private suspend fun welcomeOnce(u: Who) {
         val first = ctx.db.run {
@@ -844,6 +860,10 @@ class TelegramBot(
     }
 
     private suspend fun markBlocked(userId: String) = ctx.db.run { it.exec("UPDATE users SET tg_blocked_at=? WHERE id=?::uuid", ctx.now(), userId) }
+
+    /** The next /start shows the welcome again. No row for an unknown Telegram id is fine. */
+    private suspend fun forgetWelcome(telegramId: Long) =
+        ctx.db.run { it.exec("UPDATE users SET tg_welcomed_at=NULL WHERE telegram_id=?", telegramId) }
 
     /** "A new device was connected" for [deviceId], in the background (the request that made the device never waits for Telegram). */
     suspend fun deviceConnected(userId: String, deviceId: String) = background(lowPriority = true) {
@@ -1414,6 +1434,32 @@ class TelegramBot(
             "help" to "Help",
             "login" to "Sign in on the website",
         )
+    }
+}
+
+/**
+ * A send into a private chat that fails because the chat is gone (blocked, deactivated, or not
+ * found) forgets the welcome, so the next /start shows it again. The error is rethrown, so
+ * callers keep their own handling of it.
+ */
+private class WelcomeResetOnGoneChat(
+    private val inner: TelegramApi,
+    private val forget: suspend (Long) -> Unit,
+) : TelegramApi {
+    override suspend fun call(method: String, params: JsonObject, upload: Upload?): JsonElement {
+        try {
+            return inner.call(method, params, upload)
+        } catch (e: TelegramException) {
+            if (e.chatGone) privateSendChat(method, params)?.let { forget(it) }
+            throw e
+        }
+    }
+
+    /** Chat id of a send into a private chat, or null. Private chats have a positive id. */
+    private fun privateSendChat(method: String, params: JsonObject): Long? {
+        if (!(method.startsWith("send") || method == "copyMessage" || method == "forwardMessage")) return null
+        val chat = params["chat_id"]?.jsonPrimitive?.longOrNull ?: return null
+        return chat.takeIf { it > 0 }
     }
 }
 
