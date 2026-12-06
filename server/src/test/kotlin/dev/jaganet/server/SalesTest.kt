@@ -101,33 +101,35 @@ class KeysAndSalesTest {
         bot.handle(message(chat = 42, text = "/start"))
         assertTrue("\"pay\"" in tg.lastScreen()["reply_markup"].toString(), tg.lastScreen().toString())
         assertTrue("Настройки" in tg.lastScreen()["reply_markup"].toString())
-        bot.handle(callback(chat = 42, data = "pay", messageId = 100))
+        bot.handle(callback(chat = 42, data = "pay", messageId = 100, photo = true))
         val menu = tg.lastScreen()
         assertEquals(42L, menu["chat_id"]!!.jsonPrimitive.content.toLong())
         val year = tariff(YEAR)
         assertTrue("buy:$year" in menu["reply_markup"].toString())
-        assertTrue("Pro на год, 12 месяцев, 5 устройств, безлимитный трафик" in menu["text"]!!.jsonPrimitive.content)
+        assertTrue("Pro на год, 12 месяцев, 5 устройств, безлимитный трафик" in menu.screenText())
 
-        bot.handle(callback(chat = 42, data = "buy:$year", messageId = 100))
+        bot.handle(callback(chat = 42, data = "buy:$year", messageId = 100, photo = true))
         val payUrl = tg.lastScreen()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray[0].jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content
         val orderId = payUrl.substringAfterLast('/').substringBefore('?')
 
         val paid = services.payments.markPaid(orderId)!!
         assertEquals(Channel.TELEGRAM, paid.channel)
-        assertEquals(listOf("photo", "document"), tg.uploads.map { it.field })
-        assertTrue(String(tg.uploads[1].bytes).startsWith("[Interface]"))
+        val keyFiles = tg.uploads.filter { it.fileName == "jaganet-key.png" || it.fileName == Keys.CONFIG_FILE }
+        assertEquals(listOf("photo", "document"), keyFiles.map { it.field })
+        assertTrue(String(keyFiles.last().bytes).startsWith("[Interface]"))
         assertTrue("Pro действует до" in tg.sent("sendPhoto").last()["caption"]!!.jsonPrimitive.content)
 
         // "Get the app" hands out a device code that signs the app into the same account.
-        bot.handle(callback(chat = 42, data = "app", messageId = 100))
-        val code = Regex("\\b\\d{6}\\b").find(tg.lastScreen()["text"]!!.jsonPrimitive.content)!!.value
+        bot.handle(callback(chat = 42, data = "app", messageId = 100, photo = true))
+        val code = Regex("\\b\\d{6}\\b").find(tg.lastScreen().screenText())!!.value
         val s = client().redeemPairing(PairRedeemReq(code, DeviceInfo("Phone", Platform.ANDROID)))
         assertEquals("tg42@telegram.invalid", s.user.email)
         assertEquals(PlanId.PRO, client(s.token).me().entitlement.plan)
 
         // Same Telegram user → same account; /key resends the existing key.
+        val documents = tg.uploads.count { it.field == "document" }
         bot.handle(message(chat = 42, text = "/key"))
-        assertEquals(4, tg.uploads.size)
+        assertEquals(documents + 1, tg.uploads.count { it.field == "document" })
         assertEquals(1, client(s.token).keys().keys.size)
     }
 
@@ -137,13 +139,13 @@ class KeysAndSalesTest {
         bot.handle(message(chat = 9, text = "/pay"))
         val ruMenu = tg.lastScreen()["reply_markup"].toString()
         assertTrue("Pro на год за 2\u00A0500 ₽" in ruMenu, ruMenu)
-        bot.handle(callback(chat = 9, data = "lang:de", messageId = 100))
+        bot.handle(callback(chat = 9, data = "lang:de", messageId = 100, photo = true))
         val menuId = tg.lastScreen()["message_id"]!!.jsonPrimitive.content.toLong()
-        bot.handle(callback(chat = 9, data = "pay", messageId = menuId))
+        bot.handle(callback(chat = 9, data = "pay", messageId = menuId, photo = true))
         val deMenu = tg.lastScreen()["reply_markup"].toString()
         assertTrue("Pro на год für 48,00 €" in deMenu, deMenu)
         bot.handle(message(chat = 9, text = "/status"))
-        assertEquals("Kein aktives Abo.", tg.lastScreen()["text"]!!.jsonPrimitive.content)
+        assertEquals("Kein aktives Abo.", tg.lastScreen().screenText())
     }
 
     @Test fun `API errors come in the requested language`() = harness {
@@ -176,11 +178,14 @@ private fun message(chat: Long, text: String) = buildJsonObject {
     }
 }
 
-private fun callback(chat: Long, data: String, messageId: Long = 2) = buildJsonObject {
+private fun callback(chat: Long, data: String, messageId: Long = 2, photo: Boolean = false) = buildJsonObject {
     put("update_id", 2)
     putJsonObject("callback_query") {
         put("id", "q1"); put("from", from(chat)); put("data", data)
-        putJsonObject("message") { put("message_id", messageId); putJsonObject("chat") { put("id", chat) } }
+        putJsonObject("message") {
+            put("message_id", messageId); putJsonObject("chat") { put("id", chat) }
+            if (photo) putJsonObject("photo") { put("file_id", "x") }
+        }
     }
 }
 
@@ -189,7 +194,11 @@ class FakeTelegram : TelegramApi {
     val uploads = mutableListOf<Upload>()
     private var next = 100L
     fun sent(method: String) = calls.filter { it.first == method }.map { it.second }
-    fun lastScreen(): JsonObject = calls.last { it.first == "editMessageText" || (it.first == "sendMessage" && it.second.buttons().isNotEmpty()) }.second
+    fun lastScreen(): JsonObject = calls.last {
+        val edit = it.first == "editMessageText" || it.first == "editMessageCaption" || it.first == "editMessageMedia"
+        val send = it.first == "sendMessage" || it.first == "sendPhoto" || it.first == "sendAnimation"
+        edit || (send && it.second.buttons().isNotEmpty())
+    }.second
 
     override suspend fun call(method: String, params: JsonObject, upload: Upload?): JsonElement {
         calls += method to params

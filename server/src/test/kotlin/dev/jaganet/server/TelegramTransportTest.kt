@@ -18,7 +18,9 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -56,7 +58,9 @@ class StubBotApi(private val token: String) : AutoCloseable {
             val path = ex.requestURI.path
             val method = path.substringAfterLast('/')
             val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            val params = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+            val contentType = ex.requestHeaders.getFirst("Content-type").orEmpty()
+            val params = if ("multipart/form-data" in contentType.lowercase()) formFields(body)
+            else runCatching { Json.parseToJsonElement(body).jsonObject }.getOrDefault(JsonObject(emptyMap()))
             val (status, answer) = if (!path.startsWith("/bot$token/")) {
                 401 to """{"ok":false,"error_code":401,"description":"Unauthorized"}"""
             } else {
@@ -93,6 +97,35 @@ class StubBotApi(private val token: String) : AutoCloseable {
     val url = "http://127.0.0.1:${server.address.port}"
     fun sent(method: String) = calls.filter { it.first == method }.map { it.second }
     override fun close() = server.stop(0)
+}
+
+/** Text fields of a multipart Bot API upload. The file part follows them and is not a parameter. */
+private fun formFields(raw: String): JsonObject {
+    val map = linkedMapOf<String, JsonElement>()
+    var i = 0
+    while (i < raw.length) {
+        val nameKey = raw.indexOf("name=\"", i)
+        if (nameKey < 0) break
+        val nameStart = nameKey + 6
+        val nameEnd = raw.indexOf('"', nameStart)
+        if (nameEnd < 0) break
+        val headerEnd = raw.indexOf("\r\n\r\n", nameEnd)
+        if (headerEnd < 0) break
+        val header = raw.substring(nameEnd, headerEnd)
+        val valueStart = headerEnd + 4
+        val valueEnd = raw.indexOf("\r\n--", valueStart).let { if (it < 0) raw.length else it }
+        if ("filename=" !in header) {
+            val text = raw.substring(valueStart, valueEnd)
+            map[raw.substring(nameStart, nameEnd)] = if (text.startsWith("{") || text.startsWith("[")) {
+                runCatching { Json.parseToJsonElement(text) }.getOrElse { JsonPrimitive(text) }
+            } else {
+                JsonPrimitive(text)
+            }
+        }
+        if ("filename=" in header) break
+        i = valueEnd + 4
+    }
+    return JsonObject(map)
 }
 
 class TelegramTransportTest {
@@ -158,15 +191,18 @@ class TelegramTransportTest {
             assertEquals("stub_bot", bot.username)
             assertTrue(stub.sent("deleteWebhook").isNotEmpty(), "a webhook left over would block polling")
             assertTrue(stub.sent("setMyCommands").isNotEmpty())
-            // A new user: the welcome with the «Меню» keyboard, then the menu with its buttons. No edits, no deletes.
-            val replies = stub.sent("sendMessage")
-            assertEquals(2, replies.size)
-            assertTrue(replies.all { it["chat_id"]!!.jsonPrimitive.content == "33" })
-            assertTrue("Меню" in replies[0]["reply_markup"].toString())
-            assertTrue("Подключить VPN" !in replies[0]["reply_markup"].toString())
-            assertTrue("Подключить VPN" in replies[1]["reply_markup"].toString())
-            assertTrue("\"pay\"" in replies[1]["reply_markup"].toString(), replies[1]["reply_markup"].toString())
-            assertTrue(stub.sent("editMessageText").isEmpty() && stub.sent("deleteMessage").isEmpty())
+            // A new user: the welcome animation with the «Меню» keyboard, then the menu photo. No edits, no deletes.
+            val welcome = stub.sent("sendAnimation")
+            val menu = stub.sent("sendPhoto")
+            assertEquals(1, welcome.size)
+            assertEquals(1, menu.size)
+            assertEquals("33", welcome[0]["chat_id"]!!.jsonPrimitive.content)
+            assertEquals("33", menu[0]["chat_id"]!!.jsonPrimitive.content)
+            assertTrue("Меню" in welcome[0]["reply_markup"].toString())
+            assertTrue("Подключить VPN" !in welcome[0]["reply_markup"].toString())
+            assertTrue("Подключить VPN" in menu[0]["reply_markup"].toString())
+            assertTrue("\"pay\"" in menu[0]["reply_markup"].toString(), menu[0]["reply_markup"].toString())
+            assertTrue(stub.sent("editMessageText").isEmpty() && stub.sent("editMessageCaption").isEmpty() && stub.sent("editMessageMedia").isEmpty() && stub.sent("deleteMessage").isEmpty())
             assertTrue(bot.lastPollOk != null)
         }
     }
@@ -217,8 +253,8 @@ class TelegramTransportTest {
                 val ok = raw.post("/telegram/webhook") { header("X-Telegram-Bot-Api-Secret-Token", webhookSecret(services)); contentType(ContentType.Application.Json); setBody(update) }
                 assertEquals(HttpStatusCode.OK, ok.status)
                 // Handled in the background: wait for the answer and the webhook registration.
-                repeat(100) { if (stub.sent("sendMessage").isEmpty() || stub.sent("setWebhook").isEmpty()) delay(100) }
-                assertEquals("44", stub.sent("sendMessage").first()["chat_id"]!!.jsonPrimitive.content)
+                repeat(100) { if (stub.sent("sendAnimation").isEmpty() || stub.sent("setWebhook").isEmpty()) delay(100) }
+                assertEquals("44", stub.sent("sendAnimation").first()["chat_id"]!!.jsonPrimitive.content)
                 val set = stub.sent("setWebhook").single()
                 assertEquals("https://vpn.example.com/telegram/webhook", set["url"]!!.jsonPrimitive.content)
                 assertEquals(webhookSecret(services), set["secret_token"]!!.jsonPrimitive.content)

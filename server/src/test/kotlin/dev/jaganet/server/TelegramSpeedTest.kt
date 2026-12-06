@@ -58,11 +58,11 @@ class TelegramSpeedTest {
         val sc = scope()
         val bot = TelegramBot(services, tg, sc)
         bot.handle(tgMessage(901, "/start"))
-        val menuId = tg.lastMessageId("sendMessage")
+        val menuId = tg.screenId()
 
         tg.delays["answerCallbackQuery"] = 60_000
         val t0 = System.nanoTime()
-        withTimeout(5_000) { bot.handle(tgCallback(901, "section:settings", messageId = menuId)) }
+        withTimeout(5_000) { bot.handle(tgCallback(901, "section:settings", messageId = menuId, photo = true)) }
         assertTrue(ms(t0) < 2_000, "the screen waited for the answer: ${ms(t0)} ms")
         assertTrue("Настройки" in tg.lastScreen().screenText())
 
@@ -143,13 +143,13 @@ class TelegramSpeedTest {
         }
         val bot2 = TelegramBot(services, slow, sc)
         val runner2 = TelegramRunner(bot2, slow, TelegramConfig(), services, sc, stall = Duration.ofMillis(500))
-        runner2.submit(tgCallback(911, "help", messageId = 100))
-        val before = tg.sent("editMessageText").size
+        runner2.submit(tgCallback(911, "help", messageId = 100, photo = true))
+        val before = tg.sent("editMessageMedia").size
         val t0 = System.nanoTime()
-        runner2.submit(tgCallback(912, "help", messageId = 101))
-        withTimeout(3_000) { while (tg.sent("editMessageText").size == before) delay(10) }
+        runner2.submit(tgCallback(912, "help", messageId = 101, photo = true))
+        withTimeout(3_000) { while (tg.sent("editMessageMedia").size == before) delay(10) }
         assertTrue(ms(t0) < 1_500, "chat 912 waited ${ms(t0)} ms")
-        assertEquals("912", tg.sent("editMessageText").last()["chat_id"]!!.jsonPrimitive.content)
+        assertEquals("912", tg.sent("editMessageMedia").last()["chat_id"]!!.jsonPrimitive.content)
         sc.cancel()
     }
 
@@ -242,7 +242,7 @@ class TelegramSpeedTest {
         val tg = NumberedTelegram()
         val bot = TelegramBot(services, tg)
         bot.handle(tgMessage(941, "/start"))
-        val welcome = tg.sent("sendMessage").first().screenText()
+        val welcome = tg.sent("sendAnimation").first().screenText()
         assertTrue("Пробный период 10 дней бесплатно" in welcome, welcome)
         assertTrue("+14 дней за каждого друга" in welcome, welcome)
         assertTrue("Запуск бота: /start" in welcome, welcome)
@@ -303,7 +303,7 @@ class TelegramSpeedTest {
         val tg = NumberedTelegram()
         val bot = TelegramBot(services, tg)
         bot.handle(tgMessage(961, "/start"))
-        val welcome = tg.sent("sendMessage").first().screenText()
+        val welcome = tg.sent("sendAnimation").first().screenText()
         assertFalse("каждого друга" in welcome || "бесплатно\n" in welcome.substringAfter("YouTube"), welcome)
         val menu = tg.lastScreen().buttons()
         assertTrue(menu.none { it.second == "invite" || "Новости" in it.first || "группа" in it.first }, menu.toString())
@@ -364,14 +364,16 @@ class TelegramSpeedTest {
     @Test fun `every update is timed, with the slowest call`() = harness {
         val tg = NumberedTelegram()
         val bot = TelegramBot(services, tg)
-        tg.delays["sendMessage"] = 30
+        tg.delays["sendAnimation"] = 30
+        tg.delays["sendPhoto"] = 30
         bot.handle(tgMessage(995, "/start"))
         val snap = bot.metrics.snapshot()
         assertEquals(1, snap.updates)
         assertTrue(snap.updateP50!! >= 60, snap.toString())
-        assertNotNull(snap.byMethod.firstOrNull { it.first == "sendMessage" })
-        tg.fail["editMessageText"] = TelegramException("editMessageText: HttpTimeoutException", 0, timeout = true)
-        runCatching { bot.handle(tgCallback(995, "help", messageId = tg.lastMessageId("sendMessage"))) }
+        assertNotNull(snap.byMethod.firstOrNull { it.first == "sendAnimation" })
+        assertNotNull(snap.byMethod.firstOrNull { it.first == "sendPhoto" })
+        tg.fail["editMessageMedia"] = TelegramException("editMessageMedia: HttpTimeoutException", 0, timeout = true)
+        runCatching { bot.handle(tgCallback(995, "help", messageId = tg.screenId(), photo = true)) }
         assertEquals(1, bot.metrics.snapshot().timeouts)
     }
 
@@ -389,15 +391,15 @@ class TelegramSpeedTest {
             val bot = TelegramBot(services, tg, sc)
             val chat = 996 + latency
             bot.handle(tgMessage(chat, "/start"))
-            val menuId = tg.lastMessageId("sendMessage")
+            val menuId = tg.screenId()
             tg.delays["*"] = latency
             val t0 = System.nanoTime()
-            bot.handle(tgCallback(chat, "section:settings", messageId = menuId))
+            bot.handle(tgCallback(chat, "section:settings", messageId = menuId, photo = true))
             val tap = ms(t0)
             val t1 = System.nanoTime()
             bot.handle(tgMessage(chat, "/start"))
             val start = ms(t1)
-            // A new user's first /start: the welcome, then the menu (two messages, in this order).
+            // A new user's first /start: the welcome animation, then the menu photo (two calls, in this order).
             val t2 = System.nanoTime()
             bot.handle(tgMessage(chat + 1, "/start"))
             val first = ms(t2)
