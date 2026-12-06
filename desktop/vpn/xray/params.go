@@ -11,8 +11,9 @@ import (
 // window can use them); these are the same types and functions under the
 // engine's name.
 type (
-	Params  = params.Params
-	Variant = params.Variant
+	Params        = params.Params
+	Variant       = params.Variant
+	FinalMaskJSON = params.FinalMaskJSON
 )
 
 const (

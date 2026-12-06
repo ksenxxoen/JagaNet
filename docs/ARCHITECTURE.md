@@ -86,9 +86,10 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   the node both the Xray user's `id` and its `email`. A new provision (rekey) gives a new UUID.
 - **Node settings** (`servers.protocols.vless`, entered in the admin panel):
   `{host, publicKey, shortIds[], sni, fingerprint, transports: [{type: "tcp"|"xhttp", port, tag,
-  flow, path?, mode?, host?, xhttp?, security?, encryption?}]}`. `security` is `reality` (the
+  flow, path?, mode?, host?, xhttp?, security?, encryption?, finalmask?}]}`. `security` is `reality` (the
   default) or `none`. `encryption` is `none` with Reality, or the client string when `security`
-  is `none` (TCP only; it starts with `mlkem768x25519plus.` or `x25519.`). The Reality private
+  is `none` (TCP only; it starts with `mlkem768x25519plus.` or `x25519.`). `finalmask`, only with
+  `security` `none`, is the Xray `streamSettings.finalmask` object, stored as given. The Reality private
   key and the server decryption stay in the node's Xray config. An encryption-only node may
   leave `publicKey`, `shortIds` and `sni` empty.
 - **`TunnelConfig.params`** for `protocol = "vless"` (`Vless.ServerParams`):
@@ -118,12 +119,14 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   "xhttp" (with `xhttpSettings: {path, mode}`), security: "reality", realitySettings:
   {serverName: sni, publicKey: pbk, shortId: sid, fingerprint: fp}}`. `encryption` is `none`
   with Reality. With `security: "none"` there is no `realitySettings` and `encryption` is the
-  client string; `flow` stays as configured (for example `xtls-rprx-vision`).
+  client string; `flow` stays as configured (for example `xtls-rprx-vision`). When the variant
+  sets `finalmask`, that object is `streamSettings.finalmask`.
 - **Share link** (`Vless.link`, key files, other apps), exact format, one per variant:
   `vless://<uuid>@<host>:<port>?encryption=<encryption>&security=reality&pbk=<pbk>&sid=<sid>&sni=<sni>&fp=<fp>&type=<tcp|xhttp>[&flow=xtls-rprx-vision][&path=<path>&mode=<mode>]#<name>`,
   values and name percent-encoded (UTF-8, all but `A-Za-z0-9-._~`), IPv6 hosts in brackets.
-  With `security=none` the link is `encryption=<client string>&security=none&type=tcp[&flow=…]`
-  and pbk, sid, sni and fp are omitted.
+  With `security=none` the link is `encryption=<client string>&security=none&type=tcp[&flow=…][&fm=<json>]`
+  and pbk, sid, sni and fp are omitted. `fm` is the compact `finalmask` JSON, percent-encoded, and
+  only when the transport sets it.
 - **Server list.** `GET /v1/servers?supportedProtocols=amneziawg,vless` lists VLESS nodes; without
   the parameter (every app from before VLESS) protocols in `Protocols.OPT_IN` are left out, and a
   node left with none isn't listed. Each `ServerLocation` has `countryCode` (ISO 3166-1),

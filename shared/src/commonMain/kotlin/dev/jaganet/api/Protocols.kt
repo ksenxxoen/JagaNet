@@ -190,6 +190,11 @@ object Vless {
          * `xray vlessenc` (it starts with `mlkem768x25519plus.` or `x25519.`).
          */
         val encryption: String = "none",
+        /**
+         * Xray `finalmask`: the object stored under `streamSettings.finalmask` and sent as the share
+         * link's `fm` (compact JSON). Kept as given. Only with [security] `"none"`; null when unset.
+         */
+        val finalmask: JsonObject? = null,
     )
 
     /** An xmux block of [XhttpTuning]; every part is a number or a `from-to` range, as Xray reads it. */
@@ -349,6 +354,7 @@ object Vless {
             security == "none" && type != TCP -> "transports.type"
             security == "none" && !encryptionOk(encryption) -> "transports.encryption"
             security != "none" && encryption != "none" -> "transports.encryption"
+            finalmask != null && security != "none" -> "transports.finalmask"
             host != null && !isHost(host) -> "transports.host"
             type == XHTTP && (path == null || !path.startsWith("/") || path.length > 200 || path.any { it.isWhitespace() || it == '#' || it == '?' }) -> "transports.path"
             type == XHTTP && mode != null && mode !in XHTTP_MODES -> "transports.mode"
@@ -372,6 +378,7 @@ object Vless {
                 path = t.path.takeIf { t.type == XHTTP }, mode = if (t.type == XHTTP) t.mode ?: "auto" else null,
                 xhttp = t.xhttp?.resolved()?.takeIf { t.type == XHTTP && it.extraJson().isNotEmpty() },
                 encryption = t.encryption,
+                finalmask = t.finalmask,
             )
         })
     }
@@ -404,6 +411,8 @@ object Vless {
          * VLESS Encryption client string; [pbk], [sid], [sni] and [fp] are then empty.
          */
         val encryption: String = "none",
+        /** Xray `finalmask` when the transport sets one. Only with [security] `"none"`. */
+        val finalmask: JsonObject? = null,
     )
 
     /** Returned in TunnelConfig.params. */
@@ -415,7 +424,8 @@ object Vless {
      * NekoBox and others import:
      * `vless://<uuid>@<host>:<port>?encryption=none&security=reality&pbk=…&sid=…&sni=…&fp=…&type=tcp&flow=xtls-rprx-vision#<name>`
      * Keys in this order; flow, path and mode only when set. With `security=none` the Reality keys
-     * (pbk, sid, sni, fp) are left out and `encryption` is the client string. Values and the name
+     * (pbk, sid, sni, fp) are left out and `encryption` is the client string. `fm`, when the
+     * transport sets [Variant.finalmask], is that object as compact JSON. Values and the name
      * are percent-encoded (UTF-8, everything but `A-Z a-z 0-9 - . _ ~`). An IPv6 host goes in brackets.
      */
     fun link(uuid: String, v: Variant, name: String): String = buildString {
@@ -436,6 +446,8 @@ object Vless {
             v.mode?.let { add("mode" to it) }
             // Tuned XHTTP: the share link's `extra` (Xray's XHTTP link format), compact JSON; absent unless the node tunes it.
             v.xhttp?.extraJson()?.takeIf { it.isNotEmpty() }?.let { add("extra" to it.toString()) }
+            // Xray's `fm` (discussion #716): the finalmask object, compact JSON. Absent unless the transport sets one.
+            v.finalmask?.let { add("fm" to it.toString()) }
         }
         append('?').append(q.joinToString("&") { (k, value) -> "$k=${encode(value)}" })
         append('#').append(encode(name))

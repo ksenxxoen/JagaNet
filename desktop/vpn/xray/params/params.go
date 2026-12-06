@@ -5,6 +5,7 @@
 package params
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -31,18 +32,41 @@ type Params struct {
 
 // Variant is one way to reach the node, tried in the panel's order.
 type Variant struct {
-	Transport  string `json:"transport"` // "tcp" or "xhttp"
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Flow       string `json:"flow"` // "xtls-rprx-vision" or ""
-	Security   string `json:"security"`
-	SNI        string `json:"sni"`
-	PBK        string `json:"pbk"` // Reality public key, base64url
-	SID        string `json:"sid"` // Reality short id, hex
-	FP         string `json:"fp"`  // uTLS fingerprint
-	Path       string `json:"path,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	Encryption string `json:"encryption,omitempty"` // "none", or a VLESS Encryption client string
+	Transport  string        `json:"transport"` // "tcp" or "xhttp"
+	Host       string        `json:"host"`
+	Port       int           `json:"port"`
+	Flow       string        `json:"flow"` // "xtls-rprx-vision" or ""
+	Security   string        `json:"security"`
+	SNI        string        `json:"sni"`
+	PBK        string        `json:"pbk"` // Reality public key, base64url
+	SID        string        `json:"sid"` // Reality short id, hex
+	FP         string        `json:"fp"`  // uTLS fingerprint
+	Path       string        `json:"path,omitempty"`
+	Mode       string        `json:"mode,omitempty"`
+	Encryption string        `json:"encryption,omitempty"` // "none", or a VLESS Encryption client string
+	FinalMask  FinalMaskJSON `json:"finalmask,omitempty"`  // Xray streamSettings.finalmask; only with security "none"
+}
+
+// FinalMaskJSON is an Xray finalmask object kept as its JSON text, so Variant
+// stays comparable (a slice field would not). Unmarshal accepts any JSON value;
+// normalize refuses one that is not an object, and one bad variant is skipped.
+type FinalMaskJSON string
+
+func (f *FinalMaskJSON) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	*f = FinalMaskJSON(b)
+	return nil
+}
+
+func (f FinalMaskJSON) MarshalJSON() ([]byte, error) {
+	if f == "" {
+		return []byte("null"), nil
+	}
+	return []byte(f), nil
 }
 
 // Name is how the log calls a variant: "tcp:443" or "xhttp:8443". No secrets.
@@ -107,6 +131,9 @@ func (v Variant) normalize() (Variant, error) {
 	v.PBK = strings.TrimSpace(v.PBK)
 	v.SNI = strings.TrimSpace(v.SNI)
 	v.Encryption = strings.TrimSpace(v.Encryption)
+	if err := v.cleanFinalMask(); err != nil {
+		return v, err
+	}
 	switch v.Transport {
 	case TransportTCP:
 		v.Path, v.Mode = "", ""
@@ -148,6 +175,9 @@ func (v Variant) normalize() (Variant, error) {
 		v.SNI, v.PBK, v.SID, v.FP = "", "", "", ""
 		return v, nil
 	case "reality":
+		if v.FinalMask != "" {
+			return v, fmt.Errorf("%s: finalmask", v.Name())
+		}
 	default:
 		return v, fmt.Errorf("%s: security %q", v.Name(), v.Security)
 	}
@@ -170,6 +200,29 @@ func (v Variant) normalize() (Variant, error) {
 		return v, fmt.Errorf("%s: bad short id", v.Name())
 	}
 	return v, nil
+}
+
+// cleanFinalMask keeps a JSON object and drops null. Anything else is refused.
+// finalmask is only allowed with security "none"; the caller checks that.
+func (v *Variant) cleanFinalMask() error {
+	raw := bytes.TrimSpace([]byte(v.FinalMask))
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		v.FinalMask = ""
+		return nil
+	}
+	if !jsonObject(raw) {
+		return fmt.Errorf("%s: finalmask", v.Name())
+	}
+	v.FinalMask = FinalMaskJSON(raw)
+	return nil
+}
+
+func jsonObject(raw []byte) bool {
+	if len(raw) == 0 || raw[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(raw, &obj) == nil
 }
 
 // clientEncryptionOK is the panel's check: a client string from `xray vlessenc`,

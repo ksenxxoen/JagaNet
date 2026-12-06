@@ -98,6 +98,8 @@ export function vlessBody(v: VlessValues, was?: Vless): Vless {
     };
     if (vis?.security && vis.security !== "reality") tcp.security = vis.security;
     if (vis?.encryption && vis.encryption !== "none") tcp.encryption = vis.encryption;
+    // finalmask has no field in the form (set through the API): an edit keeps it.
+    if (vis?.finalmask != null) tcp.finalmask = vis.finalmask;
     transports.push(tcp);
   }
   if (v.xhttp.trim())

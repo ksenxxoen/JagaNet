@@ -23,7 +23,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -181,5 +183,36 @@ class VlessTest {
         val awg = other.api.provisionTunnel(TunnelProvisionReq(Protocols.AMNEZIAWG, clientParams = Protocols.encode(WireGuard.ClientParams(key(5)))))
         assertEquals("n1", awg.serverId)
         assertFailsWith<AppError> { services.nodes.register(token, NodeRegisterReq("not-an-ip", protocol = "vless")) }
+    }
+
+    @Test fun `PUT stores finalmask on an unencrypted transport and the device gets it`() = harness {
+        val owner = client(signIn("owner@test.dev").session.token)
+        val enc = "mlkem768x25519plus.native.0rtt.placeholder"
+        val fm = Json.parseToJsonElement(
+            """{"tcp":[{"type":"header-custom","settings":{"clients":[[{"delay":0,"type":"hex","packet":"101800044d51545404020000000c"},{"delay":0,"type":"array","rand":12,"randRange":"97-122"}]],"servers":[[{"delay":0,"type":"hex","packet":"20020000"}]]}}]}""",
+        ).jsonObject
+        val plain = Vless.NodeSettings(
+            host = "mask.example.com", publicKey = "", shortIds = emptyList(), sni = "",
+            transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc, finalmask = fm)),
+        )
+        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("Mask", "Moscow", "RU", protocol = "vless", vless = plain.copy(transports = listOf(Vless.Transport("tcp", 443, finalmask = fm))))) })
+        val created = owner.createNode(NodeReq("Mask", "Moscow", "RU", protocol = "vless", vless = plain))
+        assertEquals(fm, created.node.vless!!.transports.single().finalmask)
+        val id = created.node.id
+        val updated = owner.updateNode(id, NodeReq("Mask", "Moscow", "RU", vless = plain))
+        assertEquals(fm, updated.vless!!.transports.single().finalmask)
+        val stored = ctx.db.run { it.one("SELECT protocols::text AS p FROM servers WHERE id=?", id)!! }.str("p")
+        assertTrue(fm.toString() in stored || "header-custom" in stored, stored)
+
+        val token = tokenOf(created.command)
+        services.nodes.register(token, NodeRegisterReq("203.0.113.71", protocol = "vless"))
+        val user = signIn("user@example.com")
+        val cfg = user.api.provisionTunnel(TunnelProvisionReq(Protocols.VLESS, id))
+        val p = Protocols.decode<Vless.ServerParams>(cfg.params)
+        assertEquals(fm, p.variants.single().finalmask)
+        // jsonb does not keep object key order, so the link is checked by parsing fm, not by its text.
+        val link = Vless.links(p, "Mask").single()
+        val encoded = link.substringAfter("fm=").substringBefore("&").substringBefore("#")
+        assertEquals(fm, Json.parseToJsonElement(java.net.URLDecoder.decode(encoded, Charsets.UTF_8)).jsonObject)
     }
 }
