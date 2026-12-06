@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
@@ -96,27 +97,40 @@ func BuildDirect(id string, v Variant, addr netip.Addr, d *Direct) (*core.Config
 	if !addr.IsValid() {
 		return nil, errors.New("xray: no address")
 	}
-	pbk, err := base64.RawURLEncoding.DecodeString(v.PBK)
-	if err != nil || len(pbk) != 32 {
-		return nil, errors.New("xray: bad public key")
-	}
-	sid, err := shortID(v.SID)
+	account, err := vlessUser(id, v.Flow, v.Encryption)
 	if err != nil {
 		return nil, err
 	}
-	if utls.GetFingerprint(v.FP) == nil || v.FP == "unsafe" || v.FP == "hellogolang" {
-		return nil, errors.New("xray: unknown fingerprint " + v.FP)
-	}
-	stream := &internet.StreamConfig{
-		SecurityType: serial.GetMessageType(&reality.Config{}),
-		SecuritySettings: []*serial.TypedMessage{serial.ToTypedMessage(&reality.Config{
-			Fingerprint: v.FP,
-			ServerName:  v.SNI,
-			PublicKey:   pbk,
-			ShortId:     sid,
-			SpiderX:     "/",
-			SpiderY:     make([]int64, 10),
-		})},
+	var stream *internet.StreamConfig
+	if v.Security == "none" {
+		if v.Transport != TransportTCP {
+			return nil, errors.New("xray: encryption needs tcp")
+		}
+		// No TLS and no Reality: encryption is inside the VLESS user.
+		stream = &internet.StreamConfig{}
+	} else {
+		pbk, err := base64.RawURLEncoding.DecodeString(v.PBK)
+		if err != nil || len(pbk) != 32 {
+			return nil, errors.New("xray: bad public key")
+		}
+		sid, err := shortID(v.SID)
+		if err != nil {
+			return nil, err
+		}
+		if utls.GetFingerprint(v.FP) == nil || v.FP == "unsafe" || v.FP == "hellogolang" {
+			return nil, errors.New("xray: unknown fingerprint " + v.FP)
+		}
+		stream = &internet.StreamConfig{
+			SecurityType: serial.GetMessageType(&reality.Config{}),
+			SecuritySettings: []*serial.TypedMessage{serial.ToTypedMessage(&reality.Config{
+				Fingerprint: v.FP,
+				ServerName:  v.SNI,
+				PublicKey:   pbk,
+				ShortId:     sid,
+				SpiderX:     "/",
+				SpiderY:     make([]int64, 10),
+			})},
+		}
 	}
 	switch v.Transport {
 	case TransportTCP:
@@ -158,11 +172,7 @@ func BuildDirect(id string, v Variant, addr netip.Addr, d *Direct) (*core.Config
 				Vnext: &protocol.ServerEndpoint{
 					Address: xnet.NewIPOrDomain(xnet.IPAddress(addr.AsSlice())),
 					Port:    uint32(v.Port),
-					User: &protocol.User{Account: serial.ToTypedMessage(&vless.Account{
-						Id:         id,
-						Flow:       v.Flow,
-						Encryption: "none",
-					})},
+					User:    &protocol.User{Account: serial.ToTypedMessage(account)},
 				},
 			}),
 		}},
@@ -174,6 +184,70 @@ func BuildDirect(id string, v Variant, addr netip.Addr, d *Direct) (*core.Config
 		})
 	}
 	return cfg, nil
+}
+
+// vlessUser is the VLESS account Xray's outbound reads. An empty encryption is "none"
+// (Reality). A client string is parsed the way Xray's JSON loader does
+// (infra/conf/vless.go): mode and padding move to their own fields, and Encryption
+// keeps only the key material. This core understands mlkem768x25519plus.
+func vlessUser(id, flow, encryption string) (*vless.Account, error) {
+	if encryption == "" {
+		encryption = "none"
+	}
+	account := &vless.Account{Id: id, Flow: flow, Encryption: encryption}
+	if encryption == "none" {
+		return account, nil
+	}
+	if !applyVlessEncryption(account) {
+		return nil, errors.New("xray: unsupported encryption")
+	}
+	return account, nil
+}
+
+// applyVlessEncryption is Xray's outbound JSON parse of a client encryption string.
+// It returns false when this core cannot use the string (and does not panic on a short one).
+func applyVlessEncryption(account *vless.Account) bool {
+	s := strings.Split(account.Encryption, ".")
+	if len(s) < 4 || s[0] != "mlkem768x25519plus" {
+		return false
+	}
+	switch s[1] {
+	case "native":
+	case "xorpub":
+		account.XorMode = 1
+	case "random":
+		account.XorMode = 2
+	default:
+		return false
+	}
+	switch s[2] {
+	case "1rtt":
+	case "0rtt":
+		account.Seconds = 1
+	default:
+		return false
+	}
+	padding := 0
+	for _, r := range s[3:] {
+		if len(r) < 20 {
+			padding += len(r) + 1
+			continue
+		}
+		b, err := base64.RawURLEncoding.DecodeString(r)
+		if err != nil || (len(b) != 32 && len(b) != 1184) {
+			return false
+		}
+	}
+	cut := 27 + len(s[2])
+	if cut > len(account.Encryption) || padding > len(account.Encryption)-cut {
+		return false
+	}
+	account.Encryption = account.Encryption[cut:]
+	if padding > 0 {
+		account.Padding = account.Encryption[:padding-1]
+		account.Encryption = account.Encryption[padding:]
+	}
+	return account.Encryption != ""
 }
 
 // xhttpConfig is what Xray's own JSON loader makes of {path, mode}: the same

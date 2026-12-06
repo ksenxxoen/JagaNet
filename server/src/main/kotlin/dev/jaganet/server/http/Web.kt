@@ -216,7 +216,8 @@ fun Route.website(s: Services) {
         val options = s.ctx.cfg.vlessSub
         options.announce?.let { call.response.header("announce", VlessSubscription.announceHeader(it)) }
         var format = VlessSubscription.format(call.request.queryParameters["format"], ua, options)
-        if ((format == VlessSubscription.Format.SINGBOX || format == VlessSubscription.Format.CLASH) && !VlessSubscription.hasGroups(v.locations)) format = VlessSubscription.Format.BASE64
+        if (format == VlessSubscription.Format.SINGBOX && !VlessSubscription.hasSingBoxGroups(v.locations)) format = VlessSubscription.Format.BASE64
+        if (format == VlessSubscription.Format.CLASH && !VlessSubscription.hasGroups(v.locations)) format = VlessSubscription.Format.BASE64
         // Happ and v2RayTun get a `routing` header with both the links and the Xray configs, consistent with the rules in those configs.
         if (format == VlessSubscription.Format.BASE64 || format == VlessSubscription.Format.XRAY_JSON) {
             VlessSubscription.routingHeader(ua, options)?.let { call.response.header("routing", it) }

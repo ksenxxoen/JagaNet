@@ -62,6 +62,18 @@ describe("nodeBody", () => {
     expect(vlessBody(vlessValues(was), was).transports.every((t) => !("xhttp" in t))).toBe(true);
   });
 
+  it("editing a node keeps VLESS encryption on the TCP transport, which the form has no field for", () => {
+    const was = vlessNode().vless!;
+    const enc = "mlkem768x25519plus.native.0rtt.placeholder";
+    const tuned = {
+      ...was,
+      transports: was.transports.map((t) => (t.type === "tcp" ? { ...t, security: "none", encryption: enc } : t)),
+    };
+    const tcp = vlessBody(vlessValues(tuned), tuned).transports.find((t) => t.type === "tcp");
+    expect(tcp).toMatchObject({ security: "none", encryption: enc, flow: "xtls-rprx-vision" });
+    expect(vlessBody(vlessValues(was), was).transports.every((t) => !("security" in t) && !("encryption" in t))).toBe(true);
+  });
+
   it("the main server never sends VLESS settings", () => {
     const main = adminNode({ remote: false });
     expect(nodeBody({ ...nodeValues(main), protocol: "vless" }, { local: true, was: main })).toMatchObject({ protocol: null, vless: null });

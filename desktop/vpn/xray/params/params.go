@@ -31,17 +31,18 @@ type Params struct {
 
 // Variant is one way to reach the node, tried in the panel's order.
 type Variant struct {
-	Transport string `json:"transport"` // "tcp" or "xhttp"
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	Flow      string `json:"flow"` // "xtls-rprx-vision" or ""
-	Security  string `json:"security"`
-	SNI       string `json:"sni"`
-	PBK       string `json:"pbk"` // Reality public key, base64url
-	SID       string `json:"sid"` // Reality short id, hex
-	FP        string `json:"fp"`  // uTLS fingerprint
-	Path      string `json:"path,omitempty"`
-	Mode      string `json:"mode,omitempty"`
+	Transport  string `json:"transport"` // "tcp" or "xhttp"
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Flow       string `json:"flow"` // "xtls-rprx-vision" or ""
+	Security   string `json:"security"`
+	SNI        string `json:"sni"`
+	PBK        string `json:"pbk"` // Reality public key, base64url
+	SID        string `json:"sid"` // Reality short id, hex
+	FP         string `json:"fp"`  // uTLS fingerprint
+	Path       string `json:"path,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Encryption string `json:"encryption,omitempty"` // "none", or a VLESS Encryption client string
 }
 
 // Name is how the log calls a variant: "tcp:443" or "xhttp:8443". No secrets.
@@ -105,9 +106,7 @@ func (v Variant) normalize() (Variant, error) {
 	v.SID = strings.ToLower(strings.TrimSpace(v.SID))
 	v.PBK = strings.TrimSpace(v.PBK)
 	v.SNI = strings.TrimSpace(v.SNI)
-	if v.FP == "" {
-		v.FP = "firefox"
-	}
+	v.Encryption = strings.TrimSpace(v.Encryption)
 	switch v.Transport {
 	case TransportTCP:
 		v.Path, v.Mode = "", ""
@@ -134,11 +133,29 @@ func (v Variant) normalize() (Variant, error) {
 	default:
 		return v, fmt.Errorf("%s: flow %q", v.Name(), v.Flow)
 	}
-	if v.Security != "reality" {
-		return v, fmt.Errorf("%s: security %q", v.Name(), v.Security)
-	}
 	if v.Host == "" || v.Port <= 0 || v.Port > 65535 {
 		return v, fmt.Errorf("%s: no address", v.Name())
+	}
+	switch v.Security {
+	case "none":
+		// VLESS Encryption, no TLS: TCP only, and no Reality fields.
+		if v.Transport != TransportTCP {
+			return v, fmt.Errorf("%s: encryption needs tcp", v.Name())
+		}
+		if !clientEncryptionOK(v.Encryption) {
+			return v, fmt.Errorf("%s: encryption", v.Name())
+		}
+		v.SNI, v.PBK, v.SID, v.FP = "", "", "", ""
+		return v, nil
+	case "reality":
+	default:
+		return v, fmt.Errorf("%s: security %q", v.Name(), v.Security)
+	}
+	if v.Encryption == "" {
+		v.Encryption = "none"
+	}
+	if v.FP == "" {
+		v.FP = "firefox"
 	}
 	if v.SNI == "" {
 		return v, fmt.Errorf("%s: no sni", v.Name())
@@ -153,6 +170,24 @@ func (v Variant) normalize() (Variant, error) {
 		return v, fmt.Errorf("%s: bad short id", v.Name())
 	}
 	return v, nil
+}
+
+// clientEncryptionOK is the panel's check: a client string from `xray vlessenc`,
+// starting with one of the two prefixes and containing no whitespace.
+func clientEncryptionOK(s string) bool {
+	if s == "" || len(s) > 8192 {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r >= 0x7f {
+			return false
+		}
+	}
+	rest, ok := strings.CutPrefix(s, "mlkem768x25519plus.")
+	if !ok {
+		rest, ok = strings.CutPrefix(s, "x25519.")
+	}
+	return ok && rest != ""
 }
 
 // ShortID is Reality's 8-byte short id from up to 16 hex digits (shorter ones are
