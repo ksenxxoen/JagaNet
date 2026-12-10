@@ -8,6 +8,7 @@ import dev.jaganet.server.protocols.ProtocolDriver
 import dev.jaganet.server.protocols.AmneziaWgDriver
 import dev.jaganet.server.protocols.VlessDriver
 import dev.jaganet.server.protocols.WireGuardDriver
+import dev.jaganet.server.services.GeoFiles
 import dev.jaganet.server.services.LiveMailer
 import dev.jaganet.server.telegram.startTelegramBot
 import io.ktor.server.engine.embeddedServer
@@ -90,6 +91,14 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
                 // Node health samples for the status page are kept 30 days.
                 runCatching { services.nodes.pruneMetrics() }.onFailure { log.error("node metrics cleanup failed", it) }
                 delay(3_600_000L)
+            }
+        }
+        val geo = ctx.cfg.vlessSub
+        if (!geo.geoFilesDir.isNullOrBlank() && !geo.geoFilesSourceUrl.isNullOrBlank()) launch {
+            // About once a week; an hour later when a download or checksum check fails (the old files stay).
+            while (true) {
+                val ok = runCatching { services.geoFiles.refresh() }.getOrDefault(false)
+                delay(GeoFiles.delayAfter(ok))
             }
         }
         launch {

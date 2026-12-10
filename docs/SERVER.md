@@ -221,6 +221,63 @@ switch in `/etc/jaganet/env`, all on by default except `VLESS_SUB_REGIONAL_DIREC
 | `VLESS_ENTRY_MUX` | off | `1`/`on`: Xray mux on the entry's XHTTP outbounds (never on Vision). |
 | `VLESS_ENTRY_PROBE_INTERVAL` | `1m` | The observatory's probe interval (`30s`, `1m`, `5m`...). Probes run one at a time. |
 
+#### Geo file mirrors
+
+Happ's routing profile uses `geoip:` rules when regional direct routing is on. Without
+`Geoipurl` and `Geositeurl` the app downloads those files from its own default source. Some
+clients cannot reach that source: the profile then shows a geo download error and the rules
+do not apply. Set the variables below to name a mirror the client can reach. v2RayTun reads
+the same URLs from the `geoipurl` and `geositeurl` response headers (it has no such fields in
+its routing object). With neither URL set, the profile and the headers are unchanged.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `VLESS_SUB_GEO_URL_HOME` | unset | Base URL of the mirror for clients whose address is in the home region. A trailing slash is added if you omit it. The profile appends `geoip.dat` and `geosite.dat`. |
+| `VLESS_SUB_GEO_URL_OTHER` | unset | The same, for every other client address. If only one of the two is set, every client gets that one. |
+| `GEO_HOME_CIDRS_FILE` | unset | Text file, one CIDR per line (IPv4 and IPv6; a line without a prefix is a single address; `#` starts a comment). Used only when both URLs are set. Reloaded when the file's size or modification time changes. A missing file matches nobody, so every client gets `VLESS_SUB_GEO_URL_OTHER`. The address is the one the panel already uses behind its proxy (the first `X-Forwarded-For` hop, otherwise the connection). |
+| `GEO_FILES_DIR` | unset | Directory served at `GET /geo/geoip.dat` and `GET /geo/geosite.dat` (streamed; `application/octet-stream`, `Content-Length`, `Last-Modified`, `ETag`, `Cache-Control`). Unset, or a missing file: 404. Also the clock for Happ's `LastUpdated`. |
+| `GEO_FILES_SOURCE_URL` | unset | Base URL the panel downloads `geoip.dat` and `geosite.dat` from, about once a week, and again an hour later if a download fails. Both this and `GEO_FILES_DIR` must be set or the refresh does not run. Each file is checked against the published `<name>.sha256sum` (`<hex>  <name>`). Both must match before the previous files are replaced (temp file, then rename). A failure keeps the previous files and logs a warning. Suggested value: `https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/` |
+
+`LastUpdated` is a unix time (seconds, as text) on the Happ profile. Happ re-downloads geo
+files only when it is greater than the value it stored. It follows the newer of the two files
+in `GEO_FILES_DIR`, and it differs for the two mirrors, so a newer file or a different mirror
+makes the client import the profile again. With no files in the directory yet it is a stable
+value derived from the chosen URLs. Point `GEO_FILES_DIR` at a copy the refresh updates even
+when clients download from another host, or `LastUpdated` will not move when those files change.
+
+**Panel serves the files.** On the panel host:
+
+```sh
+sudo mkdir -p /var/lib/jaganet/geo
+sudo chown jaganet:jaganet /var/lib/jaganet/geo
+```
+
+Add to `/etc/jaganet/env` (the home URL is this panel: `PUBLIC_URL` + `/geo/`; the other URL
+is whatever mirror clients outside the home region should use; both must be https in production):
+
+```sh
+GEO_FILES_DIR=/var/lib/jaganet/geo
+GEO_FILES_SOURCE_URL=https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/
+VLESS_SUB_GEO_URL_HOME=https://<public-host>/geo/
+VLESS_SUB_GEO_URL_OTHER=https://<other-mirror>/geo/
+GEO_HOME_CIDRS_FILE=/var/lib/jaganet/geo/home.cidrs
+```
+
+Put the home-region CIDR list in that file (or let the script below fill it), then restart
+the panel. It downloads both files at startup and then about once a week. Check:
+`curl -fsSI https://<public-host>/geo/geoip.dat` shows `200`, `content-length`, `etag` and
+`last-modified`.
+
+**A separate static host.** Use this when the panel should not be the mirror. Copy
+`deploy/geo-refresh.sh` to `/usr/local/sbin/geo-refresh.sh` (`chmod 755`) and
+`deploy/geo-refresh.service` plus `deploy/geo-refresh.timer` to `/etc/systemd/system/`.
+`/etc/jaganet/geo.env` holds `GEO_FILES_DIR`, `GEO_FILES_SOURCE_URL`, and optionally
+`GEO_HOME_CIDRS_URL` (a text list) with `GEO_HOME_CIDRS_FILE` (where to write it). Then
+`systemctl daemon-reload && systemctl enable --now geo-refresh.timer`. Serve the directory
+over https and put that base URL in `VLESS_SUB_GEO_URL_HOME` or `VLESS_SUB_GEO_URL_OTHER`.
+Run only one writer per directory: either the panel's refresh or this timer, not both.
+The CIDR URL is read by the script only; the panel only watches the file.
+
 **XHTTP tuning per node (JAG-7).** A node's XHTTP transport may carry `xhttp` (client-side tuning), set
 through the admin API (`PUT /admin/nodes/{id}`, `vless.transports[].xhttp`; the form has no field and
 keeps it on edit). Unset = nothing is added, clients keep their defaults. Values are numbers or

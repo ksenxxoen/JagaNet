@@ -1,0 +1,15 @@
+# Weekly run of geo-refresh.service. Persistent so a missed run happens after boot.
+# Install to /etc/systemd/system/geo-refresh.timer, then:
+#   systemctl daemon-reload && systemctl enable --now geo-refresh.timer
+
+[Unit]
+Description=Weekly refresh of geo data files
+
+[Timer]
+OnCalendar=weekly
+AccuracySec=1h
+Persistent=true
+RandomizedDelaySec=3h
+
+[Install]
+WantedBy=timers.target

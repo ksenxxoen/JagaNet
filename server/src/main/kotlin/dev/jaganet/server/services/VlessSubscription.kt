@@ -53,6 +53,12 @@ data class DohServer(val url: String, val host: String, val port: Int, val path:
  *  - VLESS_SUB_ANNOUNCE: text shown at the top of a Happ subscription (the `announce` header,
  *    base64-encoded). Use `\n` for line breaks, or prefix the value with `base64:`. Empty or
  *    `off`: no header. Describe only the badges actually used on the entries.
+ *  - VLESS_SUB_GEO_URL_HOME / VLESS_SUB_GEO_URL_OTHER: base URLs (a trailing slash is added if
+ *    missing) for geoip.dat and geosite.dat in Happ's routing profile. Both set: a client in the
+ *    home region ([geoHomeCidrsFile]) gets HOME, every other address gets OTHER. One set: that
+ *    URL for everyone. Neither set: the profile is unchanged. GEO_FILES_DIR is the directory the
+ *    panel serves those files from and the clock for Happ's LastUpdated. GEO_FILES_SOURCE_URL is
+ *    the base URL the background refresh downloads them from.
  */
 data class SubscriptionOptions(
     val dns: List<DohServer> = DEFAULT_DNS.map { DohServer.parse(it) },
@@ -63,6 +69,16 @@ data class SubscriptionOptions(
     val regionalProxyExtra: List<String> = emptyList(),
     /** Plain text for Happ's `announce` header; null = do not send the header. */
     val announce: String? = null,
+    /** Base URL ending with `/`, or null when unset. */
+    val geoUrlHome: String? = null,
+    /** Base URL ending with `/`, or null when unset. */
+    val geoUrlOther: String? = null,
+    /** Directory of geoip.dat and geosite.dat, or null when the panel does not serve them. */
+    val geoFilesDir: String? = null,
+    /** Base URL the refresh downloads geo files from, or null when the refresh is off. */
+    val geoFilesSourceUrl: String? = null,
+    /** Text file of home-region CIDRs, or null when unset. */
+    val geoHomeCidrsFile: String? = null,
 ) {
     companion object {
         val DEFAULT_DNS = listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query")
@@ -79,7 +95,23 @@ data class SubscriptionOptions(
                 regionalDirect = env["VLESS_SUB_REGIONAL_DIRECT"]?.trim()?.lowercase() in setOf("1", "true", "on", "yes"),
                 regionalDirectExtra = names("VLESS_SUB_REGIONAL_DIRECT_EXTRA"), regionalProxyExtra = names("VLESS_SUB_REGIONAL_PROXY_EXTRA"),
                 announce = parseAnnounce(env["VLESS_SUB_ANNOUNCE"]),
+                geoUrlHome = parseBaseUrl(env["VLESS_SUB_GEO_URL_HOME"], "VLESS_SUB_GEO_URL_HOME"),
+                geoUrlOther = parseBaseUrl(env["VLESS_SUB_GEO_URL_OTHER"], "VLESS_SUB_GEO_URL_OTHER"),
+                geoFilesDir = env["GEO_FILES_DIR"]?.trim()?.takeIf { it.isNotEmpty() },
+                geoFilesSourceUrl = parseBaseUrl(env["GEO_FILES_SOURCE_URL"], "GEO_FILES_SOURCE_URL"),
+                geoHomeCidrsFile = env["GEO_HOME_CIDRS_FILE"]?.trim()?.takeIf { it.isNotEmpty() },
             )
+        }
+
+        /** An http(s) base URL ending with `/`, or null when unset. A missing slash is added. */
+        fun parseBaseUrl(raw: String?, key: String): String? {
+            val v = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val withSlash = if (v.endsWith("/")) v else "$v/"
+            val u = runCatching { URI(withSlash) }.getOrNull()
+            require(u != null && (u.scheme == "http" || u.scheme == "https") && !u.host.isNullOrBlank() && u.rawQuery == null && u.rawFragment == null && u.userInfo == null) {
+                "$key must be an http(s) base URL"
+            }
+            return withSlash
         }
 
         /** Reads VLESS_SUB_ANNOUNCE: raw text, `\n` escapes, or a `base64:` value. */
@@ -412,26 +444,31 @@ object VlessSubscription {
         }
     }
 
+    /** Happ's `announce` header value: `base64:` plus the UTF-8 text. */
+    fun announceHeader(text: String): String =
+        "base64:" + Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    /**
+     * The `routing` header for Happ or v2RayTun; null for other clients or when that app has nothing to send.
+     * [geo] is written into the Happ profile. v2RayTun's routing object has no place for it: that app
+     * takes the same URLs as the `geoipurl` and `geositeurl` response headers, set by the subscription route.
+     */
+    fun routingHeader(userAgent: String?, options: SubscriptionOptions, geo: GeoMirror? = null): String? = when (client(userAgent)) {
+        Client.HAPP -> happRouting(options, geo)
+        Client.V2RAYTUN -> v2rayTunRouting(options)
+        Client.OTHER -> null
+    }
+
     /**
      * Happ's routing profile: the `routing` header with `happ://routing/onadd/<base64 JSON>`
      * (https://www.happ.su/main/dev-docs/routing). Sent with both the base64 list and the Xray
      * configs, and kept consistent with the regional rules in those configs. It sets the remote
      * DNS (DoH through the tunnel, the first of VLESS_SUB_DNS) and no fake DNS; a Happ profile
      * has domain and IP lists only, so the QUIC block lives in the Xray configs.
+     * [geo], when set, adds `Geoipurl`, `Geositeurl` and `LastUpdated` (a unix time as text).
      * Null without DNS servers and without regional direct routing.
      */
-    /** Happ's `announce` header value: `base64:` plus the UTF-8 text. */
-    fun announceHeader(text: String): String =
-        "base64:" + Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
-
-    /** The `routing` header for Happ or v2RayTun; null for other clients or when that app has nothing to send. */
-    fun routingHeader(userAgent: String?, options: SubscriptionOptions): String? = when (client(userAgent)) {
-        Client.HAPP -> happRouting(options)
-        Client.V2RAYTUN -> v2rayTunRouting(options)
-        Client.OTHER -> null
-    }
-
-    fun happRouting(options: SubscriptionOptions): String? {
+    fun happRouting(options: SubscriptionOptions, geo: GeoMirror? = null): String? {
         val remote = options.dns.firstOrNull() ?: (if (options.regionalDirect) SINGBOX_FALLBACK_DNS else return null)
         val domestic = options.dns.getOrElse(1) { remote }
         val profile = buildJsonObject {
@@ -443,6 +480,11 @@ object VlessSubscription {
             put("DomesticDNSType", "DoH")
             put("DomesticDNSDomain", domestic.url)
             put("DomesticDNSIP", if (domestic.isIp) domestic.host else "")
+            if (geo != null) {
+                put("Geoipurl", geo.geoipUrl)
+                put("Geositeurl", geo.geositeUrl)
+                put("LastUpdated", geo.lastUpdated.toString())
+            }
             putJsonObject("DnsHosts") { XrayConfigs.dnsHosts(options).forEach { (name, ip) -> put(name, ip) } }
             putJsonArray("DirectSites") { if (options.regionalDirect) RegionalRouting.direct(options).forEach { add("domain:$it") } }
             putJsonArray("DirectIp") { PRIVATE.forEach { add(it) }; if (options.regionalDirect) add(RegionalRouting.GEOIP) }
@@ -461,8 +503,9 @@ object VlessSubscription {
      * exports it (https://docs.v2raytun.com/overview/supported-headers). Sent with both the
      * base64 list and the Xray configs, and kept consistent with the regional rules in those
      * configs: UDP 443 to `block`, private networks direct, and the regional rules when the
-     * flag is on. v2RayTun has no header for DNS. Null without the QUIC block and without
-     * regional direct routing.
+     * flag is on. v2RayTun has no header for DNS. Geo file URLs are the `geoipurl` and
+     * `geositeurl` response headers, not fields of this object. Null without the QUIC block
+     * and without regional direct routing.
      */
     fun v2rayTunRouting(options: SubscriptionOptions): String? {
         if (!options.blockQuic && !options.regionalDirect) return null

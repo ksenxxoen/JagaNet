@@ -1,0 +1,15 @@
+# Example unit for a host that only mirrors the geo files.
+# Install: copy geo-refresh.sh to /usr/local/sbin/geo-refresh.sh (mode 755) and this
+# file to /etc/systemd/system/geo-refresh.service. Variables live in /etc/jaganet/geo.env.
+# Point EnvironmentFile at /etc/jaganet/env instead when the panel host runs the script.
+
+[Unit]
+Description=Refresh geo data files
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/jaganet/geo.env
+ExecStart=/usr/local/sbin/geo-refresh.sh
+NoNewPrivileges=true

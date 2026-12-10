@@ -25,9 +25,11 @@ import dev.jaganet.server.services.KeyConfig
 import dev.jaganet.server.services.Keys
 import dev.jaganet.server.services.VlessKeys
 import dev.jaganet.server.services.VlessLinks
+import dev.jaganet.server.services.GeoFiles
 import dev.jaganet.server.services.VlessSubscription
 import dev.jaganet.server.services.SubscriptionLayout
 import dev.jaganet.server.services.XrayConfigs
+import io.ktor.server.http.content.LocalFileContent
 import io.ktor.http.withCharset
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
@@ -114,10 +116,27 @@ fun Route.salesApi(s: Services) {
 }
 
 /**
+ * geoip.dat and geosite.dat from GEO_FILES_DIR. 404 when the directory is unset or the file is missing.
+ * Streamed from disk, with the length, modification time, an ETag and a cache header.
+ */
+fun Route.geoFiles(s: Services) {
+    for (name in GeoFiles.NAMES) {
+        get("/geo/$name") {
+            val file = GeoFiles.resolve(s.ctx.cfg.vlessSub.geoFilesDir, name) ?: throw notFound()
+            call.response.header(HttpHeaders.ETag, GeoFiles.etag(file))
+            call.response.header(HttpHeaders.LastModified, GeoFiles.httpDate(file.lastModified()))
+            call.response.header(HttpHeaders.CacheControl, GeoFiles.CACHE_CONTROL)
+            call.respond(LocalFileContent(file, ContentType.Application.OctetStream))
+        }
+    }
+}
+
+/**
  * The website (the React build, see WebUi.kt), the files of the server's own pages (resources/web:
  * favicon.svg, pages.css), key links and the test checkout.
  */
 fun Route.website(s: Services) {
+    geoFiles(s)
     webPages()
     plategaRoutes(s)
     staticResources("/", "web")
@@ -214,13 +233,19 @@ fun Route.website(s: Services) {
         call.response.header("profile-web-page-url", "$base/k/${call.parameters["token"]!!}")
         val ua = call.request.headers[HttpHeaders.UserAgent]
         val options = s.ctx.cfg.vlessSub
+        val geo = s.geoMirror(call.clientIp())
         options.announce?.let { call.response.header("announce", VlessSubscription.announceHeader(it)) }
         var format = VlessSubscription.format(call.request.queryParameters["format"], ua, options)
         if (format == VlessSubscription.Format.SINGBOX && !VlessSubscription.hasSingBoxGroups(v.locations)) format = VlessSubscription.Format.BASE64
         if (format == VlessSubscription.Format.CLASH && !VlessSubscription.hasClashGroups(v.locations)) format = VlessSubscription.Format.BASE64
         // Happ and v2RayTun get a `routing` header with both the links and the Xray configs, consistent with the rules in those configs.
         if (format == VlessSubscription.Format.BASE64 || format == VlessSubscription.Format.XRAY_JSON) {
-            VlessSubscription.routingHeader(ua, options)?.let { call.response.header("routing", it) }
+            VlessSubscription.routingHeader(ua, options, geo)?.let { call.response.header("routing", it) }
+            // v2RayTun reads geo file URLs from these headers (its routing object has no such fields).
+            if (geo != null && VlessSubscription.client(ua) == VlessSubscription.Client.V2RAYTUN) {
+                call.response.header("geoipurl", geo.geoipUrl)
+                call.response.header("geositeurl", geo.geositeUrl)
+            }
         }
         when (format) {
             VlessSubscription.Format.BASE64 -> {
