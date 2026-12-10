@@ -191,6 +191,12 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   header instead: Happ a routing profile (`happ://routing/onadd/…`, remote DNS,
   `FakeDNS: false`; it cannot express ports), v2RayTun an Xray routing object (UDP 443 to
   `block`; it has no DNS header).
+  When `VLESS_SUB_GEO_URL_HOME` or `VLESS_SUB_GEO_URL_OTHER` is set, Happ's profile also
+  names `Geoipurl`, `Geositeurl` and a `LastUpdated` unix time; the home-region list
+  (`GEO_HOME_CIDRS_FILE`) picks which base URL a client gets. v2RayTun has the same URLs as
+  `geoipurl` and `geositeurl` response headers, not fields of its routing object.
+  `GET /geo/geoip.dat` and `GET /geo/geosite.dat` stream files from `GEO_FILES_DIR` (404 when
+  unset). See docs/SERVER.md.
   Regional direct routing (JAG-7, `VLESS_SUB_REGIONAL_DIRECT`, off by default, `RegionalRouting`):
   with the flag the formats above also route the home region's zones, `geoip:ru`, banks and
   IP-checker pages direct and a short list (`4pda`, `habr`...) through the tunnel; the forced rule

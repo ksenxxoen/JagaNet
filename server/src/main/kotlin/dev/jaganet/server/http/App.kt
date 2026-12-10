@@ -79,6 +79,8 @@ import io.ktor.http.withCharset
 import io.ktor.server.response.respondText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
+import dev.jaganet.server.services.geoMirror
+import java.io.File
 import kotlin.time.Duration.Companion.minutes
 
 /** All services wired together. */
@@ -120,6 +122,16 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     /** Set when TELEGRAM_BOT_TOKEN is configured and the bot started. */
     @Volatile var bot: dev.jaganet.server.telegram.TelegramBot? = null
     val blocklists = dev.jaganet.server.services.Blocklists(ctx)
+    /** geoip.dat / geosite.dat on disk, and the optional download from GEO_FILES_SOURCE_URL. */
+    val geoFiles = dev.jaganet.server.services.GeoFiles(
+        ctx.cfg.vlessSub.geoFilesDir?.let(::File),
+        ctx.cfg.vlessSub.geoFilesSourceUrl,
+    )
+    /** Home-region addresses for choosing a geo mirror; reloaded when the file changes. */
+    val homeCidrs = dev.jaganet.server.services.HomeCidrs(ctx.cfg.vlessSub.geoHomeCidrsFile?.let(::File))
+
+    /** The geo mirror for this subscription request, or null when no mirror URL is configured. */
+    fun geoMirror(clientIp: String?) = ctx.cfg.vlessSub.geoMirror(homeCidrs.matches(clientIp))
     val monitor = Monitor(
         ctx, probe,
         sinks = {
