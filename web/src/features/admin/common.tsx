@@ -213,7 +213,7 @@ export function UserTable({
       ? [
           {
             key: "createdAt",
-            header: t("Registered"),
+            header: t("Registration date"),
             sort: (u: Schema<"CtlUserRow">) => u.createdAt,
             className: "whitespace-nowrap",
             cell: (u: Schema<"CtlUserRow">) => date(u.createdAt),

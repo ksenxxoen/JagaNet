@@ -73,7 +73,7 @@ function UserList() {
       </Toolbar>
       <div className="mb-3 flex flex-col gap-2">
         <Chips
-          label={t("Registered")}
+          label={t("Registration date")}
           value={registered}
           onChange={(v: Registered) => setFilter({ registered: v })}
           items={[

@@ -129,6 +129,7 @@ describe("#/analytics", () => {
     expect(await screen.findByRole("img", { name: "Registrations and first payments" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Sign-ups" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByText("Conversion funnel")).toBeInTheDocument();
+    expect(screen.getByText("Registered")).toBeInTheDocument();
     expect(screen.getByText("Never connected")).toBeInTheDocument();
     expect(screen.getByText("6")).toBeInTheDocument();
   });
