@@ -232,6 +232,8 @@ export const ctlUserRow = (over: Partial<Schema<"CtlUserRow">> = {}): Schema<"Ct
   ips24h: 1,
   ipsNow: 0,
   sharing: false,
+  totalPaid: 0,
+  traffic30d: 0,
   ...over,
 });
 
@@ -261,6 +263,9 @@ export const ctlDashboard = (over: Partial<Schema<"CtlDashboard">> = {}): Schema
   usersBlocked: 2,
   newUsers24h: 5,
   newUsers7d: 20,
+  newUsersToday: 2,
+  newUsersYesterday: 1,
+  newUsers30d: 40,
   onlineDevices: 30,
   onlineUsers: 25,
   servers: [ctlServer()],

@@ -1279,6 +1279,24 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/CtlDashboard'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/control/user-analytics:
+    get:
+      tags: [owner]
+      summary: User registration analytics
+      operationId: getAdminControlUserAnalytics
+      parameters:
+      - name: period
+        in: query
+        schema: {type: string, enum: [7d, 30d, 90d], default: 30d}
+        description: Calendar-day window for the chart, funnel, sources and link table.
+      description: 'Owner only: 401 without a session, 403 for other users. Calendar days use the admin day zone (default +05:00).'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CtlUserAnalytics'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/control/settings:
     get:
       tags: [owner]
@@ -1349,7 +1367,39 @@ paths:
         in: query
         schema: {type: integer, format: int32, default: 50, minimum: 1, maximum: 100}
         description: Page size (1–100, default 50).
-      description: 'Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total.'
+      - name: sort
+        in: query
+        schema: {type: string, enum: [createdAt, email, lastPaidAt, totalPaid, accessUntil, paidUntil, state, tariffName, devices, devicesActive24h, ips24h, traffic30d, lastSeenAt]}
+        description: Sort key. Unknown values fall back to createdAt.
+      - name: dir
+        in: query
+        schema: {type: string, enum: [asc, desc]}
+        description: Sort direction. Default desc for createdAt, asc otherwise.
+      - name: registered
+        in: query
+        schema: {type: string, enum: [today, yesterday, 7d]}
+        description: Calendar-day registration window in the admin day zone (default +05:00). Alias reg.
+      - name: reg
+        in: query
+        schema: {type: string, enum: [today, yesterday, 7d]}
+        description: Alias of registered.
+      - name: state
+        in: query
+        schema: {type: string, enum: [active, free, expired, blocked]}
+        description: Account state filter. Alias status.
+      - name: status
+        in: query
+        schema: {type: string, enum: [active, free, expired, blocked]}
+        description: Alias of state.
+      - name: expiring
+        in: query
+        schema: {type: string, enum: ['1', '3', '7', '1d', '3d', '7d']}
+        description: Access ends within this many days.
+      - name: segment
+        in: query
+        schema: {type: string, enum: [never_connected, pending_order]}
+        description: never_connected or pending_order.
+      description: 'Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total. Sort and filters apply before pagination.'
       responses:
         '200':
           description: OK
@@ -2675,6 +2725,9 @@ components:
         usersBlocked: {type: integer, format: int32}
         newUsers24h: {type: integer, format: int32}
         newUsers7d: {type: integer, format: int32}
+        newUsersToday: {type: integer, format: int32}
+        newUsersYesterday: {type: integer, format: int32}
+        newUsers30d: {type: integer, format: int32}
         onlineDevices: {type: integer, format: int32}
         onlineUsers: {type: integer, format: int32}
         servers:
@@ -2700,7 +2753,7 @@ components:
         onlineIps:
           type: array
           items: {$ref: '#/components/schemas/CtlUserRow'}
-      required: [usersTotal, usersActive, uniqueIpsNow, uniqueIpsUsers, usersBlocked, newUsers24h, newUsers7d, onlineDevices, onlineUsers,
+      required: [usersTotal, usersActive, uniqueIpsNow, uniqueIpsUsers, usersBlocked, newUsers24h, newUsers7d, newUsersToday, newUsersYesterday, newUsers30d, onlineDevices, onlineUsers,
         servers, revenueToday, revenueWeek, revenueMonth, paidOrdersMonth, newPayersMonth, sharingThreshold, ipLimitMode, ipLimitWindowSeconds, sharing, onlineIps]
       x-kotlin: dev.jaganet.server.services.CtlDashboard
     CtlDaysReq:
@@ -2958,7 +3011,11 @@ components:
         sharing: {type: boolean}
         note: {type: string}
         matched: {type: string}
-      required: [id, email, role, createdAt, state, blocked, devices, online, devicesActive24h, ips24h, ipsNow, sharing]
+        lastPaidAt: {type: string}
+        totalPaid: {type: integer, format: int64}
+        traffic30d: {type: integer, format: int64}
+        lastSeenAt: {type: string}
+      required: [id, email, role, createdAt, state, blocked, devices, online, devicesActive24h, ips24h, ipsNow, sharing, totalPaid, traffic30d]
       x-kotlin: dev.jaganet.server.services.CtlUserRow
     CtlUsersRes:
       type: object
@@ -2972,8 +3029,81 @@ components:
         page: {type: integer, format: int32}
         pageSize: {type: integer, format: int32}
         offset: {type: integer, format: int32}
-      required: [users, sharingThreshold, telegramUsernames, total, page, pageSize, offset]
+        registeredToday: {type: integer, format: int32}
+        registeredYesterday: {type: integer, format: int32}
+        registered7d: {type: integer, format: int32}
+        registered30d: {type: integer, format: int32}
+      required: [users, sharingThreshold, telegramUsernames, total, page, pageSize, offset, registeredToday, registeredYesterday, registered7d, registered30d]
       x-kotlin: dev.jaganet.server.services.CtlUsersRes
+    CtlUserAnalytics:
+      type: object
+      properties:
+        zone: {type: string}
+        period: {type: string}
+        registeredToday: {type: integer, format: int32}
+        registeredYesterday: {type: integer, format: int32}
+        registered7d: {type: integer, format: int32}
+        registered30d: {type: integer, format: int32}
+        registered90d: {type: integer, format: int32}
+        registeredPeriod: {type: integer, format: int32}
+        registeredPrevious: {type: integer, format: int32}
+        periodDeltaPct: {type: integer, format: int32}
+        todayDeltaPct: {type: integer, format: int32}
+        days:
+          type: array
+          items: {$ref: '#/components/schemas/CtlUserDay'}
+        funnel: {$ref: '#/components/schemas/CtlUserFunnel'}
+        expiring1d: {type: integer, format: int32}
+        expiring3d: {type: integer, format: int32}
+        expiring7d: {type: integer, format: int32}
+        churned30d: {type: integer, format: int32}
+        neverConnected: {type: integer, format: int32}
+        pendingOrders: {type: integer, format: int32}
+        sources: {$ref: '#/components/schemas/CtlUserSources'}
+        links:
+          type: array
+          items: {$ref: '#/components/schemas/CtlUserLinkPerf'}
+      required: [zone, period, registeredToday, registeredYesterday, registered7d, registered30d, registered90d, registeredPeriod, registeredPrevious, days, funnel, expiring1d, expiring3d, expiring7d, churned30d, neverConnected, pendingOrders, sources, links]
+      x-kotlin: dev.jaganet.server.services.CtlUserAnalytics
+    CtlUserLinkPerf:
+      type: object
+      properties:
+        key: {type: string}
+        name: {type: string}
+        registrations: {type: integer, format: int32}
+        connected: {type: integer, format: int32}
+        paid: {type: integer, format: int32}
+        revenue:
+          type: array
+          items: {$ref: '#/components/schemas/MoneyAmount'}
+      required: [key, name, registrations, connected, paid, revenue]
+      x-kotlin: dev.jaganet.server.services.CtlUserLinkPerf
+    CtlUserDay:
+      type: object
+      properties:
+        day: {type: string}
+        registrations: {type: integer, format: int32}
+        firstPayments: {type: integer, format: int32}
+      required: [day, registrations, firstPayments]
+      x-kotlin: dev.jaganet.server.services.CtlUserDay
+    CtlUserFunnel:
+      type: object
+      properties:
+        registered: {type: integer, format: int32}
+        connected: {type: integer, format: int32}
+        paid: {type: integer, format: int32}
+        medianSecondsToPay: {type: integer, format: int64}
+        avgSecondsToPay: {type: integer, format: int64}
+      required: [registered, connected, paid]
+      x-kotlin: dev.jaganet.server.services.CtlUserFunnel
+    CtlUserSources:
+      type: object
+      properties:
+        telegram: {type: integer, format: int32}
+        email: {type: integer, format: int32}
+        referral: {type: integer, format: int32}
+      required: [telegram, email, referral]
+      x-kotlin: dev.jaganet.server.services.CtlUserSources
     DayCount:
       type: object
       properties:

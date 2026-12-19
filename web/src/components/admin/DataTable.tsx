@@ -25,6 +25,8 @@ export interface Column<T> {
   sort?: (row: T) => string | number | boolean | null | undefined;
   /** Hidden on phones. */
   optional?: boolean;
+  /** Hidden until a wide desktop. */
+  wide?: boolean;
   /** A tooltip for the heading ("Different IP addresses in 24 hours"). */
   title?: string;
   className?: string;
@@ -94,6 +96,7 @@ export function DataTable<T>({
   total,
   defaultSort = "",
   inUrl = false,
+  serverSort = false,
   label,
   rowClassName,
   className,
@@ -114,6 +117,8 @@ export function DataTable<T>({
   defaultSort?: string;
   /** Keep the sort and the page in ?sort= and ?page= (one such table a screen). */
   inUrl?: boolean;
+  /** Headings stay sortable when `rows` is one server page; the parent asks the server for the order. */
+  serverSort?: boolean;
   /** The table's accessible name. */
   label?: string;
   rowClassName?: (row: T) => string | undefined;
@@ -126,15 +131,17 @@ export function DataTable<T>({
   if (loading || !rows) return <Spinner className="py-12" />;
 
   const [sortKey, desc] = parseSort(state.sort);
-  // Client sort is only valid when every matching row is on this page.
+  // Client sort is only valid when every matching row is on this page, unless the server already sorted.
   const allLoaded = total == null || total <= rows.length;
-  const sortCol = allLoaded ? columns.find((c) => c.key === sortKey && c.sort) : undefined;
-  const sorted = sortCol?.sort ? sortRows(rows, sortCol.sort, desc) : [...rows];
+  const canSort = serverSort || allLoaded;
+  const sortCol = canSort ? columns.find((c) => c.key === sortKey && c.sort) : undefined;
+  const sorted = !serverSort && sortCol?.sort ? sortRows(rows, sortCol.sort, desc) : [...rows];
   const count = total ?? sorted.length;
   const pages = pageSize > 0 ? Math.max(1, Math.ceil(count / pageSize)) : 1;
   const page = Math.min(state.page, pages);
   const shown = pageSize > 0 && total == null ? sorted.slice((page - 1) * pageSize, page * pageSize) : sorted;
   const opt = "hidden sm:table-cell";
+  const wide = "hidden lg:table-cell";
 
   const toggle = (c: Column<T>) => state.setSort(sortCol?.key === c.key && !desc ? `-${c.key}` : c.key);
 
@@ -150,9 +157,9 @@ export function DataTable<T>({
                   key={c.key}
                   title={c.title}
                   aria-sort={on ? (desc ? "descending" : "ascending") : c.sort ? "none" : undefined}
-                  className={cn(c.optional && opt, c.className)}
+                  className={cn(c.optional && opt, c.wide && wide, c.className)}
                 >
-                  {c.sort && allLoaded ? (
+                  {c.sort && canSort ? (
                     <button
                       type="button"
                       onClick={() => toggle(c)}
@@ -180,7 +187,7 @@ export function DataTable<T>({
             shown.map((row) => (
               <tr key={rowKey(row)} className={rowClassName?.(row)}>
                 {columns.map((c) => (
-                  <Td key={c.key} className={cn(c.optional && opt, c.className)}>
+                  <Td key={c.key} className={cn(c.optional && opt, c.wide && wide, c.className)}>
                     {c.cell(row)}
                   </Td>
                 ))}

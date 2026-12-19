@@ -18,7 +18,7 @@ export function Tabs<K extends string>({
   className?: string;
 }) {
   return (
-    <div role="tablist" className={cn("mb-4 flex gap-1 overflow-x-auto border-b border-line", className)}>
+    <div role="tablist" className={cn("mb-4 flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line pb-px", className)}>
       {items.map((x) => (
         <button
           key={x.key}

@@ -47,8 +47,14 @@ fun Route.controlApi(s: Services) {
     get("/admin/users") {
         call.actor()
         val q = call.request.queryParameters
-        call.respond(s.control.search(q["q"], q["page"], q["offset"], q["limit"]))
+        call.respond(
+            s.control.search(
+                q["q"], q["page"], q["offset"], q["limit"], q["sort"], q["dir"],
+                q["registered"] ?: q["reg"], q["state"] ?: q["status"], q["expiring"], q["segment"],
+            ),
+        )
     }
+    get("/admin/control/user-analytics") { call.actor(); call.respond(s.control.userAnalytics(call.request.queryParameters["period"])) }
     get("/admin/users/{id}") { call.actor(); call.respond(s.control.card(call.id())) }
     post("/admin/users/{id}/extend") {
         val a = call.actor(); val b = call.receive<CtlDaysReq>()

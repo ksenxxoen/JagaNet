@@ -123,6 +123,18 @@ describe("DataTable", () => {
     expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
   });
 
+  it("with serverSort, headings stay sortable when the page is not the whole list", async () => {
+    const user = userEvent.setup();
+    const router = renderTable({ inUrl: true, serverSort: true, rows: rows.slice(0, 3), total: 7, pageSize: 3, defaultSort: "-n" }, "/");
+    expect(await screen.findByRole("button", { name: "Name" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Number" })).toHaveAttribute("aria-sort", "descending");
+    expect(firstCells()).toEqual(["name g", "name f", "name e"]);
+    await user.click(screen.getByRole("button", { name: "Name" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ sort: "name" }));
+    // The parent still passes the same page; the table does not reorder it.
+    expect(firstCells()).toEqual(["name g", "name f", "name e"]);
+  });
+
   it("shows the empty text without pages", async () => {
     renderTable({ rows: [] });
     expect(await screen.findByText("Empty")).toBeInTheDocument();

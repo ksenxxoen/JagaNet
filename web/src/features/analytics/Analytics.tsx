@@ -35,6 +35,7 @@ import {
   type Split,
 } from "./model";
 import { nodesQuery, overviewQuery, serverQuery, userQuery, usersQuery } from "./queries";
+import { signupPeriod, UserAnalytics } from "./UserAnalytics";
 
 export function Analytics() {
   const { t } = useI18n();
@@ -42,17 +43,25 @@ export function Analytics() {
   const { server, user, view } = useSearch({ strict: false }) as { server?: string; user?: string; view?: string };
   const p = period as AnalyticsPeriod;
   const people = view === "users" || !!user;
+  const signups = view === "signups";
+  const signupP = signupPeriod(view === "signups" ? period : "30d");
   return (
     <Page>
-      <PageHeader title={t("Analytics")} actions={<PeriodPicker options={analyticsPeriods()} value={p} onChange={(k) => setPeriod(k)} />} />
+      <PageHeader
+        title={t("Analytics")}
+        actions={signups ? undefined : <PeriodPicker options={analyticsPeriods()} value={p} onChange={(k) => setPeriod(k)} />}
+      />
       <LinkTabs
         label={t("Analytics")}
         items={[
-          { link: { to: "/analytics", search: { period: p } }, label: t("Servers"), on: !people },
+          { link: { to: "/analytics", search: { period: p } }, label: t("Servers"), on: !people && !signups },
           { link: { to: "/analytics", search: { period: p, view: "users" } }, label: t("Users"), on: people },
+          { link: { to: "/analytics", search: { period: "30d", view: "signups" } }, label: t("Sign-ups"), on: signups },
         ]}
       />
-      {server ? (
+      {signups ? (
+        <UserAnalytics period={signupP} onPeriod={(k) => setPeriod(k)} />
+      ) : server ? (
         <ServerView id={server} period={p} />
       ) : user ? (
         <UserView id={user} period={p} />

@@ -74,6 +74,7 @@ class ControlTest {
         val id = user.session.user.id
         val calls = listOf(
             HttpMethod.Get to "/v1/admin/control/dashboard",
+            HttpMethod.Get to "/v1/admin/control/user-analytics",
             HttpMethod.Get to "/v1/admin/control/settings",
             HttpMethod.Put to "/v1/admin/control/settings",
             HttpMethod.Get to "/v1/admin/control/audit",
@@ -497,6 +498,10 @@ class ControlTest {
         assertEquals(3, byOffset.page)
         assertEquals(10, byOffset.offset)
         assertEquals(newestFirst.drop(10), byOffset.users.map { it.id })
+        val oldest = services.control.search(null, page = "1", limit = "5", sort = "createdAt", dir = "asc")
+        assertEquals(newestFirst.reversed().take(5), oldest.users.map { it.id })
+        val byEmail = services.control.search(null, page = "1", limit = "3", sort = "email", dir = "asc")
+        assertEquals(listOf("page10@example.com", "page11@example.com", "page12@example.com"), byEmail.users.map { it.email })
         // A search over all 12, not only the first page.
         val found = services.control.search("page12@", page = "1", limit = "5")
         assertEquals(1, found.total)
@@ -504,6 +509,26 @@ class ControlTest {
         val mid = services.control.search("page", page = "2", limit = "5")
         assertEquals(12, mid.total)
         assertEquals(5, mid.users.size)
+    }
+
+    @Test fun `user list filters use calendar days and analytics count the funnel`() = harness {
+        val today = signIn("today-user@example.com").session.user.id
+        clock = clock.minus(Duration.ofHours(20))
+        signIn("yesterday-user@example.com")
+        clock = Instant.parse("2026-10-15T12:00:00Z")
+        val listed = services.control.search(null, registered = "today")
+        assertEquals(listOf(today), listed.users.map { it.id })
+        assertTrue(listed.registeredToday >= 1)
+        val analytics = services.control.userAnalytics()
+        assertEquals("+05:00", analytics.zone)
+        assertEquals("30d", analytics.period)
+        assertTrue(analytics.funnel.registered >= 1)
+        assertEquals(30, analytics.days.size)
+        assertTrue(analytics.registeredToday >= 1)
+        assertEquals(7, services.control.userAnalytics("7d").days.size)
+        assertEquals(90, services.control.userAnalytics("90d").days.size)
+        val never = services.control.search(null, segment = "never_connected")
+        assertTrue(never.users.all { it.lastSeenAt == null })
     }
 
     @Test fun `the dashboard counts active and blocked users`() = harness {

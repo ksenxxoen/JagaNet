@@ -42,6 +42,14 @@ data class CtlUserRow(
     val note: String? = null,
     /** What the search matched: email, telegram, uuid, token, ip, id, note. */
     val matched: String? = null,
+    /** Latest paid order time; null when the user has no paid order. */
+    val lastPaidAt: String? = null,
+    /** Sum of paid orders in minor units. */
+    val totalPaid: Long = 0,
+    /** Traffic in the last 30 days, bytes. */
+    val traffic30d: Long = 0,
+    /** Latest tunnel activity; null when the user has never connected. */
+    val lastSeenAt: String? = null,
 )
 
 @Serializable
@@ -56,7 +64,28 @@ data class CtlUsersRes(
     val pageSize: Int,
     /** 0-based index of the first row of this page. */
     val offset: Int,
+    /** Calendar-day registration counts in [ADMIN_DAY_OFFSET], independent of the current filter. */
+    val registeredToday: Int = 0,
+    val registeredYesterday: Int = 0,
+    val registered7d: Int = 0,
+    val registered30d: Int = 0,
 )
+
+/** Allowlisted sort keys for GET /admin/users. */
+val CTL_USER_SORT_KEYS = setOf(
+    "createdAt", "email", "lastPaidAt", "totalPaid", "accessUntil", "paidUntil",
+    "state", "tariffName", "devices", "devicesActive24h", "ips24h", "traffic30d", "lastSeenAt",
+)
+
+fun ctlUsersSort(sort: String?, dir: String?): Pair<String, Boolean> {
+    val key = sort?.takeIf { it in CTL_USER_SORT_KEYS } ?: "createdAt"
+    val desc = when (dir?.lowercase()) {
+        "asc" -> false
+        "desc" -> true
+        else -> key == "createdAt"
+    }
+    return key to desc
+}
 
 const val CTL_USERS_PAGE_SIZE = 50
 const val CTL_USERS_PAGE_SIZE_MAX = 100
@@ -259,6 +288,10 @@ data class CtlDashboard(
     val usersBlocked: Int,
     val newUsers24h: Int,
     val newUsers7d: Int,
+    /** Calendar-day registration counts in [ADMIN_DAY_OFFSET]. */
+    val newUsersToday: Int = 0,
+    val newUsersYesterday: Int = 0,
+    val newUsers30d: Int = 0,
     val onlineDevices: Int,
     val onlineUsers: Int,
     val servers: List<CtlServer>,
@@ -278,6 +311,63 @@ data class CtlDashboard(
 
 @Serializable
 data class CtlAuditRes(val entries: List<CtlAudit>)
+
+@Serializable
+data class CtlUserDay(val day: String, val registrations: Int, val firstPayments: Int)
+
+@Serializable
+data class CtlUserFunnel(
+    val registered: Int,
+    val connected: Int,
+    val paid: Int,
+    /** Median seconds from sign-up to the first paid order; null when nobody has paid. */
+    val medianSecondsToPay: Long? = null,
+    /** Average seconds from sign-up to the first paid order; null when nobody has paid. */
+    val avgSecondsToPay: Long? = null,
+)
+
+@Serializable
+data class CtlUserSources(val telegram: Int, val email: Int, val referral: Int)
+
+@Serializable
+data class CtlUserLinkPerf(
+    val key: String,
+    val name: String,
+    val registrations: Int,
+    val connected: Int,
+    val paid: Int,
+    val revenue: List<MoneyAmount> = emptyList(),
+)
+
+@Serializable
+data class CtlUserAnalytics(
+    val zone: String = ADMIN_DAY_OFFSET,
+    val period: String = "30d",
+    val registeredToday: Int,
+    val registeredYesterday: Int,
+    val registered7d: Int,
+    val registered30d: Int,
+    val registered90d: Int = 0,
+    /** Sign-ups in the selected period. */
+    val registeredPeriod: Int = 0,
+    /** Sign-ups in the same-length window immediately before the selected period. */
+    val registeredPrevious: Int = 0,
+    /** Percent change of [registeredPeriod] against [registeredPrevious]; null when the previous window is empty. */
+    val periodDeltaPct: Int? = null,
+    /** Percent change of today against yesterday; null when yesterday is empty. */
+    val todayDeltaPct: Int? = null,
+    val days: List<CtlUserDay>,
+    val funnel: CtlUserFunnel,
+    val expiring1d: Int,
+    val expiring3d: Int,
+    val expiring7d: Int,
+    /** Paid access ended in the last 30 days and was not renewed. */
+    val churned30d: Int,
+    val neverConnected: Int,
+    val pendingOrders: Int,
+    val sources: CtlUserSources,
+    val links: List<CtlUserLinkPerf> = emptyList(),
+)
 
 @Serializable
 data class CtlSettings(
