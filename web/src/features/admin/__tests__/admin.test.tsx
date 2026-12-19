@@ -172,12 +172,17 @@ describe("users tab", () => {
           page: 1,
           pageSize: 50,
           offset: 0,
+          registeredToday: 2,
+          registeredYesterday: 1,
+          registered7d: 4,
+          registered30d: 9,
         };
       },
       "GET /admin/users/{id}": ctlUserCard(),
     });
     const { router } = renderApp("/admin?tab=users");
     expect(await screen.findByText("Newest users")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Today (2)" })).toBeInTheDocument();
     expect(await screen.findByText("Telegram account")).toBeInTheDocument();
     expect(screen.getByText("@bob")).toBeInTheDocument();
     const box = screen.getByRole("searchbox", { name: "Find" });
@@ -208,6 +213,10 @@ describe("users tab", () => {
           page,
           pageSize: 50,
           offset: (page - 1) * 50,
+          registeredToday: 2,
+          registeredYesterday: 1,
+          registered7d: 4,
+          registered30d: 9,
         };
       },
     });
@@ -318,6 +327,10 @@ describe("users tab", () => {
         page: 1,
         pageSize: 50,
         offset: 0,
+        registeredToday: 0,
+        registeredYesterday: 0,
+        registered7d: 0,
+        registered30d: 1,
       },
     });
     renderApp("/admin?tab=users");

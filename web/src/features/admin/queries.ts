@@ -5,11 +5,63 @@ import { get } from "@/api/typed";
 
 export const dashboardQuery = queryOptions({ queryKey: keys.admin.dashboard(), queryFn: () => get("/admin/control/dashboard") });
 
-export const usersQuery = (q: string, page = 1) =>
-  queryOptions({
-    queryKey: keys.admin.users(q, page),
-    queryFn: () => get("/admin/users", { query: { ...(q ? { q } : {}), ...(page > 1 ? { page } : {}) } }),
+const USER_SORTS = [
+  "createdAt",
+  "email",
+  "lastPaidAt",
+  "totalPaid",
+  "accessUntil",
+  "paidUntil",
+  "state",
+  "tariffName",
+  "devices",
+  "devicesActive24h",
+  "ips24h",
+  "traffic30d",
+  "lastSeenAt",
+] as const;
+type UserSort = (typeof USER_SORTS)[number];
+
+export interface UsersFilter {
+  q?: string;
+  page?: number;
+  sort?: string;
+  registered?: string;
+  state?: string;
+  expiring?: string;
+}
+
+const asSort = (key: string | undefined): UserSort | undefined =>
+  key && (USER_SORTS as readonly string[]).includes(key) ? (key as UserSort) : undefined;
+
+export const usersQuery = (f: UsersFilter | string, page = 1) => {
+  const filter: UsersFilter = typeof f === "string" ? { q: f, page } : f;
+  const sort = filter.sort && filter.sort !== "-createdAt" ? filter.sort : undefined;
+  const desc = sort?.startsWith("-") ?? false;
+  const key = asSort(sort ? (desc ? sort.slice(1) : sort) : undefined);
+  const registered = (["today", "yesterday", "7d"] as const).find((v) => v === filter.registered);
+  const state = (["active", "free", "expired", "blocked"] as const).find((v) => v === filter.state);
+  const expiring = filter.expiring === "3" ? (3 as const) : filter.expiring === "7" ? (7 as const) : undefined;
+  const query = {
+    ...(filter.q ? { q: filter.q } : {}),
+    ...((filter.page ?? 1) > 1 ? { page: filter.page } : {}),
+    ...(key ? { sort: key, dir: (desc ? "desc" : "asc") as "asc" | "desc" } : {}),
+    ...(registered ? { registered } : {}),
+    ...(state ? { state } : {}),
+    ...(expiring ? { expiring } : {}),
+  };
+  return queryOptions({
+    queryKey: keys.admin.users(
+      filter.q ?? "",
+      filter.page ?? 1,
+      filter.sort ?? "-createdAt",
+      filter.registered ?? "all",
+      filter.state ?? "all",
+      filter.expiring ?? "all",
+    ),
+    queryFn: () => get("/admin/users", { query }),
   });
+};
 
 export const userQuery = (id: string) =>
   queryOptions({ queryKey: keys.admin.user(id), queryFn: () => get("/admin/users/{id}", { params: { id } }) });

@@ -1208,6 +1208,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/control/user-analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * User registration analytics
+         * @description Owner only: 401 without a session, 403 for other users. Calendar days use the admin day zone (default +05:00).
+         */
+        get: operations["getAdminControlUserAnalytics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/control/settings": {
         parameters: {
             query?: never;
@@ -1261,7 +1281,7 @@ export interface paths {
         };
         /**
          * Find users
-         * @description Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total.
+         * @description Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total. Sort and filters apply before pagination.
          */
         get: operations["getAdminUsers"];
         put?: never;
@@ -2389,6 +2409,12 @@ export interface components {
             /** Format: int32 */
             newUsers7d: number;
             /** Format: int32 */
+            newUsersToday: number;
+            /** Format: int32 */
+            newUsersYesterday: number;
+            /** Format: int32 */
+            newUsers30d: number;
+            /** Format: int32 */
             onlineDevices: number;
             /** Format: int32 */
             onlineUsers: number;
@@ -2615,6 +2641,12 @@ export interface components {
             sharing: boolean;
             note?: string;
             matched?: string;
+            lastPaidAt?: string;
+            /** Format: int64 */
+            totalPaid: number;
+            /** Format: int64 */
+            traffic30d: number;
+            lastSeenAt?: string;
         };
         CtlUsersRes: {
             users: components["schemas"]["CtlUserRow"][];
@@ -2629,6 +2661,67 @@ export interface components {
             pageSize: number;
             /** Format: int32 */
             offset: number;
+            /** Format: int32 */
+            registeredToday: number;
+            /** Format: int32 */
+            registeredYesterday: number;
+            /** Format: int32 */
+            registered7d: number;
+            /** Format: int32 */
+            registered30d: number;
+        };
+        CtlUserAnalytics: {
+            zone: string;
+            /** Format: int32 */
+            registeredToday: number;
+            /** Format: int32 */
+            registeredYesterday: number;
+            /** Format: int32 */
+            registered7d: number;
+            /** Format: int32 */
+            registered30d: number;
+            days: components["schemas"]["CtlUserDay"][];
+            funnel: components["schemas"]["CtlUserFunnel"];
+            /** Format: int32 */
+            expiring1d: number;
+            /** Format: int32 */
+            expiring3d: number;
+            /** Format: int32 */
+            expiring7d: number;
+            /** Format: int32 */
+            churned30d: number;
+            /** Format: int32 */
+            neverConnected: number;
+            /** Format: int32 */
+            pendingOrders: number;
+            sources: components["schemas"]["CtlUserSources"];
+        };
+        CtlUserDay: {
+            day: string;
+            /** Format: int32 */
+            registrations: number;
+            /** Format: int32 */
+            firstPayments: number;
+        };
+        CtlUserFunnel: {
+            /** Format: int32 */
+            registered: number;
+            /** Format: int32 */
+            connected: number;
+            /** Format: int32 */
+            paid: number;
+            /** Format: int64 */
+            medianSecondsToPay?: number;
+            /** Format: int64 */
+            avgSecondsToPay?: number;
+        };
+        CtlUserSources: {
+            /** Format: int32 */
+            telegram: number;
+            /** Format: int32 */
+            email: number;
+            /** Format: int32 */
+            referral: number;
         };
         DayCount: {
             day: string;
@@ -5452,6 +5545,27 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getAdminControlUserAnalytics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CtlUserAnalytics"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getAdminControlSettings: {
         parameters: {
             query?: never;
@@ -5533,6 +5647,16 @@ export interface operations {
                 offset?: number;
                 /** @description Page size (1–100, default 50). */
                 limit?: number;
+                /** @description Sort key. Unknown values fall back to createdAt. */
+                sort?: "createdAt" | "email" | "lastPaidAt" | "totalPaid" | "accessUntil" | "paidUntil" | "state" | "tariffName" | "devices" | "devicesActive24h" | "ips24h" | "traffic30d" | "lastSeenAt";
+                /** @description Sort direction. Default desc for createdAt, asc otherwise. */
+                dir?: "asc" | "desc";
+                /** @description Calendar-day registration window in the admin day zone (default +05:00). */
+                registered?: "today" | "yesterday" | "7d";
+                /** @description Account state filter. */
+                state?: "active" | "free" | "expired" | "blocked";
+                /** @description Access ends within this many days. */
+                expiring?: 3 | 7;
             };
             header?: never;
             path?: never;

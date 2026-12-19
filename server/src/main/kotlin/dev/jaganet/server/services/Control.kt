@@ -130,18 +130,28 @@ class Control(
      * token (or the whole link), client IP, or the admin's note. Empty: every user, newest first,
      * one page at a time ([page] / [offset] / [limit]).
      */
-    suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null): CtlUsersRes = ctx.db.run { sql ->
+    suspend fun search(
+        query: String?,
+        page: String? = null,
+        offset: String? = null,
+        limit: String? = null,
+        sort: String? = null,
+        dir: String? = null,
+        registered: String? = null,
+        state: String? = null,
+        expiring: String? = null,
+    ): CtlUsersRes = ctx.db.run { sql ->
         val q = query?.trim().orEmpty().take(200)
         val (pageNo, pageSize, off) = ctlUsersPage(page, offset, limit)
         val threshold = settings(sql).sharingThreshold
         val uname = usernameColumn(sql)
         val now = ctx.now()
-        val ids: List<String>
+        val days = adminDays(now)
+        val (sortKey, desc) = ctlUsersSort(sort, dir)
         val kinds: Map<String, String?>
-        val total: Int
+        val matchIds: List<String>?
         if (q.isEmpty()) {
-            total = sql.one("SELECT count(*)::int AS n FROM users")!!.int("n")
-            ids = sql.query("SELECT id FROM users ORDER BY created_at DESC, id LIMIT ? OFFSET ?", pageSize, off).map { it.str("id") }
+            matchIds = null
             kinds = emptyMap()
         } else {
             val found = linkedMapOf<String, String?>()
@@ -171,12 +181,29 @@ class Control(
             }
             add("email", "SELECT id FROM users WHERE email ILIKE ? ORDER BY created_at DESC, id", like(q))
             add("note", "SELECT id FROM users WHERE note ILIKE ? ORDER BY created_at DESC, id", like(q))
-            val all = found.entries.toList()
-            total = all.size
-            val slice = all.drop(off).take(pageSize)
-            ids = slice.map { it.key }
-            kinds = slice.associate { it.key to it.value }
+            matchIds = found.keys.toList()
+            kinds = found
         }
+        val registeredRange = when (registered) {
+            "today" -> days.todayStart to days.tomorrowStart
+            "yesterday" -> days.yesterdayStart to days.todayStart
+            "7d" -> days.days7Start to days.tomorrowStart
+            else -> null
+        }
+        val stateFilter = state?.takeIf { it in setOf("active", "free", "expired", "blocked") }
+        val expiringDays = expiring?.toIntOrNull()?.takeIf { it == 3 || it == 7 }
+        val counts = sql.registrationCounts(days)
+        if (matchIds != null && matchIds.isEmpty()) {
+            return@run CtlUsersRes(
+                emptyList(), threshold, uname != null, total = 0, page = pageNo, pageSize = pageSize, offset = off,
+                registeredToday = counts[0], registeredYesterday = counts[1], registered7d = counts[2], registered30d = counts[3],
+            )
+        }
+        val (total, ids) = sql.listUserIds(
+            now, ctx.live.plans.freeDays,
+            CtlUserListFilter(matchIds, registeredRange?.first, registeredRange?.second, stateFilter, expiringDays),
+            sortKey, desc, pageSize, off,
+        )
         CtlUsersRes(
             ids.mapNotNull { id -> userRow(sql, id, kinds[id]?.ifEmpty { null }, threshold, now) },
             threshold,
@@ -185,6 +212,10 @@ class Control(
             page = pageNo,
             pageSize = pageSize,
             offset = off,
+            registeredToday = counts[0],
+            registeredYesterday = counts[1],
+            registered7d = counts[2],
+            registered30d = counts[3],
         )
     }
 
@@ -209,6 +240,20 @@ class Control(
             now.minus(ONLINE), now.minus(DAY), id,
         )!!
         val ips = ips24hCount(sql, id, now)
+        val paid = sql.one(
+            "SELECT max(paid_at) AS last, coalesce(sum(amount_minor), 0)::bigint AS total FROM orders WHERE user_id=?::uuid AND status='paid'",
+            id,
+        )!!
+        val traffic = sql.one(
+            """SELECT coalesce(sum(ts.rx_bytes + ts.tx_bytes), 0)::bigint AS b
+                 FROM traffic_samples ts JOIN devices d ON d.id = ts.device_id
+                WHERE d.user_id=?::uuid AND ts.bucket >= ?""",
+            id, now.minus(Duration.ofDays(30)),
+        )!!.long("b")
+        val seen = sql.one(
+            "SELECT max(t.last_seen_at) AS t FROM tunnels t JOIN devices d ON d.id = t.device_id WHERE d.user_id=?::uuid",
+            id,
+        )?.instantOrNull("t")
         return CtlUserRow(
             id = id, email = u.str("email"), telegramId = u.longOrNull("telegram_id"), telegramUsername = u.strOrNull("tg_username"),
             role = u.str("role"), createdAt = u.instant("created_at").toString(), state = state,
@@ -218,6 +263,8 @@ class Control(
             blocked = u["blocked_at"] != null, devices = dev.int("n"), online = dev.int("online") > 0,
             devicesActive24h = dev.int("active24h"),
             ips24h = ips, sharing = ips > threshold, note = u.strOrNull("note"), matched = matched,
+            lastPaidAt = paid.instantOrNull("last")?.toString(), totalPaid = paid.long("total"),
+            traffic30d = traffic, lastSeenAt = seen?.toString(),
         )
     }
 
@@ -695,6 +742,7 @@ class Control(
                      FROM users""",
                 now.minus(DAY), now.minus(Duration.ofDays(7)),
             )!!
+            val calendar = sql.registrationCounts(adminDays(now))
             val active = sql.one(
                 """SELECT count(DISTINCT s.user_id)::int AS n FROM subscriptions s JOIN users u ON u.id = s.user_id
                     WHERE u.role <> 'owner' AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?""",
@@ -727,6 +775,7 @@ class Control(
             CtlDashboard(
                 usersTotal = users.int("total"), usersActive = active, uniqueIpsNow = ips.ips, uniqueIpsUsers = ips.users, usersBlocked = users.int("blocked"),
                 newUsers24h = users.int("d1"), newUsers7d = users.int("d7"),
+                newUsersToday = calendar[0], newUsersYesterday = calendar[1], newUsers30d = calendar[3],
                 onlineDevices = online.int("devices"), onlineUsers = online.int("users"), servers = servers,
                 revenueToday = revenueSince(sql, now.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)),
                 revenueWeek = revenueSince(sql, now.minus(Duration.ofDays(7))),
@@ -742,6 +791,91 @@ class Control(
                 onlineIps = ips.rows.mapNotNull { (id, n) -> userRow(sql, id, null, threshold, now)?.copy(ipsNow = n) },
             )
         }
+    }
+
+    /** Sign-ups, first payments, funnel, churn and sources. Calendar days use [ADMIN_DAY_OFFSET]. */
+    suspend fun userAnalytics(): CtlUserAnalytics = ctx.db.run { sql ->
+        val now = ctx.now()
+        val days = adminDays(now)
+        val counts = sql.registrationCounts(days)
+        val registrations = sql.query(
+            """SELECT to_char((created_at AT TIME ZONE ?)::date, 'YYYY-MM-DD') AS day, count(*)::int AS n
+                 FROM users WHERE created_at >= ? AND created_at < ? GROUP BY 1""",
+            ADMIN_DAY_OFFSET, days.days30Start, days.tomorrowStart,
+        ).associate { it.str("day") to it.int("n") }
+        val firstPays = sql.query(
+            """SELECT to_char((first_paid AT TIME ZONE ?)::date, 'YYYY-MM-DD') AS day, count(*)::int AS n FROM (
+                   SELECT user_id, min(paid_at) AS first_paid FROM orders WHERE status='paid' AND paid_at IS NOT NULL GROUP BY user_id
+                 ) x WHERE first_paid >= ? AND first_paid < ? GROUP BY 1""",
+            ADMIN_DAY_OFFSET, days.days30Start, days.tomorrowStart,
+        ).associate { it.str("day") to it.int("n") }
+        val series = (0..29).map { i ->
+            val day = days.today.minusDays((29 - i).toLong()).toString()
+            CtlUserDay(day, registrations[day] ?: 0, firstPays[day] ?: 0)
+        }
+        val registered = sql.one("SELECT count(*)::int AS n FROM users WHERE role <> 'owner'")!!.int("n")
+        val connected = sql.one(
+            """SELECT count(DISTINCT d.user_id)::int AS n FROM devices d JOIN tunnels t ON t.device_id = d.id
+                JOIN users u ON u.id = d.user_id WHERE u.role <> 'owner' AND t.last_seen_at IS NOT NULL""",
+        )!!.int("n")
+        val paid = sql.one(
+            "SELECT count(DISTINCT o.user_id)::int AS n FROM orders o JOIN users u ON u.id = o.user_id WHERE o.status='paid' AND u.role <> 'owner'",
+        )!!.int("n")
+        val waits = sql.query(
+            """SELECT extract(epoch FROM (min(o.paid_at) - u.created_at))::bigint AS sec
+                 FROM users u JOIN orders o ON o.user_id = u.id AND o.status='paid' AND o.paid_at IS NOT NULL
+                WHERE u.role <> 'owner' GROUP BY u.id, u.created_at""",
+        ).map { it.long("sec") }.filter { it >= 0 }.sorted()
+        val median = waits.takeIf { it.isNotEmpty() }?.let { list ->
+            if (list.size % 2 == 1) list[list.size / 2] else (list[list.size / 2 - 1] + list[list.size / 2]) / 2
+        }
+        val avg = waits.takeIf { it.isNotEmpty() }?.average()?.toLong()
+        fun expiring(span: Duration) = sql.one(
+            """SELECT count(DISTINCT s.user_id)::int AS n FROM subscriptions s JOIN users u ON u.id = s.user_id
+                WHERE u.role <> 'owner' AND s.status='active' AND s.expires_at > ? AND s.expires_at <= ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM subscriptions later WHERE later.user_id = s.user_id AND later.status='active' AND later.expires_at > s.expires_at
+                  )""",
+            now, now.plus(span),
+        )!!.int("n")
+        val churned = sql.one(
+            """SELECT count(*)::int AS n FROM (
+                   SELECT s.user_id, max(s.expires_at) AS ended
+                     FROM subscriptions s JOIN users u ON u.id = s.user_id
+                    WHERE u.role <> 'owner' AND s.source NOT IN ('referral','test')
+                    GROUP BY s.user_id
+                 ) x
+                WHERE ended >= ? AND ended <= ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM subscriptions s WHERE s.user_id = x.user_id AND s.status='active'
+                      AND s.source NOT IN ('referral','test') AND s.expires_at > ?
+                  )""",
+            now.minus(Duration.ofDays(30)), now, now,
+        )!!.int("n")
+        val never = sql.one(
+            """SELECT count(*)::int AS n FROM users u WHERE u.role <> 'owner' AND NOT EXISTS (
+                   SELECT 1 FROM devices d JOIN tunnels t ON t.device_id = d.id
+                    WHERE d.user_id = u.id AND t.last_seen_at IS NOT NULL)""",
+        )!!.int("n")
+        val pending = sql.one("SELECT count(*)::int AS n FROM orders WHERE status='pending'")!!.int("n")
+        val sources = sql.one(
+            """SELECT count(*) FILTER (WHERE telegram_id IS NOT NULL)::int AS telegram,
+                      count(*) FILTER (WHERE telegram_id IS NULL)::int AS email,
+                      count(*) FILTER (WHERE referred_by IS NOT NULL OR referral_link_id IS NOT NULL OR tg_start_ref IS NOT NULL)::int AS referral
+                 FROM users WHERE role <> 'owner'""",
+        )!!
+        CtlUserAnalytics(
+            registeredToday = counts[0], registeredYesterday = counts[1], registered7d = counts[2], registered30d = counts[3],
+            days = series,
+            funnel = CtlUserFunnel(registered, connected, paid, median, avg),
+            expiring1d = expiring(Duration.ofDays(1)),
+            expiring3d = expiring(Duration.ofDays(3)),
+            expiring7d = expiring(Duration.ofDays(7)),
+            churned30d = churned,
+            neverConnected = never,
+            pendingOrders = pending,
+            sources = CtlUserSources(sources.int("telegram"), sources.int("email"), sources.int("referral")),
+        )
     }
 
     private data class IpsNow(val ips: Int, val users: Int, val rows: List<Pair<String, Int>>)

@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import type { Schema } from "@/api/typed";
 import { DataTable, type Column } from "@/components/admin/DataTable";
 import { Level } from "@/components/ui";
-import { date, dateTime, localDay, t } from "@/i18n";
+import { bytes, date, dateTime, localDay, money, t } from "@/i18n";
 import { who } from "@/lib/funnel";
 
 type Tone = "ok" | "warn" | "danger" | "neutral";
@@ -147,6 +147,9 @@ export function UserTable({
   total,
   pageSize,
   ipsNow,
+  full,
+  serverSort,
+  defaultSort,
 }: {
   users: Schema<"CtlUserRow">[];
   empty: string;
@@ -157,6 +160,11 @@ export function UserTable({
   pageSize?: number;
   /** Shows each row's unique client addresses online now. */
   ipsNow?: boolean;
+  /** Extra payment, traffic and activity columns of the users tab. */
+  full?: boolean;
+  /** The server already sorted this page. */
+  serverSort?: boolean;
+  defaultSort?: string;
 }) {
   const nowColumn: Column<Schema<"CtlUserRow">> = {
     key: "ipsNow",
@@ -167,7 +175,7 @@ export function UserTable({
   };
   const columns: Column<Schema<"CtlUserRow">>[] = [
     {
-      key: "user",
+      key: serverSort ? "email" : "user",
       header: t("User"),
       sort: (u) => who(u.email).toLowerCase(),
       cell: (u) => (
@@ -194,13 +202,60 @@ export function UserTable({
         </>
       ),
     },
-    { key: "plan", header: t("Plan"), optional: true, sort: (u) => u.tariffName, cell: (u) => u.tariffName ?? "" },
     {
-      key: "until",
+      key: serverSort ? "tariffName" : "plan",
+      header: t("Plan"),
+      optional: true,
+      sort: (u) => u.tariffName,
+      cell: (u) => u.tariffName ?? "",
+    },
+    ...(full
+      ? [
+          {
+            key: "createdAt",
+            header: t("Registered"),
+            sort: (u: Schema<"CtlUserRow">) => u.createdAt,
+            className: "whitespace-nowrap",
+            cell: (u: Schema<"CtlUserRow">) => date(u.createdAt),
+          } satisfies Column<Schema<"CtlUserRow">>,
+        ]
+      : []),
+    {
+      key: serverSort ? "accessUntil" : "until",
       header: t("Access until"),
       sort: (u) => (u.state === "owner" ? null : u.accessUntil),
+      className: "whitespace-nowrap",
       cell: (u) => (u.state === "owner" ? "" : <Until at={u.accessUntil} />),
     },
+    ...(full
+      ? [
+          {
+            key: "paidUntil",
+            header: t("Paid until"),
+            wide: true,
+            className: "whitespace-nowrap",
+            sort: (u: Schema<"CtlUserRow">) => u.paidUntil,
+            cell: (u: Schema<"CtlUserRow">) =>
+              u.state === "owner" ? "" : u.paidUntil ? <Until at={u.paidUntil} /> : <span className="text-muted">{t("nothing paid")}</span>,
+          } satisfies Column<Schema<"CtlUserRow">>,
+          {
+            key: "lastPaidAt",
+            header: t("Last payment"),
+            wide: true,
+            className: "whitespace-nowrap",
+            sort: (u: Schema<"CtlUserRow">) => u.lastPaidAt,
+            cell: (u: Schema<"CtlUserRow">) => (u.lastPaidAt ? date(u.lastPaidAt) : <span className="text-muted">{t("never")}</span>),
+          } satisfies Column<Schema<"CtlUserRow">>,
+          {
+            key: "totalPaid",
+            header: t("Paid total"),
+            wide: true,
+            className: "whitespace-nowrap",
+            sort: (u: Schema<"CtlUserRow">) => u.totalPaid ?? 0,
+            cell: (u: Schema<"CtlUserRow">) => (u.totalPaid ? money(u.totalPaid, "RUB") : <span className="text-muted">0</span>),
+          } satisfies Column<Schema<"CtlUserRow">>,
+        ]
+      : []),
     {
       key: "devices",
       header: t("Devices"),
@@ -214,7 +269,7 @@ export function UserTable({
       ),
     },
     {
-      key: "active24h",
+      key: serverSort ? "devicesActive24h" : "active24h",
       header: t("Seen 24 h"),
       title: t("Devices and keys seen in 24 hours"),
       optional: true,
@@ -223,12 +278,33 @@ export function UserTable({
     },
     ...(ipsNow ? [nowColumn] : []),
     {
-      key: "ips",
+      key: serverSort ? "ips24h" : "ips",
       header: t("IP in 24 h"),
       title: t("Different IP addresses in 24 hours"),
       sort: (u) => u.ips24h,
       cell: (u) => (u.sharing ? <Level tone="danger">{u.ips24h}</Level> : u.ips24h),
     },
+    ...(full
+      ? [
+          {
+            key: "traffic30d",
+            header: t("Traffic 30 d"),
+            title: t("Traffic in 30 days"),
+            wide: true,
+            className: "whitespace-nowrap",
+            sort: (u: Schema<"CtlUserRow">) => u.traffic30d ?? 0,
+            cell: (u: Schema<"CtlUserRow">) => bytes(u.traffic30d ?? 0),
+          } satisfies Column<Schema<"CtlUserRow">>,
+          {
+            key: "lastSeenAt",
+            header: t("Last activity"),
+            wide: true,
+            className: "whitespace-nowrap",
+            sort: (u: Schema<"CtlUserRow">) => u.lastSeenAt,
+            cell: (u: Schema<"CtlUserRow">) => (u.lastSeenAt ? date(u.lastSeenAt) : seen(u.lastSeenAt)),
+          } satisfies Column<Schema<"CtlUserRow">>,
+        ]
+      : []),
   ];
   return (
     <DataTable
@@ -240,6 +316,8 @@ export function UserTable({
       label={label}
       total={total}
       pageSize={pageSize}
+      serverSort={serverSort}
+      defaultSort={defaultSort}
     />
   );
 }

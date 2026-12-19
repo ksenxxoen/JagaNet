@@ -152,6 +152,24 @@ class Seed(private val ctx: Ctx) {
                 }
             }
         }
+        // Recent sign-ups so the admin list and calendar-day counters have rows for today and yesterday.
+        val todayUser = user(sql, "today@example.com", Duration.ofMinutes(30))
+        val yesterdayUser = user(sql, "yesterday@example.com", Duration.ofHours(26))
+        sql.exec(
+            """INSERT INTO orders (user_id, product_id, channel, provider, amount_minor, currency, status, created_at, paid_at)
+               VALUES (?::uuid,'pro_monthly','web','test',29900,'RUB','paid',?,?)""",
+            alex, ago(Duration.ofDays(25)), ago(Duration.ofDays(25)),
+        )
+        sql.exec(
+            """INSERT INTO orders (user_id, product_id, channel, provider, amount_minor, currency, status, created_at)
+               VALUES (?::uuid,'pro_monthly','web','test',29900,'RUB','pending',?)""",
+            todayUser, ago(Duration.ofHours(1)),
+        )
+        sql.exec(
+            """INSERT INTO orders (user_id, product_id, channel, provider, amount_minor, currency, status, created_at, paid_at)
+               VALUES (?::uuid,'pro_yearly','telegram','test',199000,'RUB','paid',?,?)""",
+            yesterdayUser, ago(Duration.ofHours(20)), ago(Duration.ofHours(20)),
+        )
         // The status page's extra nodes and their week of health (SIM_SCENARIO, VLESS_BALANCER), sim only.
         SimNodes.seed(ctx, sql)
         for (i in 0 until 60) {

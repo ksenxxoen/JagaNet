@@ -27,3 +27,8 @@ export const userQuery = (id: string, period: AnalyticsPeriod) =>
 
 /** The nodes a device can move to (the same query and key as the admin panel's nodes tab). */
 export const nodesQuery = queryOptions({ queryKey: keys.admin.nodes(), queryFn: () => get("/admin/nodes") });
+
+export const userAnalyticsQuery = queryOptions({
+  queryKey: keys.admin.userAnalytics(),
+  queryFn: () => get("/admin/control/user-analytics"),
+});

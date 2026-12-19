@@ -39,6 +39,14 @@ export default function Dashboard() {
       />
       <KpiGrid
         items={[
+          { label: t("Today"), value: d.newUsersToday ?? 0, note: t("New users") },
+          { label: t("Yesterday"), value: d.newUsersYesterday ?? 0, note: t("New users") },
+          { label: t("7 days"), value: d.newUsers7d, note: t("New users") },
+          { label: t("30 days"), value: d.newUsers30d ?? 0, note: t("New users") },
+        ]}
+      />
+      <KpiGrid
+        items={[
           { label: t("Revenue today"), value: revenueText(d.revenueToday) },
           { label: t("Revenue in 7 days"), value: revenueText(d.revenueWeek) },
           { label: t("Revenue in 30 days"), value: revenueText(d.revenueMonth), note: t("{n} payments", { n: d.paidOrdersMonth }) },

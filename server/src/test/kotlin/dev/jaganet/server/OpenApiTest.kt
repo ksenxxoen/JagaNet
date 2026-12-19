@@ -201,6 +201,7 @@ class OpenApiTest {
         answers(get, "/v1/admin/settings", token = owner)
         answers(get, "/v1/admin/users", token = owner)
         answers(get, "/v1/admin/control/dashboard", token = owner)
+        answers(get, "/v1/admin/control/user-analytics", token = owner)
         answers(get, "/v1/admin/payments", token = owner)
         answers(get, "/v1/admin/analytics", token = owner)
         answers(get, "/v1/admin/analytics", "/v1/admin/analytics?period=24h", token = owner)

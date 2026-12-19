@@ -105,6 +105,34 @@ describe("#/analytics", () => {
     await waitFor(() => expect(within(screen.getByRole("table", { name: "Users" })).getAllByRole("row")).toHaveLength(2));
   });
 
+  it("sign-ups: registration counts, the funnel and the daily chart", async () => {
+    mockApi({
+      ...owner,
+      "GET /admin/control/user-analytics": {
+        zone: "+05:00",
+        registeredToday: 3,
+        registeredYesterday: 1,
+        registered7d: 8,
+        registered30d: 20,
+        days: [{ day: "2026-12-19", registrations: 3, firstPayments: 1 }],
+        funnel: { registered: 20, connected: 10, paid: 4, medianSecondsToPay: 3600, avgSecondsToPay: 7200 },
+        expiring1d: 1,
+        expiring3d: 2,
+        expiring7d: 5,
+        churned30d: 3,
+        neverConnected: 6,
+        pendingOrders: 2,
+        sources: { telegram: 7, email: 13, referral: 4 },
+      },
+    });
+    renderApp("/analytics?view=signups");
+    expect(await screen.findByRole("img", { name: "Registrations and first payments" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign-ups" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("Conversion funnel")).toBeInTheDocument();
+    expect(screen.getByText("Never connected")).toBeInTheDocument();
+    expect(screen.getByText("6")).toBeInTheDocument();
+  });
+
   it("a server's page with the breadcrumbs back and its users", async () => {
     mockApi({
       ...owner,
