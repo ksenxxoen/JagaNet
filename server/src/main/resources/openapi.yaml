@@ -1284,6 +1284,11 @@ paths:
       tags: [owner]
       summary: User registration analytics
       operationId: getAdminControlUserAnalytics
+      parameters:
+      - name: period
+        in: query
+        schema: {type: string, enum: [7d, 30d, 90d], default: 30d}
+        description: Calendar-day window for the chart, funnel, sources and link table.
       description: 'Owner only: 401 without a session, 403 for other users. Calendar days use the admin day zone (default +05:00).'
       responses:
         '200':
@@ -1373,15 +1378,27 @@ paths:
       - name: registered
         in: query
         schema: {type: string, enum: [today, yesterday, 7d]}
-        description: Calendar-day registration window in the admin day zone (default +05:00).
+        description: Calendar-day registration window in the admin day zone (default +05:00). Alias reg.
+      - name: reg
+        in: query
+        schema: {type: string, enum: [today, yesterday, 7d]}
+        description: Alias of registered.
       - name: state
         in: query
         schema: {type: string, enum: [active, free, expired, blocked]}
-        description: Account state filter.
+        description: Account state filter. Alias status.
+      - name: status
+        in: query
+        schema: {type: string, enum: [active, free, expired, blocked]}
+        description: Alias of state.
       - name: expiring
         in: query
-        schema: {type: integer, enum: [3, 7]}
+        schema: {type: string, enum: ['1', '3', '7', '1d', '3d', '7d']}
         description: Access ends within this many days.
+      - name: segment
+        in: query
+        schema: {type: string, enum: [never_connected, pending_order]}
+        description: never_connected or pending_order.
       description: 'Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total. Sort and filters apply before pagination.'
       responses:
         '200':
@@ -3022,10 +3039,16 @@ components:
       type: object
       properties:
         zone: {type: string}
+        period: {type: string}
         registeredToday: {type: integer, format: int32}
         registeredYesterday: {type: integer, format: int32}
         registered7d: {type: integer, format: int32}
         registered30d: {type: integer, format: int32}
+        registered90d: {type: integer, format: int32}
+        registeredPeriod: {type: integer, format: int32}
+        registeredPrevious: {type: integer, format: int32}
+        periodDeltaPct: {type: integer, format: int32}
+        todayDeltaPct: {type: integer, format: int32}
         days:
           type: array
           items: {$ref: '#/components/schemas/CtlUserDay'}
@@ -3037,8 +3060,24 @@ components:
         neverConnected: {type: integer, format: int32}
         pendingOrders: {type: integer, format: int32}
         sources: {$ref: '#/components/schemas/CtlUserSources'}
-      required: [zone, registeredToday, registeredYesterday, registered7d, registered30d, days, funnel, expiring1d, expiring3d, expiring7d, churned30d, neverConnected, pendingOrders, sources]
+        links:
+          type: array
+          items: {$ref: '#/components/schemas/CtlUserLinkPerf'}
+      required: [zone, period, registeredToday, registeredYesterday, registered7d, registered30d, registered90d, registeredPeriod, registeredPrevious, days, funnel, expiring1d, expiring3d, expiring7d, churned30d, neverConnected, pendingOrders, sources, links]
       x-kotlin: dev.jaganet.server.services.CtlUserAnalytics
+    CtlUserLinkPerf:
+      type: object
+      properties:
+        key: {type: string}
+        name: {type: string}
+        registrations: {type: integer, format: int32}
+        connected: {type: integer, format: int32}
+        paid: {type: integer, format: int32}
+        revenue:
+          type: array
+          items: {$ref: '#/components/schemas/MoneyAmount'}
+      required: [key, name, registrations, connected, paid, revenue]
+      x-kotlin: dev.jaganet.server.services.CtlUserLinkPerf
     CtlUserDay:
       type: object
       properties:

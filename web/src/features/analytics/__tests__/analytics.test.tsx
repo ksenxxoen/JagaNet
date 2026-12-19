@@ -123,6 +123,15 @@ describe("#/analytics", () => {
         neverConnected: 6,
         pendingOrders: 2,
         sources: { telegram: 7, email: 13, referral: 4 },
+        period: "30d",
+        registered90d: 40,
+        registeredPeriod: 20,
+        registeredPrevious: 16,
+        periodDeltaPct: 25,
+        todayDeltaPct: 200,
+        links: [
+          { key: "direct", name: "Direct", registrations: 20, connected: 10, paid: 4, revenue: [{ minor: 120000, currency: "RUB" }] },
+        ],
       },
     });
     renderApp("/analytics?view=signups");

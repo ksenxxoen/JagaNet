@@ -70,6 +70,7 @@ internal data class CtlUserListFilter(
     val registeredTo: Instant? = null,
     val state: String? = null,
     val expiringDays: Int? = null,
+    val segment: String? = null,
 )
 
 internal fun Sql.listUserIds(
@@ -106,6 +107,12 @@ internal fun Sql.listUserIds(
         where.append(" AND listed.access_until IS NOT NULL AND listed.access_until > ? AND listed.access_until <= ?")
         args += now
         args += now.plus(Duration.ofDays(filter.expiringDays.toLong()))
+    }
+    when (filter.segment) {
+        "never_connected" -> where.append(" AND listed.last_seen_at IS NULL")
+        "pending_order" -> where.append(
+            " AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id = listed.id AND o.status = 'pending')",
+        )
     }
     val bound = listUserBound(now, freeDays)
     val from = " FROM ($CTL_USER_LIST_SQL) listed$where"

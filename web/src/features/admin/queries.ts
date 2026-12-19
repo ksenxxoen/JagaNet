@@ -29,6 +29,7 @@ export interface UsersFilter {
   registered?: string;
   state?: string;
   expiring?: string;
+  segment?: string;
 }
 
 const asSort = (key: string | undefined): UserSort | undefined =>
@@ -41,7 +42,8 @@ export const usersQuery = (f: UsersFilter | string, page = 1) => {
   const key = asSort(sort ? (desc ? sort.slice(1) : sort) : undefined);
   const registered = (["today", "yesterday", "7d"] as const).find((v) => v === filter.registered);
   const state = (["active", "free", "expired", "blocked"] as const).find((v) => v === filter.state);
-  const expiring = filter.expiring === "3" ? (3 as const) : filter.expiring === "7" ? (7 as const) : undefined;
+  const expiring = (["1", "3", "7", "1d", "3d", "7d"] as const).find((v) => v === filter.expiring);
+  const segment = (["never_connected", "pending_order"] as const).find((v) => v === filter.segment);
   const query = {
     ...(filter.q ? { q: filter.q } : {}),
     ...((filter.page ?? 1) > 1 ? { page: filter.page } : {}),
@@ -49,6 +51,7 @@ export const usersQuery = (f: UsersFilter | string, page = 1) => {
     ...(registered ? { registered } : {}),
     ...(state ? { state } : {}),
     ...(expiring ? { expiring } : {}),
+    ...(segment ? { segment } : {}),
   };
   return queryOptions({
     queryKey: keys.admin.users(
@@ -58,6 +61,7 @@ export const usersQuery = (f: UsersFilter | string, page = 1) => {
       filter.registered ?? "all",
       filter.state ?? "all",
       filter.expiring ?? "all",
+      filter.segment ?? "all",
     ),
     queryFn: () => get("/admin/users", { query }),
   });

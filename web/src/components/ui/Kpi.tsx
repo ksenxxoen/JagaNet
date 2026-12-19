@@ -9,6 +9,8 @@ export interface KpiItem {
   note?: ReactNode;
   /** When set, the tile scrolls to this element on the same page. */
   scrollTo?: string;
+  /** When set, the tile is a button that runs this action. */
+  onClick?: () => void;
 }
 
 function KpiBody({ label, value, note }: KpiItem) {
@@ -22,7 +24,16 @@ function KpiBody({ label, value, note }: KpiItem) {
 }
 
 /** .kpi: a number tile with its label and a note line. */
-export function KpiTile({ label, value, note, scrollTo }: KpiItem) {
+export function KpiTile({ label, value, note, scrollTo, onClick }: KpiItem) {
+  if (onClick) {
+    return (
+      <Card className="flex flex-col p-0">
+        <button type="button" className="flex w-full flex-col p-4 text-left" onClick={onClick}>
+          <KpiBody label={label} value={value} note={note} />
+        </button>
+      </Card>
+    );
+  }
   if (!scrollTo) {
     return (
       <Card className="flex flex-col p-4">

@@ -32,10 +32,10 @@ export const keys = {
   admin: {
     all: ["admin"] as const,
     dashboard: () => ["admin", "dashboard"] as const,
-    users: (q: string, page = 1, sort = "-createdAt", registered = "all", state = "all", expiring = "all") =>
-      ["admin", "users", q, page, sort, registered, state, expiring] as const,
+    users: (q: string, page = 1, sort = "-createdAt", registered = "all", state = "all", expiring = "all", segment = "all") =>
+      ["admin", "users", q, page, sort, registered, state, expiring, segment] as const,
     usersAll: ["admin", "users"] as const,
-    userAnalytics: () => ["admin", "user-analytics"] as const,
+    userAnalytics: (period = "30d") => ["admin", "user-analytics", period] as const,
     user: (id: string) => ["admin", "user", id] as const,
     payments: (filter: Record<string, string>) => ["admin", "payments", filter] as const,
     paymentsAll: ["admin", "payments"] as const,

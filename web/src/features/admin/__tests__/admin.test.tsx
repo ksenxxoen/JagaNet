@@ -333,7 +333,7 @@ describe("users tab", () => {
         registered30d: 1,
       },
     });
-    renderApp("/admin?tab=users");
+    renderApp("/admin?tab=users&cols=activity");
     const table = await screen.findByRole("table", { name: "Users" });
     expect(within(table).getByRole("columnheader", { name: "Seen 24 h" })).toBeInTheDocument();
     const row = within(table).getByRole("row", { name: /anna@example.com/ });

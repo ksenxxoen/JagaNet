@@ -330,12 +330,32 @@ data class CtlUserFunnel(
 data class CtlUserSources(val telegram: Int, val email: Int, val referral: Int)
 
 @Serializable
+data class CtlUserLinkPerf(
+    val key: String,
+    val name: String,
+    val registrations: Int,
+    val connected: Int,
+    val paid: Int,
+    val revenue: List<MoneyAmount> = emptyList(),
+)
+
+@Serializable
 data class CtlUserAnalytics(
     val zone: String = ADMIN_DAY_OFFSET,
+    val period: String = "30d",
     val registeredToday: Int,
     val registeredYesterday: Int,
     val registered7d: Int,
     val registered30d: Int,
+    val registered90d: Int = 0,
+    /** Sign-ups in the selected period. */
+    val registeredPeriod: Int = 0,
+    /** Sign-ups in the same-length window immediately before the selected period. */
+    val registeredPrevious: Int = 0,
+    /** Percent change of [registeredPeriod] against [registeredPrevious]; null when the previous window is empty. */
+    val periodDeltaPct: Int? = null,
+    /** Percent change of today against yesterday; null when yesterday is empty. */
+    val todayDeltaPct: Int? = null,
     val days: List<CtlUserDay>,
     val funnel: CtlUserFunnel,
     val expiring1d: Int,
@@ -346,6 +366,7 @@ data class CtlUserAnalytics(
     val neverConnected: Int,
     val pendingOrders: Int,
     val sources: CtlUserSources,
+    val links: List<CtlUserLinkPerf> = emptyList(),
 )
 
 @Serializable

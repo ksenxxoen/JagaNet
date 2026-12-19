@@ -2672,6 +2672,7 @@ export interface components {
         };
         CtlUserAnalytics: {
             zone: string;
+            period: string;
             /** Format: int32 */
             registeredToday: number;
             /** Format: int32 */
@@ -2680,6 +2681,16 @@ export interface components {
             registered7d: number;
             /** Format: int32 */
             registered30d: number;
+            /** Format: int32 */
+            registered90d: number;
+            /** Format: int32 */
+            registeredPeriod: number;
+            /** Format: int32 */
+            registeredPrevious: number;
+            /** Format: int32 */
+            periodDeltaPct?: number;
+            /** Format: int32 */
+            todayDeltaPct?: number;
             days: components["schemas"]["CtlUserDay"][];
             funnel: components["schemas"]["CtlUserFunnel"];
             /** Format: int32 */
@@ -2695,6 +2706,18 @@ export interface components {
             /** Format: int32 */
             pendingOrders: number;
             sources: components["schemas"]["CtlUserSources"];
+            links: components["schemas"]["CtlUserLinkPerf"][];
+        };
+        CtlUserLinkPerf: {
+            key: string;
+            name: string;
+            /** Format: int32 */
+            registrations: number;
+            /** Format: int32 */
+            connected: number;
+            /** Format: int32 */
+            paid: number;
+            revenue: components["schemas"]["MoneyAmount"][];
         };
         CtlUserDay: {
             day: string;
@@ -5547,7 +5570,10 @@ export interface operations {
     };
     getAdminControlUserAnalytics: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Calendar-day window for the chart, funnel, sources and link table. */
+                period?: "7d" | "30d" | "90d";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5651,12 +5677,18 @@ export interface operations {
                 sort?: "createdAt" | "email" | "lastPaidAt" | "totalPaid" | "accessUntil" | "paidUntil" | "state" | "tariffName" | "devices" | "devicesActive24h" | "ips24h" | "traffic30d" | "lastSeenAt";
                 /** @description Sort direction. Default desc for createdAt, asc otherwise. */
                 dir?: "asc" | "desc";
-                /** @description Calendar-day registration window in the admin day zone (default +05:00). */
+                /** @description Calendar-day registration window in the admin day zone (default +05:00). Alias reg. */
                 registered?: "today" | "yesterday" | "7d";
-                /** @description Account state filter. */
+                /** @description Alias of registered. */
+                reg?: "today" | "yesterday" | "7d";
+                /** @description Account state filter. Alias status. */
                 state?: "active" | "free" | "expired" | "blocked";
+                /** @description Alias of state. */
+                status?: "active" | "free" | "expired" | "blocked";
                 /** @description Access ends within this many days. */
-                expiring?: 3 | 7;
+                expiring?: "1" | "3" | "7" | "1d" | "3d" | "7d";
+                /** @description never_connected or pending_order. */
+                segment?: "never_connected" | "pending_order";
             };
             header?: never;
             path?: never;

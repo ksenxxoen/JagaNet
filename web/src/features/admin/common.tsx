@@ -148,6 +148,7 @@ export function UserTable({
   pageSize,
   ipsNow,
   full,
+  preset,
   serverSort,
   defaultSort,
 }: {
@@ -162,6 +163,8 @@ export function UserTable({
   ipsNow?: boolean;
   /** Extra payment, traffic and activity columns of the users tab. */
   full?: boolean;
+  /** Compact column set of the users tab. */
+  preset?: "main" | "payments" | "activity";
   /** The server already sorted this page. */
   serverSort?: boolean;
   defaultSort?: string;
@@ -173,35 +176,163 @@ export function UserTable({
     sort: (u) => u.ipsNow,
     cell: (u) => u.ipsNow,
   };
+  const userCol: Column<Schema<"CtlUserRow">> = {
+    key: serverSort ? "email" : "user",
+    header: t("User"),
+    sort: (u) => who(u.email).toLowerCase(),
+    cell: (u) => (
+      <>
+        <UserLink id={u.id}>
+          <b>{who(u.email)}</b>
+        </UserLink>
+        {u.telegramUsername ? (
+          <div className="text-muted">@{u.telegramUsername}</div>
+        ) : u.telegramId ? (
+          <div className="text-muted">Telegram {u.telegramId}</div>
+        ) : null}
+      </>
+    ),
+  };
+  const stateCol: Column<Schema<"CtlUserRow">> = {
+    key: "state",
+    header: t("Status"),
+    sort: (u) => (u.blocked ? "blocked" : u.state),
+    cell: (u) => (
+      <>
+        <StateBadge pair={u.blocked ? BLOCKED : USER_STATES[u.state]} fallback={u.state} />
+        {u.matched ? <div className="text-[13px] text-muted">{t(MATCHES[u.matched] ?? u.matched)}</div> : null}
+      </>
+    ),
+  };
+  const devicesCol: Column<Schema<"CtlUserRow">> = {
+    key: "devices",
+    header: t("Devices"),
+    sort: (u) => u.devices,
+    cell: (u) => (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        {u.devices}
+        {u.online ? <Level tone="ok">{t("online")}</Level> : null}
+      </span>
+    ),
+  };
+  if (preset) {
+    const presetColumns: Record<NonNullable<typeof preset>, Column<Schema<"CtlUserRow">>[]> = {
+      main: [
+        userCol,
+        stateCol,
+        {
+          key: "createdAt",
+          header: t("Registration date"),
+          sort: (u) => u.createdAt,
+          className: "whitespace-nowrap",
+          cell: (u) => date(u.createdAt),
+        },
+        {
+          key: serverSort ? "accessUntil" : "until",
+          header: t("Access until"),
+          sort: (u) => (u.state === "owner" ? null : u.accessUntil),
+          className: "whitespace-nowrap",
+          cell: (u) => (
+            <>
+              {u.state === "owner" ? "" : <Until at={u.accessUntil} />}
+              {u.tariffName ? <div className="text-[13px] text-muted">{u.tariffName}</div> : null}
+            </>
+          ),
+        },
+        {
+          key: "lastPaidAt",
+          header: t("Last payment"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.lastPaidAt,
+          cell: (u) => (
+            <>
+              {u.lastPaidAt ? date(u.lastPaidAt) : <span className="text-muted">{t("never")}</span>}
+              {u.totalPaid ? <div className="text-[13px] text-muted">{money(u.totalPaid, "RUB")}</div> : null}
+            </>
+          ),
+        },
+        devicesCol,
+      ],
+      payments: [
+        userCol,
+        stateCol,
+        { key: serverSort ? "tariffName" : "plan", header: t("Plan"), sort: (u) => u.tariffName, cell: (u) => u.tariffName ?? "" },
+        {
+          key: "lastPaidAt",
+          header: t("Last payment"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.lastPaidAt,
+          cell: (u) => (u.lastPaidAt ? date(u.lastPaidAt) : <span className="text-muted">{t("never")}</span>),
+        },
+        {
+          key: "totalPaid",
+          header: t("Paid total"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.totalPaid ?? 0,
+          cell: (u) => (u.totalPaid ? money(u.totalPaid, "RUB") : <span className="text-muted">0</span>),
+        },
+        {
+          key: "paidUntil",
+          header: t("Paid until"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.paidUntil,
+          cell: (u) =>
+            u.state === "owner" ? "" : u.paidUntil ? <Until at={u.paidUntil} /> : <span className="text-muted">{t("nothing paid")}</span>,
+        },
+      ],
+      activity: [
+        userCol,
+        stateCol,
+        devicesCol,
+        {
+          key: serverSort ? "devicesActive24h" : "active24h",
+          header: t("Seen 24 h"),
+          title: t("Devices and keys seen in 24 hours"),
+          sort: (u) => u.devicesActive24h,
+          cell: (u) => u.devicesActive24h,
+        },
+        {
+          key: serverSort ? "ips24h" : "ips",
+          header: t("IP in 24 h"),
+          title: t("Different IP addresses in 24 hours"),
+          sort: (u) => u.ips24h,
+          cell: (u) => (u.sharing ? <Level tone="danger">{u.ips24h}</Level> : u.ips24h),
+        },
+        {
+          key: "traffic30d",
+          header: t("Traffic 30 d"),
+          title: t("Traffic in 30 days"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.traffic30d ?? 0,
+          cell: (u) => bytes(u.traffic30d ?? 0),
+        },
+        {
+          key: "lastSeenAt",
+          header: t("Last activity"),
+          className: "whitespace-nowrap",
+          sort: (u) => u.lastSeenAt,
+          cell: (u) => (u.lastSeenAt ? date(u.lastSeenAt) : seen(u.lastSeenAt)),
+        },
+      ],
+    };
+    return (
+      <DataTable
+        columns={presetColumns[preset]}
+        rows={users}
+        rowKey={(u) => u.id}
+        empty={empty}
+        inUrl={inUrl}
+        label={label}
+        total={total}
+        pageSize={pageSize}
+        serverSort={serverSort}
+        defaultSort={defaultSort}
+      />
+    );
+  }
   const columns: Column<Schema<"CtlUserRow">>[] = [
-    {
-      key: serverSort ? "email" : "user",
-      header: t("User"),
-      sort: (u) => who(u.email).toLowerCase(),
-      cell: (u) => (
-        <>
-          <UserLink id={u.id}>
-            <b>{who(u.email)}</b>
-          </UserLink>
-          {u.telegramUsername ? (
-            <div className="text-muted">@{u.telegramUsername}</div>
-          ) : u.telegramId ? (
-            <div className="text-muted">Telegram {u.telegramId}</div>
-          ) : null}
-        </>
-      ),
-    },
-    {
-      key: "state",
-      header: t("Status"),
-      sort: (u) => (u.blocked ? "blocked" : u.state),
-      cell: (u) => (
-        <>
-          <StateBadge pair={u.blocked ? BLOCKED : USER_STATES[u.state]} fallback={u.state} />
-          {u.matched ? <div className="text-[13px] text-muted">{t(MATCHES[u.matched] ?? u.matched)}</div> : null}
-        </>
-      ),
-    },
+    userCol,
+    stateCol,
     {
       key: serverSort ? "tariffName" : "plan",
       header: t("Plan"),

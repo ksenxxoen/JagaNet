@@ -35,7 +35,7 @@ import {
   type Split,
 } from "./model";
 import { nodesQuery, overviewQuery, serverQuery, userQuery, usersQuery } from "./queries";
-import { UserAnalytics } from "./UserAnalytics";
+import { signupPeriod, UserAnalytics } from "./UserAnalytics";
 
 export function Analytics() {
   const { t } = useI18n();
@@ -44,6 +44,7 @@ export function Analytics() {
   const p = period as AnalyticsPeriod;
   const people = view === "users" || !!user;
   const signups = view === "signups";
+  const signupP = signupPeriod(view === "signups" ? period : "30d");
   return (
     <Page>
       <PageHeader
@@ -55,11 +56,11 @@ export function Analytics() {
         items={[
           { link: { to: "/analytics", search: { period: p } }, label: t("Servers"), on: !people && !signups },
           { link: { to: "/analytics", search: { period: p, view: "users" } }, label: t("Users"), on: people },
-          { link: { to: "/analytics", search: { period: p, view: "signups" } }, label: t("Sign-ups"), on: signups },
+          { link: { to: "/analytics", search: { period: "30d", view: "signups" } }, label: t("Sign-ups"), on: signups },
         ]}
       />
       {signups ? (
-        <UserAnalytics />
+        <UserAnalytics period={signupP} onPeriod={(k) => setPeriod(k)} />
       ) : server ? (
         <ServerView id={server} period={p} />
       ) : user ? (

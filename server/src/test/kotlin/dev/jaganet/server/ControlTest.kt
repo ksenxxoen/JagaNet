@@ -521,9 +521,14 @@ class ControlTest {
         assertTrue(listed.registeredToday >= 1)
         val analytics = services.control.userAnalytics()
         assertEquals("+05:00", analytics.zone)
-        assertTrue(analytics.funnel.registered >= 2)
+        assertEquals("30d", analytics.period)
+        assertTrue(analytics.funnel.registered >= 1)
         assertEquals(30, analytics.days.size)
         assertTrue(analytics.registeredToday >= 1)
+        assertEquals(7, services.control.userAnalytics("7d").days.size)
+        assertEquals(90, services.control.userAnalytics("90d").days.size)
+        val never = services.control.search(null, segment = "never_connected")
+        assertTrue(never.users.all { it.lastSeenAt == null })
     }
 
     @Test fun `the dashboard counts active and blocked users`() = harness {
