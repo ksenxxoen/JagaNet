@@ -40,6 +40,45 @@ const data = (open: string) =>
               ],
               inbounds: [{ protocol: "vless", users: 40, online: 5, endpoint: "nl1.example.test:443" }],
               events: [{ ts: "2026-11-09T10:15:07Z", kind: "restart", args: {} }],
+              latencyHistory: [
+                {
+                  ts: "2026-11-09T11:00:00Z",
+                  clientP50Ms: 40,
+                  clientP99Ms: 55,
+                  entryP50Ms: 30,
+                  entryP99Ms: 38,
+                  internetP50Ms: 12,
+                  internetP99Ms: 16,
+                  retransPct: 0.2,
+                  cpuStealPct: 0.4,
+                },
+                {
+                  ts: "2026-11-09T11:30:00Z",
+                  clientP50Ms: 42,
+                  clientP99Ms: 60,
+                  entryP50Ms: 31,
+                  entryP99Ms: 40,
+                  internetP50Ms: 13,
+                  internetP99Ms: 18,
+                  retransPct: 0.3,
+                  cpuStealPct: 0.5,
+                },
+              ],
+              latencyIncidents: [
+                {
+                  id: "inc-1",
+                  nodeId: "nl-1",
+                  leg: "client_to_entry",
+                  target: "",
+                  status: "open",
+                  startedAt: "2026-11-09T11:40:00Z",
+                  peakP99Ms: 420,
+                  peakP90Ms: 310,
+                  causeCode: "client_isp",
+                  causeSummary: "Ухудшился только участок клиент вход, остальные участки в норме",
+                  evidence: { p99Ms: "420", retransPct: "0.2" },
+                },
+              ],
             }
           : {}),
       }),
@@ -107,6 +146,12 @@ describe("#/status", () => {
     expect(within(card).getByText("Restarted (uptime reset)")).toBeInTheDocument();
     expect(within(card).getByRole("slider", { name: "Processor, %" })).toBeInTheDocument();
     expect(within(card).getByText("1.4.0")).toBeInTheDocument();
+    expect(within(card).getByRole("heading", { name: "Network latency (RTT)" })).toBeInTheDocument();
+    expect(within(card).getByRole("slider", { name: "Client to entry, p50 and p99" })).toBeInTheDocument();
+    expect(within(card).getByRole("heading", { name: "Latency incidents" })).toBeInTheDocument();
+    expect(within(card).getByText("Open incident")).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Show evidence" }));
+    expect(within(card).getByText("p99Ms:")).toBeInTheDocument();
 
     await user.click(within(card).getByRole("button", { name: "Turn maintenance on" }));
     await waitFor(() => expect(reqs.some((r) => r.method === "put")).toBe(true));

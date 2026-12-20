@@ -404,6 +404,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/nodes/{id}/latency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Per-node latency time series
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminNodesByIdLatency"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/latency/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open and recent latency incidents
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminLatencyIncidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/monitor/test": {
         parameters: {
             query?: never;
@@ -2881,6 +2921,45 @@ export interface components {
             keys: components["schemas"]["AccessKey"][];
             vless?: components["schemas"]["VlessKey"];
         };
+        LatencyIncident: {
+            id: string;
+            nodeId: string;
+            nodeName?: string;
+            leg: string;
+            target: string;
+            status: string;
+            startedAt: string;
+            resolvedAt?: string;
+            peakP99Ms?: number;
+            peakP90Ms?: number;
+            baselineP50Ms?: number;
+            causeCode?: string;
+            causeConfidence?: string;
+            causeSummary?: string;
+            evidence: {
+                [key: string]: unknown;
+            };
+        };
+        LatencyIncidentsRes: {
+            incidents: components["schemas"]["LatencyIncident"][];
+        };
+        LatencyPoint: {
+            ts: string;
+            clientP50Ms?: number;
+            clientP99Ms?: number;
+            entryP50Ms?: number;
+            entryP99Ms?: number;
+            internetP50Ms?: number;
+            internetP99Ms?: number;
+            retransPct?: number;
+            cpuStealPct?: number;
+        };
+        LatencySeriesRes: {
+            nodeId: string;
+            range: string;
+            points: components["schemas"]["LatencyPoint"][];
+            incidents: components["schemas"]["LatencyIncident"][];
+        };
         LinkLoginReq: {
             token: string;
             device: components["schemas"]["DeviceInfo"];
@@ -3005,6 +3084,68 @@ export interface components {
             node: components["schemas"]["AdminNode"];
             command: string;
         };
+        NodeLatencyHost: {
+            retransPct?: number | null;
+            /** Format: int32 */
+            tcpTimeouts?: number;
+            /** Format: int32 */
+            tcpLostRetransmit?: number;
+            /** Format: int64 */
+            bpsRx?: number | null;
+            /** Format: int64 */
+            bpsTx?: number | null;
+            /** Format: int64 */
+            ifaceDrops?: number;
+            /** Format: int64 */
+            ifaceErrors?: number;
+            /** Format: int64 */
+            qdiscDrops?: number;
+            /** Format: int64 */
+            qdiscBacklog?: number;
+            /** Format: int64 */
+            qdiscOverlimits?: number;
+            cpuStealPct?: number | null;
+            cpuSoftirqPct?: number | null;
+            cpuIowaitPct?: number | null;
+            loadPerCore?: number | null;
+            /** Format: int64 */
+            softnetDropped?: number;
+            /** Format: int64 */
+            softnetSqueezed?: number;
+            balancerExits?: {
+                [key: string]: number;
+            };
+        };
+        NodeLatencyLeg: {
+            leg: string;
+            target?: string;
+            p50Ms?: number | null;
+            p90Ms?: number | null;
+            p99Ms?: number | null;
+            maxMs?: number | null;
+            /** Format: int32 */
+            sampleCount?: number;
+            /** Format: int32 */
+            highRttCount?: number;
+            probeRttMs?: number | null;
+            /** Format: int32 */
+            probeFailCount?: number;
+            /** Format: int32 */
+            synSent?: number;
+        };
+        NodeLatencyReport: {
+            legs?: components["schemas"]["NodeLatencyLeg"][];
+            host?: components["schemas"]["NodeLatencyHost"];
+            /** Format: int64 */
+            uptime?: number | null;
+            /** Format: int64 */
+            proxyUptime?: number | null;
+            topPeer?: components["schemas"]["NodeLatencyTopPeer"] | null;
+        };
+        NodeLatencyTopPeer: {
+            id: string;
+            share: number;
+        };
         NodeLimit: {
             /** Format: int32 */
             mbps: number;
@@ -3082,6 +3223,7 @@ export interface components {
             peers: components["schemas"]["NodePeerCounter"][];
             system?: components["schemas"]["NodeSystem"];
             balancer?: components["schemas"]["NodeBalancerReport"] | null;
+            latency?: components["schemas"]["NodeLatencyReport"] | null;
         };
         NodeReq: {
             name: string;
@@ -3260,6 +3402,8 @@ export interface components {
             reportedAt?: string;
             inbounds?: components["schemas"]["OverviewInbound"][];
             events?: components["schemas"]["OverviewEvent"][];
+            latencyHistory?: components["schemas"]["LatencyPoint"][];
+            latencyIncidents?: components["schemas"]["LatencyIncident"][];
         };
         PairRedeemReq: {
             code: string;
@@ -4368,6 +4512,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServersOverviewRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminNodesByIdLatency: {
+        parameters: {
+            query?: {
+                /** @description Anything else is 24h. */
+                range?: "1h" | "6h" | "24h" | "7d" | "30d";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LatencySeriesRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminLatencyIncidents: {
+        parameters: {
+            query?: {
+                nodeId?: string;
+                status?: "open" | "resolved";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LatencyIncidentsRes"];
                 };
             };
             default: components["responses"]["Error"];

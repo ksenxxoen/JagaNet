@@ -458,6 +458,48 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ServersOverviewRes'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/nodes/{id}/latency:
+    get:
+      tags: [owner]
+      summary: Per-node latency time series
+      operationId: getAdminNodesByIdLatency
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: range
+        in: query
+        schema: {type: string, enum: [1h, 6h, 24h, 7d, 30d], default: 24h}
+        description: Anything else is 24h.
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LatencySeriesRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/latency/incidents:
+    get:
+      tags: [owner]
+      summary: Open and recent latency incidents
+      operationId: getAdminLatencyIncidents
+      parameters:
+      - name: nodeId
+        in: query
+        schema: {type: string}
+      - name: status
+        in: query
+        schema: {type: string, enum: [open, resolved]}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LatencyIncidentsRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/monitor/test:
     post:
       tags: [owner]
@@ -3300,6 +3342,61 @@ components:
         vless: {$ref: '#/components/schemas/VlessKey'}
       required: [keys]
       x-kotlin: dev.jaganet.api.KeysRes
+    LatencyIncident:
+      type: object
+      properties:
+        id: {type: string}
+        nodeId: {type: string}
+        nodeName: {type: string}
+        leg: {type: string}
+        target: {type: string}
+        status: {type: string}
+        startedAt: {type: string}
+        resolvedAt: {type: string}
+        peakP99Ms: {type: number}
+        peakP90Ms: {type: number}
+        baselineP50Ms: {type: number}
+        causeCode: {type: string}
+        causeConfidence: {type: string}
+        causeSummary: {type: string}
+        evidence: {type: object, additionalProperties: true}
+      required: [id, nodeId, leg, target, status, startedAt, evidence]
+      x-kotlin: dev.jaganet.server.monitor.LatencyIncident
+    LatencyIncidentsRes:
+      type: object
+      properties:
+        incidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
+      required: [incidents]
+      x-kotlin: dev.jaganet.server.monitor.LatencyIncidentsRes
+    LatencyPoint:
+      type: object
+      properties:
+        ts: {type: string}
+        clientP50Ms: {type: number}
+        clientP99Ms: {type: number}
+        entryP50Ms: {type: number}
+        entryP99Ms: {type: number}
+        internetP50Ms: {type: number}
+        internetP99Ms: {type: number}
+        retransPct: {type: number}
+        cpuStealPct: {type: number}
+      required: [ts]
+      x-kotlin: dev.jaganet.server.monitor.LatencyPoint
+    LatencySeriesRes:
+      type: object
+      properties:
+        nodeId: {type: string}
+        range: {type: string}
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyPoint'}
+        incidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
+      required: [nodeId, range, points, incidents]
+      x-kotlin: dev.jaganet.server.monitor.LatencySeriesRes
     LinkLoginReq:
       type: object
       properties:
@@ -3462,6 +3559,66 @@ components:
         command: {type: string}
       required: [node, command]
       x-kotlin: dev.jaganet.api.NodeInstallRes
+    NodeLatencyHost:
+      type: object
+      properties:
+        retransPct: {type: [number, 'null']}
+        tcpTimeouts: {type: integer, format: int32}
+        tcpLostRetransmit: {type: integer, format: int32}
+        bpsRx: {type: [integer, 'null'], format: int64}
+        bpsTx: {type: [integer, 'null'], format: int64}
+        ifaceDrops: {type: integer, format: int64}
+        ifaceErrors: {type: integer, format: int64}
+        qdiscDrops: {type: integer, format: int64}
+        qdiscBacklog: {type: integer, format: int64}
+        qdiscOverlimits: {type: integer, format: int64}
+        cpuStealPct: {type: [number, 'null']}
+        cpuSoftirqPct: {type: [number, 'null']}
+        cpuIowaitPct: {type: [number, 'null']}
+        loadPerCore: {type: [number, 'null']}
+        softnetDropped: {type: integer, format: int64}
+        softnetSqueezed: {type: integer, format: int64}
+        balancerExits:
+          type: object
+          additionalProperties: {type: integer, format: int64}
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyHost
+    NodeLatencyLeg:
+      type: object
+      properties:
+        leg: {type: string}
+        target: {type: string}
+        p50Ms: {type: [number, 'null']}
+        p90Ms: {type: [number, 'null']}
+        p99Ms: {type: [number, 'null']}
+        maxMs: {type: [number, 'null']}
+        sampleCount: {type: integer, format: int32}
+        highRttCount: {type: integer, format: int32}
+        probeRttMs: {type: [number, 'null']}
+        probeFailCount: {type: integer, format: int32}
+        synSent: {type: integer, format: int32}
+      required: [leg]
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyLeg
+    NodeLatencyReport:
+      type: object
+      properties:
+        legs:
+          type: array
+          items: {$ref: '#/components/schemas/NodeLatencyLeg'}
+        host: {$ref: '#/components/schemas/NodeLatencyHost'}
+        uptime: {type: [integer, 'null'], format: int64}
+        proxyUptime: {type: [integer, 'null'], format: int64}
+        topPeer:
+          anyOf:
+          - {$ref: '#/components/schemas/NodeLatencyTopPeer'}
+          - {type: 'null'}
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyReport
+    NodeLatencyTopPeer:
+      type: object
+      properties:
+        id: {type: string}
+        share: {type: number}
+      required: [id, share]
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyTopPeer
     NodeLimit:
       type: object
       properties:
@@ -3570,6 +3727,10 @@ components:
         balancer:
           anyOf:
           - {$ref: '#/components/schemas/NodeBalancerReport'}
+          - {type: 'null'}
+        latency:
+          anyOf:
+          - {$ref: '#/components/schemas/NodeLatencyReport'}
           - {type: 'null'}
       required: [protocol, peers]
       x-kotlin: dev.jaganet.server.services.NodeReportReq
@@ -3775,6 +3936,12 @@ components:
         events:
           type: array
           items: {$ref: '#/components/schemas/OverviewEvent'}
+        latencyHistory:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyPoint'}
+        latencyIncidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
       required: [id, name, city, countryCode, protocols, remote, active, state, status, health, issues, peers, maxPeers, online,
         traffic24h, spark, maintenance, inSubscription, sortOrder]
       x-kotlin: dev.jaganet.server.services.OverviewServer
