@@ -194,7 +194,9 @@ function ServerTable({
                 {on ? (
                   <tr>
                     <Td colSpan={8} className="bg-paper p-3 sm:p-4">
-                      <ServerCard row={r} d={d} now={now} onClose={() => toggle(r.id)} />
+                      <div className="sticky left-0 min-w-0 max-w-[calc(100vw-3.5rem)] sm:max-w-none">
+                        <ServerCard row={r} d={d} now={now} onClose={() => toggle(r.id)} />
+                      </div>
                     </Td>
                   </tr>
                 ) : null}
