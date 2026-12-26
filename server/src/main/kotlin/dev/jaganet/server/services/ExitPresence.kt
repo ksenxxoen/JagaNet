@@ -80,14 +80,27 @@ object ExitPresence {
 
     fun serverIdForTag(sql: Sql, tag: String): String? = index(sql).tagServers[tag]
         ?: index(sql).tagServers.entries.firstOrNull { it.key.equals(tag, true) }?.value
-        ?: matchServerRow(tag, sql.query("SELECT id, name, display_name, city, country_code, protocols, endpoint_host FROM servers"))?.str("id")
+        ?: matchServerRow(tag, sql.query("SELECT id, name, display_name, city, country_code, cascade_role, active, status, protocols, endpoint_host FROM servers"))?.str("id")
 
     internal fun matchServerRow(key: String, servers: List<Row>): Row? {
         val exact = servers.filter { matchesServer(key, it) }
         if (exact.size == 1) return exact.single()
         if (exact.size > 1) return exact.first()
         val code = shortCode(key) ?: return null
-        return servers.filter { suffixMatches(code, it) }.singleOrNull()
+        val hits = servers.filter { suffixMatches(code, it) && it.strOrNull("cascade_role") != CASCADE_ENTRY }
+        return preferExit(hits)
+    }
+
+    private fun preferExit(hits: List<Row>): Row? {
+        if (hits.isEmpty()) return null
+        if (hits.size == 1) return hits.single()
+        val enabled = hits.filter { row ->
+            (row["active"] as? Boolean ?: true) && row.strOrNull("status") != "maintenance"
+        }
+        val pool = enabled.ifEmpty { hits }
+        if (pool.size == 1) return pool.single()
+        val exits = pool.filter { it.strOrNull("cascade_role") == CASCADE_EXIT }
+        return exits.singleOrNull()
     }
 
     internal fun shortCode(key: String): String? {
@@ -129,7 +142,7 @@ object ExitPresence {
     private data class Index(val servers: List<Row>, val tags: Set<String>, val tagServers: Map<String, String>)
 
     private fun index(sql: Sql): Index {
-        val servers = sql.query("SELECT id, name, display_name, city, country_code, protocols, endpoint_host FROM servers")
+        val servers = sql.query("SELECT id, name, display_name, city, country_code, cascade_role, active, status, protocols, endpoint_host FROM servers")
         val tagServers = linkedMapOf<String, String>()
         fun remember(tag: String, serverId: String?) {
             if (tag.isBlank() || serverId.isNullOrBlank()) return
