@@ -156,6 +156,7 @@ export function inactiveLabel(reason: string) {
   if (reason === "maintenance") return t("Maintenance");
   if (reason === "waiting") return t("Waiting for install");
   if (reason === "stale") return t("Silent");
+  if (reason === "unused") return t("Unused");
   return t("Switched off");
 }
 

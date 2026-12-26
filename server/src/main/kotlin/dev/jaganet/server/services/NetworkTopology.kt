@@ -80,7 +80,7 @@ data class TopologyIncident(
 data class TopologyInactive(
     val id: String,
     val name: String,
-    /** disabled, maintenance, waiting or stale */
+    /** disabled, maintenance, waiting, stale or unused */
     val reason: String,
 )
 
@@ -201,11 +201,6 @@ class NetworkTopology(
             }
         }
         nodesOut += exitNodes.values
-        val healthy = exitNodes.values.count { it.health == "ok" }
-        for (i in nodesOut.indices) {
-            if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
-        }
-
         val edges = mutableListOf<TopologyEdge>()
         val first = nodesOut.filter { it.role == if (groupsLive.isNotEmpty()) "balancer" else "exit" }
         val firstSamples = first.associate { n -> n.id to clientSamples(n, samples) }
@@ -222,6 +217,21 @@ class NetworkTopology(
                 edges += TopologyEdge(b.id, r.exitId, pingMs = r.ms, trafficShare = share)
             }
         }
+        val unused = mutableListOf<TopologyInactive>()
+        if (edges.any { it.from != CLIENTS }) {
+            val linked = edges.filter { it.from != CLIENTS }.map { it.to }.toSet()
+            val drop = nodesOut.filter { it.role == "exit" && it.id !in linked && (it.online ?: 0) == 0 }
+            nodesOut.removeAll(drop.toSet())
+            unused += drop.map { TopologyInactive(it.id, it.name, "unused") }
+            val shown = nodesOut.map { it.id }.toSet()
+            unused += live.filter { n ->
+                n.cascadeRole != CASCADE_ENTRY && n.id !in shown && unused.none { it.id == n.id } && inactive.none { it.id == n.id }
+            }.map { TopologyInactive(it.id, it.displayName ?: it.name, "unused") }
+        }
+        val healthy = nodesOut.count { it.role == "exit" && it.health == "ok" }
+        for (i in nodesOut.indices) {
+            if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
+        }
 
         val incidentNodes = live + entryRows
         return TopologyRes(
@@ -234,7 +244,7 @@ class NetworkTopology(
                 if (grouped != null) inc.copy(nodeId = grouped) else inc
             },
             hostkeyConfigured = hostkey.enabled,
-            inactive = inactive,
+            inactive = inactive + unused,
         )
     }
 
@@ -274,15 +284,17 @@ class NetworkTopology(
         samples: List<SampleAgg>,
         pings: Map<String, Double?>,
     ): TopologyNode {
-        val primary = group.maxBy { byId[it.id]?.lastReportAt ?: it.lastReportAt ?: "" }
+        val metrics = group.maxBy { byId[it.id]?.lastReportAt ?: it.lastReportAt ?: "" }
+        val rep = representative(group, byId)
         val ids = group.map { it.id }
         val client = samples.filter { it.nodeId in ids && it.leg == "client_to_entry" }
-        val ping = client.mapNotNull { it.p50 }.averageOrNull() ?: pings[primary.id] ?: reports[primary.id]?.system?.pingMs
-        val loss = client.mapNotNull { it.retrans }.averageOrNull() ?: reports[primary.id]?.system?.packetLoss
+        val ping = client.mapNotNull { it.p50 }.averageOrNull() ?: pings[metrics.id] ?: reports[metrics.id]?.system?.pingMs
+        val loss = client.mapNotNull { it.retrans }.averageOrNull() ?: reports[metrics.id]?.system?.packetLoss
         val online = group.sumOf { byId[it.id]?.online ?: it.online }
         val health = group.map { byId[it.id]?.health }.let { hs -> if (hs.any { it == "down" }) "danger" else if (hs.any { it == "warn" || it == "off" }) "warn" else "ok" }
-        return nodeOf(primary, byId[primary.id], reports[primary.id], ping, "balancer", null, null, null).copy(
-            id = primary.id,
+        return nodeOf(metrics, byId[metrics.id], reports[metrics.id], ping, "balancer", null, null, null).copy(
+            id = rep.id,
+            name = rep.displayName ?: rep.name,
             online = online,
             pingMs = ping,
             packetLoss = loss,
@@ -291,8 +303,14 @@ class NetworkTopology(
         )
     }
 
+    private fun representative(group: List<AdminNode>, byId: Map<String, OverviewServer>): AdminNode {
+        val visible = group.filter { it.inSubscription }
+        val pool = visible.ifEmpty { group }
+        return pool.sortedWith(compareByDescending<AdminNode> { byId[it.id]?.online ?: it.online }.thenBy { it.id }).first()
+    }
+
     private fun balancerId(group: List<AdminNode>, byId: Map<String, OverviewServer>): String =
-        group.maxBy { byId[it.id]?.lastReportAt ?: it.lastReportAt ?: "" }.id
+        representative(group, byId).id
 
     private fun clientSamples(node: TopologyNode, samples: List<SampleAgg>): Int {
         val ids = node.serverIds.ifEmpty { listOf(node.id) }.toSet()

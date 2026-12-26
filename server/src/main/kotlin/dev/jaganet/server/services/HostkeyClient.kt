@@ -204,8 +204,9 @@ class HostkeyClient(
             val usedRaw = data.dbl("trafficPeriodOutBilling")?.takeIf { it > 0.0 }
                 ?: data.dbl("trafficPeriodOut")
                 ?: 0.0
-            val limitTb = asTb(limitRaw, limitRaw)
-            val usedTb = asTb(usedRaw, limitRaw)
+            // Outgoing counters are gigabytes. The plan limit is terabytes unless the figure is larger than 100.
+            val limitTb = if (limitRaw > 100.0) limitRaw / 1000.0 else limitRaw
+            val usedTb = usedRaw / 1000.0
             val reset = data.str("datePeriod")?.take(10) ?: due
             val shape = show["shape"] as? JsonObject
             val shaper = shape?.bool("active") ?: data.int("IsShape")?.let { it != 0 }
@@ -241,18 +242,6 @@ class HostkeyClient(
                 credit = credit.takeIf { hourly || !it.isNullOrBlank() },
                 billingCycle = cycle,
             )
-        }
-
-        /** Hosting traffic is in TB when the plan limit is a small number (a 3 TB plan reports 3). */
-        internal fun asTb(value: Double, limitHint: Double): Double {
-            if (value <= 0.0) return 0.0
-            if (limitHint in 0.0..500.0) {
-                if (value <= 10_000.0) return value
-                if (value < 1_000_000.0) return value / 1000.0
-                return value / 1_000_000_000_000.0
-            }
-            if (value < 1_000_000.0) return value / 1000.0
-            return value / 1_000_000_000_000.0
         }
 
         private fun daysUntil(due: String?, now: Instant): Int? {

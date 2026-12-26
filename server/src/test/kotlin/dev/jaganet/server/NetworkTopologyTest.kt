@@ -155,6 +155,40 @@ class NetworkTopologyTest {
         assertEquals(1, balancers.size)
         assertEquals(ids.toSet(), balancers.single().serverIds.toSet())
         assertEquals(1, g.edges.count { it.from == "clients" })
+        val chosen = balancers.single().id
+        ctx.db.run { it.exec("UPDATE servers SET last_report_at=? WHERE id=?", clock.plusSeconds(30), ids.last()) }
+        assertEquals(chosen, topology(owner.session.token).nodes.single { it.role == "balancer" }.id)
+        assertEquals(ids.minOrNull(), chosen)
+    }
+
+    @Test fun `an exit with no hop and no users stays off the live graph`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): String {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "5")))
+            return res.node.id
+        }
+        val entry = vless("entry-e", "entry", "203.0.113.14")
+        val liveExit = vless("exit-e", "exit", "203.0.113.60")
+        val unused = vless("exit-f", "exit", "203.0.113.61")
+        ctx.db.run {
+            it.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", XrayBalancer.PREFIX + liveExit, 21.0, 8,
+            )
+        }
+        val g = topology(owner.session.token)
+        assertTrue(g.nodes.any { it.id == liveExit && it.role == "exit" })
+        assertTrue(g.nodes.none { it.id == unused })
+        assertEquals("unused", g.inactive.single { it.id == unused }.reason)
+        assertTrue(g.edges.none { it.to == unused })
     }
 
     @Test fun `latency samples set hop pings and sample shares`() = harness(mapOf("VLESS_BALANCER" to "1")) {

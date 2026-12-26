@@ -37,7 +37,7 @@ class HostkeyClientTest {
         assertEquals("Region A", regional.location)
         assertEquals("2027-01-26", info.dueDate)
         assertEquals(31, info.daysRemaining)
-        assertEquals(1.2, info.trafficUsedTb)
+        assertEquals(0.0012, info.trafficUsedTb!!, 0.0000001)
         assertEquals(3.0, info.trafficLimitTb)
         assertEquals("2027-01-26", info.trafficReset)
         assertFalse(info.overQuota)
@@ -60,12 +60,22 @@ class HostkeyClientTest {
 
     @Test fun `quota uses outgoing traffic, not incoming plus outgoing`() {
         val show = obj(
-            """{"server_data":{"status":"rent","limit_traffic":3,"trafficPeriodIn":6.45,"trafficPeriodOut":6.79}}""",
+            """{"server_data":{"status":"rent","limit_traffic":3,"trafficPeriodIn":6450,"trafficPeriodOut":6792.95}}""",
         )
         val info = HostkeyClient.hostingOf(show, null, null, Instant.parse("2026-12-26T12:00:00Z"))
-        assertEquals(6.79, info.trafficUsedTb)
+        assertEquals(6.79295, info.trafficUsedTb!!, 0.0000001)
         assertEquals(3.0, info.trafficLimitTb)
         assertTrue(info.overQuota)
+        val smaller = HostkeyClient.hostingOf(
+            obj("""{"server_data":{"limit_traffic":3,"trafficPeriodOutBilling":825.87}}"""),
+            null, null, Instant.parse("2026-12-26T12:00:00Z"),
+        )
+        assertEquals(0.82587, smaller.trafficUsedTb!!, 0.0000001)
+        val limitGb = HostkeyClient.hostingOf(
+            obj("""{"server_data":{"limit_traffic":3000,"trafficPeriodOut":0}}"""),
+            null, null, Instant.parse("2026-12-26T12:00:00Z"),
+        )
+        assertEquals(3.0, limitGb.trafficLimitTb)
     }
 
     @Test fun `hourly billing keeps the rate and the account credit`() {

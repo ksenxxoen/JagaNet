@@ -332,6 +332,7 @@ internal val adminWebStrings: List<S> = listOf(
     S("Inactive servers", "Неактивные серверы", "Inaktive Server"),
     S("Disabled", "Выключен", "Ausgeschaltet"),
     S("Silent", "Не отвечает", "Antwortet nicht"),
+    S("Unused", "Не используется", "Nicht verwendet"),
     S("No incidents", "Инцидентов нет", "Keine Vorfälle"),
     S("No data", "Нет данных", "Keine Daten"),
     S("Ping to the node", "Пинг до узла", "Ping zum Knoten"),
