@@ -215,7 +215,7 @@ class LatencyParserTest(unittest.TestCase):
                 mock.patch.object(agent, "api") as api:
             agent.report_once(None)
         body = api.call_args[0][2]
-        self.assertEqual("5", body["system"]["agent"])
+        self.assertEqual("6", body["system"]["agent"])
         self.assertIn("latency", body)
         self.assertEqual("client_to_entry", body["latency"]["legs"][0]["leg"])
 
@@ -233,4 +233,4 @@ class LatencyParserTest(unittest.TestCase):
                 mock.patch.object(agent, "api") as api:
             agent.report_once(None)
         self.assertNotIn("latency", api.call_args[0][2])
-        self.assertEqual("5", api.call_args[0][2]["system"]["agent"])
+        self.assertEqual("6", api.call_args[0][2]["system"]["agent"])

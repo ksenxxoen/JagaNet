@@ -36,6 +36,12 @@ seconds (LATENCY_INTERVAL, default 10) and the minute report carries an optional
 Sampling uses `ss -tin`, /proc counters, `tc -s qdisc` and at most one TCP-connect probe per
 configured target per interval. Missing tools or files leave that part empty; the rest of the
 report is unchanged. Older panels ignore the extra block.
+
+Version 6 (sticky exits): a cascade entry may receive `exitRouting` on the peer list. The agent
+applies it only when the revision changes or Xray has restarted, by replacing routing rules
+through `xray api adrules` (no Xray restart). Static rules from the local config stay in place.
+On any validation or API error the previous routing is left intact. The report carries the
+applied `routingRevision`. Older panels omit the field and the agent stays idle.
 """
 import json
 import math
@@ -51,7 +57,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "5"
+AGENT_VERSION = "6"
 USER_AGENT = "BoopNodeAgent/" + AGENT_VERSION
 
 
@@ -1172,6 +1178,175 @@ def latency_loop():
         time.sleep(LATENCY_INTERVAL)
 
 
+# ---------- sticky exit routing (version 6) ----------
+
+STICKY_RULE_PREFIX = "sticky-"
+STICKY_PIN_PREFIX = "pin-"
+EXIT_TAG_PREFIX = "boop-exit-"
+
+
+def load_xray_config(path=None):
+    """The local Xray config as a dict, or None when it cannot be read."""
+    try:
+        with open(path or XRAY_CONFIG) as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def xray_identity():
+    """PID of the local Xray process, or None. A change means Xray restarted."""
+    needle = os.path.basename(XRAY)
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/comm" % name) as f:
+                    comm = f.read().strip()
+                if comm == needle or comm.startswith("xray"):
+                    return int(name)
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return None
+
+
+def _static_rules(config):
+    routing = (config or {}).get("routing") or {}
+    rules = []
+    default_balancer = None
+    for rule in routing.get("rules") or []:
+        if not isinstance(rule, dict):
+            continue
+        tag = str(rule.get("ruleTag") or "")
+        if tag.startswith(STICKY_RULE_PREFIX):
+            continue
+        rules.append(rule)
+        if rule.get("balancerTag") and not rule.get("user"):
+            default_balancer = rule.get("balancerTag")
+    return rules, routing.get("balancers") or [], default_balancer
+
+
+def build_sticky_routing(exit_routing, config, inbound_tags):
+    """Xray config fragment with static rules, one pin balancer per exit, and a catch-all."""
+    static_rules, static_balancers, fallback_balancer = _static_rules(config)
+    default_tag = (exit_routing or {}).get("defaultBalancerTag") or fallback_balancer or "boop-exits"
+    # Drop the previous catch-all to the default balancer; sticky rules replace it.
+    kept = []
+    for rule in static_rules:
+        if rule.get("balancerTag") == default_tag and not rule.get("user") and rule.get("inboundTag"):
+            continue
+        kept.append(rule)
+    balancers = [b for b in static_balancers if isinstance(b, dict) and not str(b.get("tag") or "").startswith(STICKY_PIN_PREFIX)]
+    rules = list(kept)
+    exits = list((exit_routing or {}).get("exits") or [])
+    for item in exits:
+        tag = item.get("outboundTag") or ""
+        if not tag:
+            continue
+        pin = STICKY_PIN_PREFIX + (tag[len(EXIT_TAG_PREFIX):] if tag.startswith(EXIT_TAG_PREFIX) else tag)
+        backups = [t for t in (item.get("backupTags") or []) if t]
+        balancers.append({
+            "tag": pin,
+            "selector": [tag],
+            "strategy": {"type": "random"},
+            "fallbackTag": backups[0] if backups else tag,
+        })
+        users = [u for u in (item.get("users") or []) if isinstance(u, str) and UUID.match(u.lower())]
+        if users:
+            rules.append({
+                "type": "field",
+                "ruleTag": STICKY_RULE_PREFIX + (tag[len(EXIT_TAG_PREFIX):] if tag.startswith(EXIT_TAG_PREFIX) else tag),
+                "inboundTag": list(inbound_tags),
+                "user": users,
+                "balancerTag": pin,
+            })
+    rules.append({
+        "type": "field",
+        "ruleTag": STICKY_RULE_PREFIX + "fallback",
+        "inboundTag": list(inbound_tags),
+        "balancerTag": default_tag,
+    })
+    return {"routing": {"balancers": balancers, "rules": rules}}
+
+
+def validate_sticky_routing(payload):
+    """True when the payload is a routing object adrules can load."""
+    if not isinstance(payload, dict):
+        return False
+    routing = payload.get("routing")
+    if not isinstance(routing, dict):
+        return False
+    rules, balancers = routing.get("rules"), routing.get("balancers")
+    if not isinstance(rules, list) or not rules or not isinstance(balancers, list):
+        return False
+    tags = {b.get("tag") for b in balancers if isinstance(b, dict)}
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "field":
+            return False
+        balancer, outbound = rule.get("balancerTag"), rule.get("outboundTag")
+        if not balancer and not outbound:
+            return False
+        if isinstance(balancer, str) and balancer.startswith(STICKY_PIN_PREFIX) and balancer not in tags:
+            return False
+        users = rule.get("user")
+        if users is not None and (not isinstance(users, list) or any(not isinstance(u, str) for u in users)):
+            return False
+    return True
+
+
+class StickyRouting:
+    """Applies exitRouting from the peer list without restarting Xray."""
+
+    def __init__(self):
+        self.applied = None
+        self.pid = None
+
+    def apply(self, res, inbound_tags):
+        routing = None
+        if isinstance(res, dict):
+            routing = res.get("exitRouting") or res.get("routing")
+        if not isinstance(routing, dict) or routing.get("mode", "sticky") != "sticky":
+            return self.applied
+        revision = str(routing.get("revision") or "")
+        if not revision:
+            return self.applied
+        pid = xray_identity()
+        restarted = self.pid is not None and pid is not None and pid != self.pid
+        self.pid = pid if pid is not None else self.pid
+        if revision == self.applied and not restarted:
+            return self.applied
+        config = load_xray_config()
+        if config is None:
+            log("sticky routing: cannot read %s; leaving existing Xray routing intact" % XRAY_CONFIG)
+            return self.applied
+        payload = build_sticky_routing(routing, config, inbound_tags)
+        if not validate_sticky_routing(payload):
+            log("sticky routing: payload failed validation; leaving existing Xray routing intact")
+            return self.applied
+        fd, path = tempfile.mkstemp(prefix="boop-adrules-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(payload, f)
+            xray("adrules", path)
+            self.applied = revision
+            log("sticky routing: applied revision %s" % revision)
+        except (XrayError, OSError, ValueError) as e:
+            log("sticky routing: %s; leaving existing Xray routing intact" % e)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return self.applied
+
+
+STICKY = StickyRouting()
+
+
 # ---------- both ----------
 
 def sync_once(version):
@@ -1183,6 +1358,8 @@ def sync_once(version):
             BALANCER.tag = res["balancer"]
         apply_vless(res["peers"], res.get("inbounds"))
         IP_BLOCKS.apply(res.get("ipLimitMode") or "off", res.get("ipBlocks") or [])
+        tags = [tag for tag, _ in inbound_specs({i.get("tag"): i.get("flow", "") for i in (res.get("inbounds") or [])})]
+        STICKY.apply(res, tags or [t for t, _ in inbound_specs()])
     elif res["version"] != version:
         apply(res["peers"])
         write_limits(res.get("limit"))
@@ -1334,6 +1511,8 @@ def report_once(prev):
     latency = LATENCY.snapshot(peers)
     if latency:
         body["latency"] = latency
+    if VLESS and STICKY.applied:
+        body["routingRevision"] = STICKY.applied
     api("POST", "/v1/node/report", body, timeout=30)
     return prev
 

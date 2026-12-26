@@ -109,6 +109,11 @@ data class NodePeersRes(
     val ipLimitMode: String? = null,
     /** Source IPs to drop on this node's Xray ports when [ipLimitMode] is enforce. */
     val ipBlocks: List<String> = emptyList(),
+    /**
+     * Sticky per-user exit routing for a cascade entry. Older agents ignore this field.
+     * Present only when sticky balancing is enabled and assignments exist.
+     */
+    val exitRouting: NodeExitRouting? = null,
 )
 
 @Serializable
@@ -171,6 +176,8 @@ data class NodeReportReq(
     val balancer: NodeBalancerReport? = null,
     /** Since agent version 5, optional: one minute of RTT aggregates and host health. */
     val latency: dev.jaganet.server.monitor.NodeLatencyReport? = null,
+    /** Since agent version 6, optional: the sticky routing revision the agent last applied. */
+    val routingRevision: String? = null,
 )
 
 /** What the agent last said about the machine, plus speeds worked out from the previous report. */
@@ -227,6 +234,8 @@ class Nodes(private val ctx: Ctx) {
     var ipLimits: IpLimits? = null
     /** Set after construction: stores optional v5 latency samples and runs incident detection. */
     var latency: dev.jaganet.server.monitor.LatencyMonitor? = null
+    /** Set after construction: sticky per-user exit assignments for cascade entries. */
+    var sticky: StickyBalancerService? = null
     private val speedLimits = SpeedLimits(ctx)
     private val box by lazy { SecretBox("node-keys:${ctx.cfg.authSecret}") }
     /** How installs reach new machines: SSH, or a stand-in in the simulator and tests. */
@@ -742,7 +751,11 @@ class Nodes(private val ctx: Ctx) {
             .take(12).joinToString("") { "%02x".format(it) }
         val iface = when (protocol) { Protocols.AMNEZIAWG -> IFACE_AWG; Protocols.VLESS -> IFACE_XRAY; else -> IFACE_WG }
         val balancer = if (vless && VlessLocations.isBalancingEntry(ctx, s)) XrayBalancer.BALANCER else null
-        NodePeersRes(version, protocol, iface, peers, limit, inbounds, balancer, ipMode, ipBlocks)
+        val exitRouting = if (vless && VlessLocations.isBalancingEntry(ctx, s)) sticky?.routingFor(sql, serverId) else null
+        val versionWithRouting = if (exitRouting == null) version else MessageDigest.getInstance("SHA-256")
+            .digest((version + "|sticky:" + exitRouting.revision).toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+        NodePeersRes(versionWithRouting, protocol, iface, peers, limit, inbounds, balancer, ipMode, ipBlocks, exitRouting)
     }
 
     /**
@@ -830,6 +843,7 @@ class Nodes(private val ctx: Ctx) {
             it.exec("DELETE FROM node_events WHERE ts < ?", ctx.now().minus(Duration.ofDays(30)))
         }
         latency?.prune()
+        sticky?.prune()
     }
 }
 

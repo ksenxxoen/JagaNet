@@ -240,6 +240,18 @@ function Board({ d }: { d: Topology }) {
         </div>
       ) : null}
       {details && selected ? <Details n={selected} onClose={() => setDetails(false)} /> : null}
+      {d.sticky?.enabled && d.sticky.recent?.length ? (
+        <section className="mt-6">
+          <h2 className="mb-3 text-lg">{t("Recent balancer events")}</h2>
+          <ul className="mb-0 list-none rounded-lg border border-line bg-surface p-4">
+            {d.sticky.recent.map((e) => (
+              <li key={`${e.ts}-${e.kind}-${e.entryId}-${e.exitId ?? ""}`} className="py-1 text-sm">
+                {e.message}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <Timeline d={d} onPick={pickIncident} />
       {d.inactive?.length ? <InactiveList items={d.inactive} /> : null}
     </>
@@ -347,6 +359,8 @@ function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
     [t("Packet loss"), n.packetLoss == null ? t("No data") : `${n.packetLoss}%${n.tcpRetrans != null ? `, TCP ${n.tcpRetrans}` : ""}`],
   ];
   if (n.role === "balancer") rows.push([t("Healthy exits"), String(n.healthyExits ?? 0)]);
+  if (n.role === "exit" && n.stickyAssigned != null) rows.push([t("Sticky assignments"), String(n.stickyAssigned)]);
+  if (n.role === "exit" && n.stickyHealth) rows.push([t("Sticky health"), t(n.stickyHealth)]);
   if (n.role === "exit") rows.push([t("IP block"), blockText(n.blocklist?.status)]);
   rows.push([t("Node uptime"), n.uptime == null ? t("No data") : uptimeText(n.uptime)]);
   return (

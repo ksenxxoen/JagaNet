@@ -1,0 +1,390 @@
+package dev.jaganet.server.services
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.time.Duration
+import java.time.Instant
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+/** Health of one exit as the sticky balancer sees it. Topology maps [DEGRADED] to `draining`. */
+enum class ExitHealth { HEALTHY, DEGRADED, DEAD }
+
+data class StickyBalancerConfig(
+    val enabled: Boolean = true,
+    val intervalSeconds: Int = 60,
+    val drainCooldownSeconds: Int = 180,
+    val drainFraction: Double = 0.20,
+    val userCooldownSeconds: Int = 20 * 60,
+    val degradeTicks: Int = 2,
+    val recoverTicks: Int = 2,
+    val cpuDegrade: Double = 0.80,
+    val cpuRecover: Double = 0.65,
+    val stealDegrade: Double = 0.15,
+    val stealRecover: Double = 0.08,
+    val p90DegradeMs: Double = 250.0,
+    val p90RecoverMs: Double = 150.0,
+    val probeFailDegrade: Double = 0.25,
+    val probeFailRecover: Double = 0.05,
+    val retransDegradePct: Double = 2.0,
+    val retransRecoverPct: Double = 0.5,
+    val bandwidthDegradeBps: Long = 80_000_000L,
+    val bandwidthRecoverBps: Long = 50_000_000L,
+    val safeLoadCeiling: Double = 0.75,
+    val offlineAfter: Duration = Duration.ofMinutes(3),
+) {
+    companion object {
+        fun load(env: Map<String, String>, vlessBalancer: Boolean): StickyBalancerConfig {
+            fun flag(k: String, d: Boolean) = env[k]?.trim()?.lowercase()?.let { it !in setOf("0", "off", "false") } ?: d
+            fun num(k: String, d: Int) = env[k]?.trim()?.toIntOrNull() ?: d
+            fun dbl(k: String, d: Double) = env[k]?.trim()?.toDoubleOrNull() ?: d
+            return StickyBalancerConfig(
+                enabled = vlessBalancer && flag("STICKY_BALANCER_ENABLED", true),
+                intervalSeconds = num("STICKY_BALANCER_INTERVAL_SECONDS", 60).coerceIn(15, 600),
+                drainCooldownSeconds = num("STICKY_DRAIN_COOLDOWN_SECONDS", 180).coerceIn(60, 600),
+                drainFraction = dbl("STICKY_DRAIN_FRACTION", 0.20).coerceIn(0.15, 0.25),
+                userCooldownSeconds = num("STICKY_USER_COOLDOWN_SECONDS", 20 * 60).coerceIn(15 * 60, 30 * 60),
+            )
+        }
+    }
+}
+
+/** Live metrics of one candidate exit. Monthly traffic quota is never part of this snapshot. */
+data class ExitSnapshot(
+    val id: String,
+    val outboundTag: String,
+    val lastReportAt: Instant?,
+    val maintenance: Boolean,
+    val active: Boolean,
+    val status: String,
+    val cpu: Double? = null,
+    val steal: Double? = null,
+    val p90Ms: Double? = null,
+    val probeFailRate: Double? = null,
+    val sampleCount: Int = 0,
+    val probeFailCount: Int = 0,
+    val retransPct: Double? = null,
+    val bandwidthBps: Long? = null,
+    val assignedUsers: Int = 0,
+)
+
+data class ExitRuntime(
+    val health: ExitHealth = ExitHealth.HEALTHY,
+    val degradeTicks: Int = 0,
+    val recoverTicks: Int = 0,
+    val lastDrainAt: Instant? = null,
+    val score: Double = 0.0,
+)
+
+data class UserOnEntry(
+    val uuid: String,
+    val lastActivityAt: Instant? = null,
+)
+
+data class StickyAssignment(
+    val userUuid: String,
+    val exitId: String,
+    val outboundTag: String,
+    val assignedAt: Instant,
+    val lastMovedAt: Instant,
+    val moveReason: String,
+)
+
+data class BalancerTickEvent(
+    val kind: String,
+    val exitId: String?,
+    val userCount: Int,
+    val detail: String,
+)
+
+data class StickyTickInput(
+    val now: Instant,
+    val users: List<UserOnEntry>,
+    val exits: List<ExitSnapshot>,
+    val assignments: Map<String, StickyAssignment>,
+    val runtime: Map<String, ExitRuntime>,
+)
+
+data class StickyTickResult(
+    val assignments: Map<String, StickyAssignment>,
+    val runtime: Map<String, ExitRuntime>,
+    val events: List<BalancerTickEvent>,
+    val moved: Int,
+    val removed: Int,
+)
+
+/**
+ * Pure assignment engine: health with hysteresis, even placement, dead failover, step drain,
+ * and per-user move cooldown. Scoring uses live CPU, bandwidth, hop latency and assigned users.
+ */
+object StickyBalancer {
+    const val INITIAL = "initial"
+    const val FAILOVER = "failover"
+    const val DRAIN = "drain"
+    const val REBALANCE = "rebalance"
+    const val MANUAL = "manual"
+
+    fun tick(cfg: StickyBalancerConfig, input: StickyTickInput): StickyTickResult {
+        val now = input.now
+        val counts = input.exits.associate { it.id to 0 }.toMutableMap()
+        val liveUsers = input.users.associateBy { it.uuid }
+        val kept = input.assignments.filterKeys { it in liveUsers }.toMutableMap()
+        val removed = input.assignments.size - kept.size
+        kept.values.forEach { counts[it.exitId] = (counts[it.exitId] ?: 0) + 1 }
+
+        val runtime = linkedMapOf<String, ExitRuntime>()
+        for (exit in input.exits) {
+            val prev = input.runtime[exit.id] ?: ExitRuntime()
+            val scored = exit.copy(assignedUsers = counts[exit.id] ?: 0)
+            runtime[exit.id] = nextHealth(cfg, scored, prev, now)
+        }
+
+        val events = mutableListOf<BalancerTickEvent>()
+        var moved = 0
+        val byId = input.exits.associateBy { it.id }
+
+        fun scoreOf(id: String) = runtime[id]?.score ?: 1.0
+        fun healthOf(id: String) = runtime[id]?.health ?: ExitHealth.DEAD
+        fun refreshScore(id: String) {
+            val exit = byId[id] ?: return
+            val prev = runtime[id] ?: return
+            runtime[id] = prev.copy(score = loadScore(cfg, exit.copy(assignedUsers = counts[id] ?: 0), input.exits.size, liveUsers.size))
+        }
+        input.exits.forEach { refreshScore(it.id) }
+
+        fun targets(preferHealthy: Boolean, belowCeiling: Boolean): List<String> {
+            val healthy = input.exits.filter { healthOf(it.id) == ExitHealth.HEALTHY }.map { it.id }
+            val pool = when {
+                preferHealthy && healthy.isNotEmpty() -> healthy
+                else -> input.exits.filter { healthOf(it.id) != ExitHealth.DEAD }.map { it.id }.ifEmpty { input.exits.map { it.id } }
+            }
+            val capped = if (belowCeiling) pool.filter { scoreOf(it) < cfg.safeLoadCeiling } else pool
+            return (if (capped.isNotEmpty()) capped else if (belowCeiling) emptyList() else pool)
+                .sortedWith(compareBy<String> { scoreOf(it) }.thenBy { it })
+        }
+
+        fun place(uuid: String, exitId: String, reason: String, previous: StickyAssignment?) {
+            val tag = byId[exitId]?.outboundTag ?: (XrayBalancer.PREFIX + exitId)
+            val assignedAt = previous?.assignedAt ?: now
+            kept[uuid] = StickyAssignment(uuid, exitId, tag, assignedAt, now, reason)
+            if (previous != null) counts[previous.exitId] = ((counts[previous.exitId] ?: 1) - 1).coerceAtLeast(0)
+            counts[exitId] = (counts[exitId] ?: 0) + 1
+            if (previous != null) refreshScore(previous.exitId)
+            refreshScore(exitId)
+        }
+
+        // Dead or missing exits: move every assigned user, ignoring the per-user cooldown.
+        val known = input.exits.map { it.id }.toSet()
+        val deadIds = input.exits.filter { healthOf(it.id) == ExitHealth.DEAD }.map { it.id }.toSet() +
+            kept.values.map { it.exitId }.filter { it !in known }
+        for (exitId in deadIds.sorted()) {
+            val victims = kept.values.filter { it.exitId == exitId }.map { it.userUuid }.sorted()
+            if (victims.isEmpty()) continue
+            var n = 0
+            for (uuid in victims) {
+                val dest = targets(preferHealthy = true, belowCeiling = false).firstOrNull { it != exitId } ?: continue
+                place(uuid, dest, FAILOVER, kept[uuid])
+                n++
+                moved++
+            }
+            if (n > 0) events += BalancerTickEvent(FAILOVER, exitId, n, "moved $n users off a dead exit")
+        }
+
+        // New users: lowest load among healthy exits, updating the running count after each placement.
+        val unassigned = liveUsers.keys.filter { it !in kept }.sorted()
+        var placed = 0
+        for (uuid in unassigned) {
+            val dest = targets(preferHealthy = true, belowCeiling = false).firstOrNull() ?: continue
+            place(uuid, dest, INITIAL, null)
+            placed++
+        }
+        if (placed > 0) events += BalancerTickEvent(INITIAL, null, placed, "assigned $placed new users")
+
+        // Degraded exits: step drain after the per-exit cooldown, idle users first.
+        for (exit in input.exits.filter { healthOf(it.id) == ExitHealth.DEGRADED }) {
+            val prev = runtime[exit.id] ?: continue
+            val cooled = prev.lastDrainAt == null || Duration.between(prev.lastDrainAt, now).seconds >= cfg.drainCooldownSeconds
+            if (!cooled) continue
+            val assigned = kept.values.filter { it.exitId == exit.id }
+            // Initial placement does not start the bounce cooldown; drain, rebalance and failover do.
+            val movable = assigned.filter { a ->
+                a.moveReason == INITIAL || Duration.between(a.lastMovedAt, now).seconds >= cfg.userCooldownSeconds
+            }
+            if (movable.isEmpty()) continue
+            val batch = max(1, ceil(movable.size * cfg.drainFraction).toInt()).coerceAtMost(movable.size)
+            val ordered = movable.sortedWith(
+                compareBy<StickyAssignment> { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }
+                    .thenBy { it.userUuid },
+            )
+            var n = 0
+            for (a in ordered) {
+                if (n >= batch) break
+                val dest = targets(preferHealthy = true, belowCeiling = true).firstOrNull { it != exit.id } ?: break
+                place(a.userUuid, dest, DRAIN, a)
+                n++
+                moved++
+            }
+            if (n > 0) {
+                runtime[exit.id] = (runtime[exit.id] ?: prev).copy(lastDrainAt = now)
+                events += BalancerTickEvent(DRAIN, exit.id, n, "drained $n users from a degraded exit")
+            }
+        }
+
+        if (removed > 0) events += BalancerTickEvent("cleanup", null, removed, "removed $removed inactive users")
+        return StickyTickResult(kept, runtime, events, moved, removed)
+    }
+
+    internal fun instantDead(cfg: StickyBalancerConfig, exit: ExitSnapshot, now: Instant): Boolean {
+        if (!exit.active || exit.maintenance) return true
+        if (exit.status == "blocked" || exit.status == "maintenance") return true
+        val last = exit.lastReportAt ?: return true
+        if (Duration.between(last, now) > cfg.offlineAfter) return true
+        if (exit.sampleCount > 0 && exit.probeFailCount >= exit.sampleCount) return true
+        if ((exit.probeFailRate ?: 0.0) >= 1.0 && exit.sampleCount > 0) return true
+        return false
+    }
+
+    internal fun instantBad(cfg: StickyBalancerConfig, exit: ExitSnapshot): Boolean {
+        if ((exit.cpu ?: 0.0) >= cfg.cpuDegrade) return true
+        if ((exit.steal ?: 0.0) >= cfg.stealDegrade) return true
+        if ((exit.p90Ms ?: 0.0) >= cfg.p90DegradeMs) return true
+        if ((exit.probeFailRate ?: 0.0) >= cfg.probeFailDegrade) return true
+        if ((exit.retransPct ?: 0.0) >= cfg.retransDegradePct) return true
+        if ((exit.bandwidthBps ?: 0L) >= cfg.bandwidthDegradeBps) return true
+        return false
+    }
+
+    internal fun instantRecovered(cfg: StickyBalancerConfig, exit: ExitSnapshot): Boolean {
+        if ((exit.cpu ?: 0.0) > cfg.cpuRecover) return false
+        if ((exit.steal ?: 0.0) > cfg.stealRecover) return false
+        if ((exit.p90Ms ?: 0.0) > cfg.p90RecoverMs) return false
+        if ((exit.probeFailRate ?: 0.0) > cfg.probeFailRecover) return false
+        if ((exit.retransPct ?: 0.0) > cfg.retransRecoverPct) return false
+        if ((exit.bandwidthBps ?: 0L) > cfg.bandwidthRecoverBps) return false
+        return true
+    }
+
+    internal fun loadScore(cfg: StickyBalancerConfig, exit: ExitSnapshot, exitCount: Int, userCount: Int): Double {
+        val cpu = (exit.cpu ?: 0.0).coerceIn(0.0, 1.0)
+        val bw = min(1.0, (exit.bandwidthBps ?: 0L).toDouble() / cfg.bandwidthDegradeBps.coerceAtLeast(1).toDouble())
+        val lat = min(1.0, (exit.p90Ms ?: 0.0) / 400.0)
+        val fair = max(1.0, userCount.toDouble() / exitCount.coerceAtLeast(1))
+        val users = min(1.5, exit.assignedUsers / fair)
+        return 0.30 * cpu + 0.30 * bw + 0.20 * lat + 0.20 * users
+    }
+
+    private fun nextHealth(cfg: StickyBalancerConfig, exit: ExitSnapshot, prev: ExitRuntime, now: Instant): ExitRuntime {
+        val score = loadScore(cfg, exit, 1, max(1, exit.assignedUsers))
+        if (instantDead(cfg, exit, now)) {
+            return prev.copy(health = ExitHealth.DEAD, degradeTicks = 0, recoverTicks = 0, score = score)
+        }
+        val bad = instantBad(cfg, exit)
+        val recovered = instantRecovered(cfg, exit)
+        return when (prev.health) {
+            ExitHealth.DEAD, ExitHealth.HEALTHY -> {
+                val ticks = if (bad) prev.degradeTicks + 1 else 0
+                if (ticks >= cfg.degradeTicks) prev.copy(health = ExitHealth.DEGRADED, degradeTicks = ticks, recoverTicks = 0, score = score)
+                else prev.copy(health = ExitHealth.HEALTHY, degradeTicks = ticks, recoverTicks = 0, score = score)
+            }
+            ExitHealth.DEGRADED -> {
+                val ticks = if (recovered) prev.recoverTicks + 1 else 0
+                if (ticks >= cfg.recoverTicks) prev.copy(health = ExitHealth.HEALTHY, degradeTicks = 0, recoverTicks = ticks, score = score)
+                else prev.copy(health = ExitHealth.DEGRADED, degradeTicks = if (bad) prev.degradeTicks + 1 else prev.degradeTicks, recoverTicks = ticks, score = score)
+            }
+        }
+    }
+}
+
+/** Builds the Xray routing payload the entry agent applies with `xray api adrules` (replace mode). */
+object XrayStickyRouting {
+    const val PIN_PREFIX = "pin-"
+    const val RULE_PREFIX = "sticky-"
+
+    data class ExitRoute(val outboundTag: String, val backupTags: List<String>, val users: List<String>)
+
+    fun pinTag(outboundTag: String) = PIN_PREFIX + outboundTag.removePrefix(XrayBalancer.PREFIX)
+
+    fun build(
+        staticConfig: JsonObject,
+        inboundTags: List<String>,
+        exits: List<ExitRoute>,
+        defaultBalancerTag: String,
+    ): JsonObject {
+        val routing = staticConfig["routing"] as? JsonObject ?: JsonObject(emptyMap())
+        val staticRules = (routing["rules"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            .filter { rule ->
+                val tag = rule["ruleTag"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                tag.isEmpty() || !tag.startsWith(RULE_PREFIX)
+            }
+            .filterNot { rule ->
+                // Drop the previous catch-all to the default balancer; sticky rules replace it.
+                rule["balancerTag"]?.jsonPrimitive?.contentOrNull == defaultBalancerTag &&
+                    rule["user"] == null &&
+                    (rule["inboundTag"] as? JsonArray)?.isNotEmpty() == true
+            }
+        val staticBalancers = (routing["balancers"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            .filter { it["tag"]?.jsonPrimitive?.contentOrNull?.startsWith(PIN_PREFIX) != true }
+        return buildJsonObject {
+            putJsonObject("routing") {
+                putJsonArray("balancers") {
+                    staticBalancers.forEach { add(it) }
+                    for (e in exits) addJsonObject {
+                        put("tag", pinTag(e.outboundTag))
+                        putJsonArray("selector") { add(e.outboundTag) }
+                        putJsonObject("strategy") { put("type", "random") }
+                        val fallback = e.backupTags.firstOrNull() ?: e.outboundTag
+                        put("fallbackTag", fallback)
+                    }
+                }
+                putJsonArray("rules") {
+                    staticRules.forEach { add(it) }
+                    for (e in exits) {
+                        if (e.users.isEmpty()) continue
+                        addJsonObject {
+                            put("type", "field")
+                            put("ruleTag", RULE_PREFIX + e.outboundTag.removePrefix(XrayBalancer.PREFIX))
+                            putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
+                            putJsonArray("user") { e.users.forEach { add(it) } }
+                            put("balancerTag", pinTag(e.outboundTag))
+                        }
+                    }
+                    addJsonObject {
+                        put("type", "field")
+                        put("ruleTag", RULE_PREFIX + "fallback")
+                        putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
+                        put("balancerTag", defaultBalancerTag)
+                    }
+                }
+            }
+        }
+    }
+
+    fun validate(payload: JsonObject): Boolean {
+        val routing = payload["routing"] as? JsonObject ?: return false
+        val rules = routing["rules"] as? JsonArray ?: return false
+        val balancers = routing["balancers"] as? JsonArray ?: return false
+        if (rules.isEmpty()) return false
+        val tags = balancers.mapNotNull { (it as? JsonObject)?.get("tag")?.jsonPrimitive?.contentOrNull }.toSet()
+        for (rule in rules) {
+            val o = rule as? JsonObject ?: return false
+            if (o["type"]?.jsonPrimitive?.contentOrNull != "field") return false
+            val balancer = o["balancerTag"]?.jsonPrimitive?.contentOrNull
+            val outbound = o["outboundTag"]?.jsonPrimitive?.contentOrNull
+            if (balancer == null && outbound == null) return false
+            if (balancer != null && balancer.startsWith(PIN_PREFIX) && balancer !in tags) return false
+        }
+        return true
+    }
+}

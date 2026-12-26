@@ -55,6 +55,10 @@ data class TopologyNode(
     val serverIds: List<String> = emptyList(),
     /** Server id the user list should filter by. A cascade exit with no direct tunnels uses its feeding balancer. */
     val filterServerId: String? = null,
+    /** Sticky assignment count on this exit, when sticky balancing is on. */
+    val stickyAssigned: Int? = null,
+    /** healthy, draining or dead, when sticky balancing is on. */
+    val stickyHealth: String? = null,
 )
 
 @Serializable
@@ -95,6 +99,8 @@ data class TopologyRes(
     val incidents: List<TopologyIncident>,
     val hostkeyConfigured: Boolean = false,
     val inactive: List<TopologyInactive> = emptyList(),
+    /** Sticky assignment counts, exit health and recent drain or failover events. */
+    val sticky: TopologySticky? = null,
 )
 
 /**
@@ -107,6 +113,7 @@ class NetworkTopology(
     private val overview: ServersOverview,
     private val hostkey: HostkeyClient,
     private val blocklists: Blocklists,
+    private val sticky: StickyBalancerService? = null,
     private val ping: suspend (String, Int) -> Double? = { host, port -> tcpPing(ctx.cfg.mode, host, port) },
 ) {
     suspend fun get(lang: dev.jaganet.api.i18n.Lang): TopologyRes {
@@ -236,6 +243,23 @@ class NetworkTopology(
             if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
         }
 
+        val stickyView = sticky?.topology(lang)
+        if (stickyView != null && stickyView.enabled) {
+            val byExit = stickyView.exits.groupBy { it.exitId }
+            for (i in nodesOut.indices) {
+                val node = nodesOut[i]
+                if (node.role != "exit") continue
+                val rows = byExit[node.id].orEmpty()
+                if (rows.isEmpty()) continue
+                val health = when {
+                    rows.any { it.health == "dead" } -> "dead"
+                    rows.any { it.health == "draining" } -> "draining"
+                    else -> "healthy"
+                }
+                nodesOut[i] = node.copy(stickyAssigned = rows.sumOf { it.assigned }, stickyHealth = health)
+            }
+        }
+
         val incidentNodes = live + entryRows
         return TopologyRes(
             now = now.toString(),
@@ -248,6 +272,7 @@ class NetworkTopology(
             },
             hostkeyConfigured = hostkey.enabled,
             inactive = inactive + unused,
+            sticky = stickyView,
         )
     }
 

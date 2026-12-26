@@ -147,12 +147,14 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     )
     /** Per-node RTT samples, incident detection and latency alerts. */
     val latency = dev.jaganet.server.monitor.LatencyMonitor(ctx, sinks = { alertSinks() }).also { nodes.latency = it }
+    /** Sticky per-user exit assignments for cascade entries. */
+    val sticky = dev.jaganet.server.services.StickyBalancerService(ctx).also { nodes.sticky = it }
     /** The owner's status page in one answer (GET /admin/servers/overview). */
     val serversOverview = dev.jaganet.server.services.ServersOverview(ctx, nodes, monitor, latency)
     /** Optional hosting inventory for the topology view. Unset key = empty answers. */
     val hostkey = dev.jaganet.server.services.HostkeyClient(ctx)
     /** Live network graph for the admin topology view. */
-    val topology = dev.jaganet.server.services.NetworkTopology(ctx, nodes, serversOverview, hostkey, blocklists)
+    val topology = dev.jaganet.server.services.NetworkTopology(ctx, nodes, serversOverview, hostkey, blocklists, sticky)
 }
 
 @Serializable

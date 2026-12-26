@@ -84,6 +84,8 @@ data class Config(
     val hostkeyApiUrl: String = "https://invapi.hostkey.ru",
     /** HOSTKEY_CACHE_SECONDS: in-memory TTL for hoster answers, 60 to 120. */
     val hostkeyCacheSeconds: Int = 90,
+    /** Sticky per-user exit assignments on cascade entries. Off when VLESS_BALANCER is off or STICKY_BALANCER_ENABLED=0. */
+    val sticky: dev.jaganet.server.services.StickyBalancerConfig = dev.jaganet.server.services.StickyBalancerConfig(),
 ) {
     companion object {
         fun load(env: Map<String, String> = System.getenv()): Config {
@@ -139,6 +141,7 @@ data class Config(
                 hostkeyApiKey = env["HOSTKEY_API_KEY"]?.trim()?.takeIf { it.isNotBlank() },
                 hostkeyApiUrl = env["HOSTKEY_API_URL"]?.trim()?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: "https://invapi.hostkey.ru",
                 hostkeyCacheSeconds = num("HOSTKEY_CACHE_SECONDS", 90).toInt().coerceIn(60, 120),
+                sticky = dev.jaganet.server.services.StickyBalancerConfig.load(env, env["VLESS_BALANCER"] == "1"),
                 // Platega only with its merchant id and secret; without them selling stays off (never a fallback to test).
                 paymentProvider = when {
                     provider == dev.jaganet.server.services.PlategaProvider.ID -> provider.takeIf { platega != null }

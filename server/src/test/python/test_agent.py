@@ -144,6 +144,14 @@ class FakeXray:
             return "{}\n\n"
         return json.dumps({"stat": stat}, indent=4) + "\n\n"
 
+    def do_adrules(self, args):
+        path = args[-1]
+        with open(path) as f:
+            self.last_rules = json.load(f)
+        if getattr(self, "adrules_fail", False):
+            return 1, "failed to add routing rule\n"
+        return "{}\n"
+
 
 VLESS_ENV = {"JAGANET_URL": "https://panel.example.com/", "NODE_TOKEN": "t" * 30, "PROTOCOL": "vless",
              "XRAY_BIN": "/usr/local/bin/xray", "XRAY_API": "127.0.0.1:10085", "XRAY_INBOUNDS": "vision,xhttp", "WAN_IF": "eth0"}
@@ -267,7 +275,7 @@ class VlessAgentTest(unittest.TestCase):
     def test_report_says_the_agent_version(self):
         with mock.patch.object(self.agent, "system", return_value=({"cpu": 0.1}, (1, 1))), mock.patch.object(self.agent, "api") as api:
             self.agent.report_once(None)
-        self.assertEqual("5", api.call_args[0][2]["system"]["agent"])
+        self.assertEqual("6", api.call_args[0][2]["system"]["agent"])
         self.assertNotIn("balancer", api.call_args[0][2], "no balancer named: nothing about it in the report")
         self.assertFalse(any(c[0] == "bi" for c in self.xray.calls))
 
@@ -313,8 +321,73 @@ class VlessAgentTest(unittest.TestCase):
             self.assertEqual({"ok": True}, self.agent.api("GET", "/v1/node/peers"))
         req = seen["req"]
         self.assertEqual("https://panel.example.com/v1/node/peers", req.full_url)
-        self.assertEqual("BoopNodeAgent/5", req.get_header("User-agent"))
+        self.assertEqual("BoopNodeAgent/6", req.get_header("User-agent"))
         self.assertEqual("Bearer " + "t" * 30, req.get_header("Authorization"))
+
+    def test_sticky_payload_keeps_static_rules_and_pin_fallbacks(self):
+        config = {
+            "routing": {
+                "balancers": [{"tag": "boop-exits", "selector": ["boop-exit-"], "strategy": {"type": "leastPing"}, "fallbackTag": "boop-exit-a"}],
+                "rules": [
+                    {"type": "field", "ruleTag": "api", "inboundTag": ["api"], "outboundTag": "api"},
+                    {"type": "field", "inboundTag": ["vision"], "balancerTag": "boop-exits"},
+                ],
+            }
+        }
+        routing = {
+            "revision": "3",
+            "mode": "sticky",
+            "defaultBalancerTag": "boop-exits",
+            "exits": [
+                {"outboundTag": "boop-exit-a", "backupTags": ["boop-exit-b"], "users": [U1]},
+                {"outboundTag": "boop-exit-b", "backupTags": ["boop-exit-a"], "users": [U2]},
+            ],
+        }
+        payload = self.agent.build_sticky_routing(routing, config, ["vision"])
+        self.assertTrue(self.agent.validate_sticky_routing(payload))
+        rules = payload["routing"]["rules"]
+        self.assertEqual("api", rules[0]["ruleTag"])
+        self.assertTrue(any(r.get("balancerTag") == "pin-a" and r.get("user") == [U1] for r in rules))
+        self.assertEqual("boop-exits", rules[-1]["balancerTag"])
+        pins = [b for b in payload["routing"]["balancers"] if b["tag"].startswith("pin-")]
+        self.assertEqual("boop-exit-b", next(b["fallbackTag"] for b in pins if b["tag"] == "pin-a"))
+
+    def test_sticky_apply_replaces_rules_only_when_revision_changes(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "config.json")
+        with open(path, "w") as f:
+            json.dump({"routing": {"rules": [{"type": "field", "ruleTag": "api", "inboundTag": ["api"], "outboundTag": "api"}], "balancers": []}}, f)
+        self.agent.XRAY_CONFIG = path
+        routing = {"revision": "1", "mode": "sticky", "defaultBalancerTag": "boop-exits",
+                   "exits": [{"outboundTag": "boop-exit-a", "backupTags": ["boop-exit-b"], "users": [U1]}]}
+        with mock.patch.object(self.agent, "xray_identity", return_value=11):
+            self.agent.STICKY.apply({"exitRouting": routing}, ["vision"])
+            self.assertEqual("1", self.agent.STICKY.applied)
+            calls = [c for c in self.xray.calls if c[0] == "adrules"]
+            self.assertEqual(1, len(calls))
+            self.agent.STICKY.apply({"exitRouting": routing}, ["vision"])
+            self.assertEqual(1, len([c for c in self.xray.calls if c[0] == "adrules"]))
+        with mock.patch.object(self.agent, "xray_identity", return_value=12):
+            self.agent.STICKY.apply({"exitRouting": routing}, ["vision"])
+        self.assertEqual(2, len([c for c in self.xray.calls if c[0] == "adrules"]))
+
+    def test_sticky_apply_leaves_routing_intact_on_api_error(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "config.json")
+        with open(path, "w") as f:
+            json.dump({"routing": {"rules": [], "balancers": []}}, f)
+        self.agent.XRAY_CONFIG = path
+        self.xray.adrules_fail = True
+        routing = {"revision": "9", "mode": "sticky", "exits": [{"outboundTag": "boop-exit-a", "backupTags": [], "users": [U1]}]}
+        with mock.patch.object(self.agent, "xray_identity", return_value=1), mock.patch.object(self.agent, "log"):
+            self.agent.STICKY.apply({"exitRouting": routing}, ["vision"])
+        self.assertIsNone(self.agent.STICKY.applied)
+
+    def test_report_includes_applied_routing_revision(self):
+        self.agent.STICKY.applied = "4"
+        with mock.patch.object(self.agent, "system", return_value=({"cpu": 0.1}, (1, 1))), mock.patch.object(self.agent, "api") as api:
+            self.agent.report_once(None)
+        self.assertEqual("4", api.call_args[0][2]["routingRevision"])
 
 
 class AwgAgentTest(unittest.TestCase):
@@ -353,7 +426,7 @@ class AwgAgentTest(unittest.TestCase):
         self.assertEqual("amneziawg", body["protocol"])
         self.assertEqual([{"publicKey": "KEY1=", "rx": 10, "tx": 20, "lastHandshake": 1700000000, "torrentRx": 0, "torrentTx": 0,
                            "endpoint": "1.2.3.4"}], body["peers"])
-        self.assertEqual("5", body["system"]["agent"])
+        self.assertEqual("6", body["system"]["agent"])
         self.assertNotIn("balancer", body)
 
     def test_endpoint_ip(self):

@@ -3228,6 +3228,18 @@ export interface components {
             balancer?: string;
             ipLimitMode?: string;
             ipBlocks: string[];
+            exitRouting?: components["schemas"]["NodeExitRouting"];
+        };
+        NodeExitRoute: {
+            outboundTag: string;
+            backupTags: string[];
+            users: string[];
+        };
+        NodeExitRouting: {
+            revision: string;
+            mode: string;
+            exits: components["schemas"]["NodeExitRoute"][];
+            defaultBalancerTag: string;
         };
         NodePoint: {
             ts: string;
@@ -3264,6 +3276,7 @@ export interface components {
             system?: components["schemas"]["NodeSystem"];
             balancer?: components["schemas"]["NodeBalancerReport"] | null;
             latency?: components["schemas"]["NodeLatencyReport"] | null;
+            routingRevision?: string | null;
         };
         NodeReq: {
             name: string;
@@ -3871,6 +3884,31 @@ export interface components {
             hosting?: components["schemas"]["HostingInfo"];
             serverIds: string[];
             filterServerId?: string;
+            /** Format: int32 */
+            stickyAssigned?: number;
+            stickyHealth?: string;
+        };
+        TopologySticky: {
+            enabled: boolean;
+            exits: components["schemas"]["TopologyStickyExit"][];
+            recent: components["schemas"]["TopologyStickyEvent"][];
+        };
+        TopologyStickyEvent: {
+            ts: string;
+            kind: string;
+            entryId: string;
+            exitId?: string;
+            /** Format: int32 */
+            userCount: number;
+            message: string;
+        };
+        TopologyStickyExit: {
+            entryId: string;
+            exitId: string;
+            outboundTag: string;
+            /** Format: int32 */
+            assigned: number;
+            health: string;
         };
         TopologyRes: {
             now: string;
@@ -3880,6 +3918,7 @@ export interface components {
             incidents: components["schemas"]["TopologyIncident"][];
             hostkeyConfigured: boolean;
             inactive: components["schemas"]["TopologyInactive"][];
+            sticky?: components["schemas"]["TopologySticky"];
         };
         TopReferrer: {
             email: string;

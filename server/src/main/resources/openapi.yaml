@@ -3719,8 +3719,32 @@ components:
         ipBlocks:
           type: array
           items: {type: string}
+        exitRouting: {$ref: '#/components/schemas/NodeExitRouting'}
       required: [version, protocol, iface, peers, inbounds, ipBlocks]
       x-kotlin: dev.jaganet.server.services.NodePeersRes
+    NodeExitRoute:
+      type: object
+      properties:
+        outboundTag: {type: string}
+        backupTags:
+          type: array
+          items: {type: string}
+        users:
+          type: array
+          items: {type: string}
+      required: [outboundTag, backupTags, users]
+      x-kotlin: dev.jaganet.server.services.NodeExitRoute
+    NodeExitRouting:
+      type: object
+      properties:
+        revision: {type: string}
+        mode: {type: string}
+        exits:
+          type: array
+          items: {$ref: '#/components/schemas/NodeExitRoute'}
+        defaultBalancerTag: {type: string}
+      required: [revision, mode, exits, defaultBalancerTag]
+      x-kotlin: dev.jaganet.server.services.NodeExitRouting
     NodePoint:
       type: object
       properties:
@@ -3770,6 +3794,7 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/NodeLatencyReport'}
           - {type: 'null'}
+        routingRevision: {type: [string, 'null']}
       required: [protocol, peers]
       x-kotlin: dev.jaganet.server.services.NodeReportReq
     NodeReq:
@@ -4516,8 +4541,43 @@ components:
           type: array
           items: {type: string}
         filterServerId: {type: string}
+        stickyAssigned: {type: integer, format: int32}
+        stickyHealth: {type: string}
       required: [id, role, name, health, serverIds]
       x-kotlin: dev.jaganet.server.services.TopologyNode
+    TopologySticky:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        exits:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyStickyExit'}
+        recent:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyStickyEvent'}
+      required: [enabled, exits, recent]
+      x-kotlin: dev.jaganet.server.services.TopologySticky
+    TopologyStickyEvent:
+      type: object
+      properties:
+        ts: {type: string}
+        kind: {type: string}
+        entryId: {type: string}
+        exitId: {type: string}
+        userCount: {type: integer, format: int32}
+        message: {type: string}
+      required: [ts, kind, entryId, userCount, message]
+      x-kotlin: dev.jaganet.server.services.TopologyStickyEvent
+    TopologyStickyExit:
+      type: object
+      properties:
+        entryId: {type: string}
+        exitId: {type: string}
+        outboundTag: {type: string}
+        assigned: {type: integer, format: int32}
+        health: {type: string}
+      required: [entryId, exitId, outboundTag, assigned, health]
+      x-kotlin: dev.jaganet.server.services.TopologyStickyExit
     TopologyRes:
       type: object
       properties:
@@ -4536,6 +4596,7 @@ components:
         inactive:
           type: array
           items: {$ref: '#/components/schemas/TopologyInactive'}
+        sticky: {$ref: '#/components/schemas/TopologySticky'}
       required: [now, entry, nodes, edges, incidents, hostkeyConfigured, inactive]
       x-kotlin: dev.jaganet.server.services.TopologyRes
     TopReferrer:

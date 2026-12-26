@@ -119,5 +119,13 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
                 runCatching { services.traffic.collect() }.onFailure { log.error("traffic collection failed", it) }
             }
         }
+        if (ctx.cfg.sticky.enabled) launch {
+            val every = ctx.cfg.sticky.intervalSeconds * 1000L
+            delay(every)
+            while (true) {
+                runCatching { services.sticky.tick() }.onFailure { log.error("sticky balancer failed", it) }
+                delay(every)
+            }
+        }
     }.start(wait = wait)
 }
