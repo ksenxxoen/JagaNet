@@ -426,6 +426,28 @@ class VlessAgentTest(unittest.TestCase):
         with mock.patch.object(self.agent.subprocess, "run", run):
             self.assertEqual(4242, self.agent.xray_identity())
 
+    def test_balancer_exits_are_only_the_target_balancer_pool(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "config.json")
+        with open(path, "w") as f:
+            json.dump({
+                "outbounds": [
+                    {"tag": "direct"}, {"tag": "boop-block"},
+                    {"tag": "boop-exit-a"}, {"tag": "boop-exit-b"},
+                    {"tag": "other-exit-z"},
+                ],
+                "routing": {"balancers": [
+                    {"tag": "boop-exits", "selector": ["boop-exit-"]},
+                    {"tag": "other-pool", "selector": ["other-exit-"]},
+                ]},
+            }, f)
+        self.agent.XRAY_CONFIG = path
+        self.agent.XRAY_STICKY_TARGET_BALANCER = "boop-exits"
+        self.agent.BALANCER.tag = "boop-exits"
+        self.assertEqual(["boop-exit-a", "boop-exit-b"], self.agent.balancer_outbound_tags())
+        self.assertNotIn("direct", self.agent.balancer_outbound_tags())
+        self.assertNotIn("other-exit-z", self.agent.balancer_outbound_tags())
+
     def test_balancer_report_keeps_connections_when_present(self):
         self.xray.balancers = {"boop-exits": {"selected": ["boop-exit-a"], "override": ""}}
         raw = json.dumps({"balancer": {"principleTarget": {"tag": ["boop-exit-a"]}, "connections": {"boop-exit-a": 3}}})

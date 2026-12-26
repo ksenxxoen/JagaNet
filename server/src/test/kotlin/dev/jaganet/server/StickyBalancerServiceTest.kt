@@ -158,7 +158,7 @@ class StickyBalancerServiceTest {
         services.nodes.update(legacy, NodeReq("exit-legacy", "City", "ZZ", maxPeers = 100, protocol = "vless", vless = settings("exit-legacy.example.com"), cascadeRole = "exit", active = false))
         repeat(6) { signIn("disc$it@example.com") }
         services.vlessKeys.sync()
-        val tags = listOf("exit-pool-a", "exit-pool-b", "exit-unlisted")
+        val tags = listOf("boop-exit-pool-a", "boop-exit-pool-b", "boop-exit-unlisted")
         reportHealthy(entryToken, exits = tags, stealPct = 0.5)
         reportHealthy(tokenA)
         reportHealthy(tokenB)
@@ -172,7 +172,7 @@ class StickyBalancerServiceTest {
         assertTrue(assigned.isNotEmpty())
         assertTrue(assigned.all { it.first in tags })
         assertTrue(assigned.none { it.first == XrayBalancer.PREFIX + liveA || it.first == XrayBalancer.PREFIX + legacy })
-        assertTrue(state.any { it.first == "exit-unlisted" && it.second == null })
+        assertTrue(state.any { it.first == "boop-exit-unlisted" && it.second == null })
         assertTrue(state.none { it.first == XrayBalancer.PREFIX + legacy })
         val routing = services.nodes.peers(entryToken, null).exitRouting
         assertNotNull(routing)
@@ -185,7 +185,7 @@ class StickyBalancerServiceTest {
         val (_, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
         signIn("steal@example.com")
         services.vlessKeys.sync()
-        val tags = listOf("exit-pool-a", "exit-pool-b")
+        val tags = listOf("boop-exit-pool-a", "boop-exit-pool-b")
         repeat(3) {
             clock = clock.plusSeconds(60)
             reportHealthy(entryToken, exits = tags, stealPct = 0.5)
@@ -217,5 +217,75 @@ class StickyBalancerServiceTest {
         val g = Protocols.json.decodeFromString(TopologyRes.serializer(), res.bodyAsText())
         assertEquals(latest, g.sticky!!.revisions.single().latest)
         assertEquals(latest, g.sticky!!.revisions.single().applied)
+    }
+
+    @Test fun `balancerExits and latency targets never add direct block or unused tags`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (_, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (_, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        repeat(4) { signIn("pool$it@example.com") }
+        services.vlessKeys.sync()
+        val pool = listOf("boop-exit-pool-a", "boop-exit-pool-b")
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.2, steal = 0.02, uptime = 100, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = pool.take(1), exits = pool, selector = pool),
+                latency = NodeLatencyReport(
+                    legs = listOf(
+                        NodeLatencyLeg("entry_to_exit", "direct", p90Ms = 10.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", "boop-block", p90Ms = 10.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", "boop-exit-legacy", p90Ms = 10.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", pool[0], p90Ms = 40.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", pool[1], p90Ms = 40.0, sampleCount = 8),
+                    ),
+                    host = NodeLatencyHost(
+                        cpuStealPct = 0.5,
+                        balancerExits = mapOf(
+                            "direct" to 9_000_000L,
+                            "block" to 1L,
+                            "boop-block" to 1L,
+                            "boop-exit-legacy" to 50L,
+                            pool[0] to 120_000L,
+                            pool[1] to 120_000L,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        reportHealthy(tokenA)
+        reportHealthy(tokenB)
+        services.sticky.tick()
+        val tags = ctx.db.run { it.query("SELECT DISTINCT exit_outbound_tag FROM user_exit_assignments").map { it.str("exit_outbound_tag") } }
+        assertTrue(tags.isNotEmpty())
+        assertTrue(tags.all { it in pool })
+        assertTrue(tags.none { it in setOf("direct", "block", "boop-block", "boop-exit-legacy") })
+    }
+
+    @Test fun `an entry with no reported balancer pool creates no assignments`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        vless("exit-a", "exit-a.example.com", "exit")
+        vless("exit-b", "exit-b.example.com", "exit")
+        signIn("nopool@example.com")
+        services.vlessKeys.sync()
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.2, steal = 0.02, uptime = 100, agent = "5"),
+                latency = NodeLatencyReport(
+                    legs = listOf(
+                        NodeLatencyLeg("entry_to_exit", "direct", sampleCount = 4),
+                        NodeLatencyLeg("entry_to_exit", "boop-block", sampleCount = 4),
+                    ),
+                    host = NodeLatencyHost(balancerExits = mapOf("direct" to 10L, "block" to 1L, "boop-block" to 1L)),
+                ),
+            ),
+        )
+        services.sticky.tick()
+        val n = ctx.db.run { it.one("SELECT count(*)::int AS n FROM user_exit_assignments")!!.int("n") }
+        assertEquals(0, n)
+        assertNull(services.nodes.peers(entryToken, null).exitRouting)
     }
 }

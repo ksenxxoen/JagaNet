@@ -220,30 +220,15 @@ class StickyBalancerService(private val ctx: Ctx) {
         return Loaded(StickyTickInput(now, users, exits, assignments, runtime), exits)
     }
 
-    /** Active outbound tags of this entry's balancer. Inactive cascade_role = exit rows are ignored. */
+    /**
+     * Candidate exits come only from STICKY_BALANCER_EXITS or the entry's reported balancer pool.
+     * Latency targets and host.balancerExits are telemetry lookups, never a source of new tags.
+     */
     internal fun discoverTags(sql: Sql, entry: Row): List<String> {
-        val tags = linkedSetOf<String>()
-        val report = storedReport(entry)
-        report?.balancer?.let { b ->
-            tags += b.exits
-            tags += b.selector
-            tags += b.selected
-            b.override?.let { tags += it }
-        }
-        val latest = sql.one(
-            "SELECT meta_json FROM node_latency_samples WHERE node_id=? ORDER BY ts DESC LIMIT 1",
-            entry.str("id"),
-        )
-        val host = latest?.jsonOrNull("meta_json")?.get("host") as? JsonObject
-        val exits = host?.get("balancerExits") as? JsonObject
-        exits?.keys?.forEach { tags += it }
-        sql.query(
-            """SELECT DISTINCT target FROM node_latency_samples
-               WHERE node_id=? AND leg='entry_to_exit' AND ts >= ? AND target <> ''""",
-            entry.str("id"), ctx.now().minus(Duration.ofMinutes(15)),
-        ).forEach { tags += it.str("target") }
-        tags += cfg.exitTags
-        return tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val configured = cfg.exitTags.map { it.trim() }.filter { it.isNotEmpty() }
+        val reported = storedReport(entry)?.balancer?.let { b -> (b.exits + b.selector).map { it.trim() }.filter { it.isNotEmpty() } }.orEmpty()
+        val source = if (configured.isNotEmpty()) configured else reported
+        return source.distinct().filter { allowedExitTag(it, configured.isNotEmpty()) }
     }
 
     private fun snapshotOf(sql: Sql, entry: Row, tag: String, servers: List<Row>, now: Instant, assigned: Int): ExitSnapshot {
@@ -395,6 +380,14 @@ class StickyBalancerService(private val ctx: Ctx) {
     }
 
     companion object {
+        private val RESERVED_TAGS = setOf("direct", "block", "boop-block", "api")
+
+        fun allowedExitTag(tag: String, explicit: Boolean): Boolean {
+            val t = tag.trim()
+            if (t.isEmpty() || t.lowercase() in RESERVED_TAGS) return false
+            return explicit || t.startsWith(XrayBalancer.PREFIX)
+        }
+
         /** NodeSystem.steal is a 0..1 fraction; latency cpuStealPct is already 0..100. */
         fun stealPercent(systemSteal: Double?, samplePct: Double?): Double? {
             if (samplePct != null) return samplePct

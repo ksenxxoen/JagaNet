@@ -393,26 +393,34 @@ class Balancer:
         return out
 
 
+RESERVED_OUTBOUNDS = {"direct", "block", "boop-block", "api"}
+
+
+def target_balancer_tag():
+    """The one balancer whose selector is the exit pool. Never a union of every balancer."""
+    return XRAY_STICKY_TARGET_BALANCER or ENV.get("XRAY_BALANCER", "").strip() or BALANCER.tag or "boop-exits"
+
+
 def balancer_outbound_tags():
-    """Outbound tags of the local balancer pool, from config.json."""
+    """Outbound tags of the target balancer only, resolved against config.json outbounds."""
     config = load_xray_config()
     if not config:
         return []
-    tags = []
+    want = target_balancer_tag()
     selector = []
     routing = config.get("routing") or {}
-    want = BALANCER.tag or XRAY_STICKY_TARGET_BALANCER
     for b in routing.get("balancers") or []:
-        if not isinstance(b, dict):
-            continue
-        if want and b.get("tag") != want:
-            continue
-        selector.extend([s for s in (b.get("selector") or []) if isinstance(s, str)])
+        if isinstance(b, dict) and b.get("tag") == want:
+            selector.extend([s for s in (b.get("selector") or []) if isinstance(s, str) and s])
+            break
+    if not selector:
+        return []
+    tags = []
     for ob in config.get("outbounds") or []:
         tag = (ob or {}).get("tag") if isinstance(ob, dict) else None
-        if not tag:
+        if not tag or tag in RESERVED_OUTBOUNDS:
             continue
-        if not selector or any(tag == s or tag.startswith(s) for s in selector):
+        if any(tag == s or tag.startswith(s) for s in selector):
             tags.append(tag)
     return tags
 
