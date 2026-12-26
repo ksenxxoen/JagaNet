@@ -245,11 +245,10 @@ class NetworkTopology(
 
         val stickyView = sticky?.topology(lang)
         if (stickyView != null && stickyView.enabled) {
-            val byExit = stickyView.exits.groupBy { it.exitId }
             for (i in nodesOut.indices) {
                 val node = nodesOut[i]
                 if (node.role != "exit") continue
-                val rows = byExit[node.id].orEmpty()
+                val rows = stickyView.exits.filter { stickyMatches(node, it) }
                 if (rows.isEmpty()) continue
                 val health = when {
                     rows.any { it.health == "dead" } -> "dead"
@@ -654,6 +653,16 @@ class NetworkTopology(
         internal fun hopPing(from: Double?, to: Double?): Double? = when {
             from != null && to != null -> (to - from).coerceAtLeast(0.0)
             else -> to ?: from
+        }
+
+        internal fun stickyMatches(node: TopologyNode, row: TopologyStickyExit): Boolean {
+            if (node.id == row.exitId || node.id == row.outboundTag) return true
+            val tag = row.outboundTag.lowercase()
+            val bare = tag.removePrefix(XrayBalancer.PREFIX)
+            if (node.id.equals(bare, true) || node.id.equals("exit-$bare", true)) return true
+            val dashed = dashedIp(row.outboundTag) ?: dashedIp(node.id)
+            if (dashed != null && (node.id.contains(dashed) || tag.contains(dashed) || tag.contains(dashed.replace('.', '-')))) return true
+            return node.name.equals(row.outboundTag, true) || node.filterServerId == row.exitId
         }
 
         internal fun tokenMatches(token: String, exit: AdminNode, ips: Collection<String>): Boolean {

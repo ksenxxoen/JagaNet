@@ -286,7 +286,8 @@ class VlessAgentTest(unittest.TestCase):
             self.agent.sync_once(None)
         with mock.patch.object(self.agent, "system", return_value=({"cpu": 0.1}, (1, 1))), mock.patch.object(self.agent, "api") as api:
             self.agent.report_once(None)
-        self.assertEqual({"tag": "boop-exits", "selected": ["boop-exit-node-fi"], "override": None}, api.call_args[0][2]["balancer"])
+        self.assertEqual(["boop-exit-node-fi"], api.call_args[0][2]["balancer"]["selected"])
+        self.assertIsNone(api.call_args[0][2]["balancer"]["override"])
         self.assertIn(("bi", ["-json", "boop-exits"]), self.xray.calls)
 
     def test_balancer_text_output_on_xray_without_json(self):
@@ -326,10 +327,12 @@ class VlessAgentTest(unittest.TestCase):
 
     def test_sticky_payload_keeps_static_rules_and_pin_fallbacks(self):
         config = {
+            "outbounds": [{"tag": "api"}, {"tag": "direct"}, {"tag": "boop-exit-a"}, {"tag": "boop-exit-b"}],
             "routing": {
                 "balancers": [{"tag": "boop-exits", "selector": ["boop-exit-"], "strategy": {"type": "leastPing"}, "fallbackTag": "boop-exit-a"}],
                 "rules": [
                     {"type": "field", "ruleTag": "api", "inboundTag": ["api"], "outboundTag": "api"},
+                    {"type": "field", "inboundTag": ["other-in"], "outboundTag": "direct"},
                     {"type": "field", "inboundTag": ["vision"], "balancerTag": "boop-exits"},
                 ],
             }
@@ -343,21 +346,36 @@ class VlessAgentTest(unittest.TestCase):
                 {"outboundTag": "boop-exit-b", "backupTags": ["boop-exit-a"], "users": [U2]},
             ],
         }
-        payload = self.agent.build_sticky_routing(routing, config, ["vision"])
-        self.assertTrue(self.agent.validate_sticky_routing(payload))
+        payload = self.agent.build_sticky_routing(routing, config, ["vision"], "boop-exits")
+        self.assertTrue(self.agent.validate_sticky_routing(payload, config))
         rules = payload["routing"]["rules"]
         self.assertEqual("api", rules[0]["ruleTag"])
-        self.assertTrue(any(r.get("balancerTag") == "pin-a" and r.get("user") == [U1] for r in rules))
-        self.assertEqual("boop-exits", rules[-1]["balancerTag"])
+        self.assertTrue(any(r.get("inboundTag") == ["other-in"] for r in rules))
+        sticky_at = next(i for i, r in enumerate(rules) if r.get("balancerTag") == "pin-boop-exit-a")
+        catch_at = next(i for i, r in enumerate(rules) if r.get("balancerTag") == "boop-exits" and not r.get("user"))
+        self.assertLess(sticky_at, catch_at)
         pins = [b for b in payload["routing"]["balancers"] if b["tag"].startswith("pin-")]
-        self.assertEqual("boop-exit-b", next(b["fallbackTag"] for b in pins if b["tag"] == "pin-a"))
+        self.assertEqual("boop-exit-b", next(b["fallbackTag"] for b in pins if b["tag"] == "pin-boop-exit-a"))
+
+    def test_sticky_rejects_missing_outbound_tag(self):
+        config = {"outbounds": [{"tag": "boop-exit-a"}], "routing": {"rules": [], "balancers": []}}
+        routing = {"revision": "1", "mode": "sticky", "exits": [{"outboundTag": "boop-exit-missing", "backupTags": ["boop-exit-a"], "users": [U1]}]}
+        payload = self.agent.build_sticky_routing(routing, config, ["vision"], "boop-exits")
+        self.assertFalse(self.agent.validate_sticky_routing(payload, config))
 
     def test_sticky_apply_replaces_rules_only_when_revision_changes(self):
         d = tempfile.mkdtemp()
         path = os.path.join(d, "config.json")
         with open(path, "w") as f:
-            json.dump({"routing": {"rules": [{"type": "field", "ruleTag": "api", "inboundTag": ["api"], "outboundTag": "api"}], "balancers": []}}, f)
+            json.dump({
+                "outbounds": [{"tag": "api"}, {"tag": "boop-exit-a"}, {"tag": "boop-exit-b"}],
+                "routing": {"rules": [
+                    {"type": "field", "ruleTag": "api", "inboundTag": ["api"], "outboundTag": "api"},
+                    {"type": "field", "inboundTag": ["vision"], "balancerTag": "boop-exits"},
+                ], "balancers": [{"tag": "boop-exits", "selector": ["boop-exit-"]}]},
+            }, f)
         self.agent.XRAY_CONFIG = path
+        self.agent.XRAY_STICKY_ROUTING = True
         routing = {"revision": "1", "mode": "sticky", "defaultBalancerTag": "boop-exits",
                    "exits": [{"outboundTag": "boop-exit-a", "backupTags": ["boop-exit-b"], "users": [U1]}]}
         with mock.patch.object(self.agent, "xray_identity", return_value=11):
@@ -375,8 +393,13 @@ class VlessAgentTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         path = os.path.join(d, "config.json")
         with open(path, "w") as f:
-            json.dump({"routing": {"rules": [], "balancers": []}}, f)
+            json.dump({
+                "outbounds": [{"tag": "boop-exit-a"}],
+                "routing": {"rules": [{"type": "field", "inboundTag": ["vision"], "balancerTag": "boop-exits"}],
+                            "balancers": [{"tag": "boop-exits", "selector": ["boop-exit-"]}]},
+            }, f)
         self.agent.XRAY_CONFIG = path
+        self.agent.XRAY_STICKY_ROUTING = True
         self.xray.adrules_fail = True
         routing = {"revision": "9", "mode": "sticky", "exits": [{"outboundTag": "boop-exit-a", "backupTags": [], "users": [U1]}]}
         with mock.patch.object(self.agent, "xray_identity", return_value=1), mock.patch.object(self.agent, "log"):
@@ -388,6 +411,26 @@ class VlessAgentTest(unittest.TestCase):
         with mock.patch.object(self.agent, "system", return_value=({"cpu": 0.1}, (1, 1))), mock.patch.object(self.agent, "api") as api:
             self.agent.report_once(None)
         self.assertEqual("4", api.call_args[0][2]["routingRevision"])
+
+    def test_sticky_stays_off_without_the_opt_in_flag(self):
+        self.agent.XRAY_STICKY_ROUTING = False
+        routing = {"revision": "1", "mode": "sticky", "exits": [{"outboundTag": "boop-exit-a", "backupTags": [], "users": [U1]}]}
+        self.agent.STICKY.apply({"exitRouting": routing}, ["vision"])
+        self.assertFalse(any(c[0] == "adrules" for c in self.xray.calls))
+
+    def test_xray_identity_prefers_the_systemd_main_pid(self):
+        def run(cmd, capture_output=True, text=True, timeout=None, **kw):
+            if cmd[:3] == ["systemctl", "show", "-p"]:
+                return subprocess.CompletedProcess(cmd, 0, "4242\n", "")
+            return self.xray.run(cmd, capture_output=capture_output, text=text, timeout=timeout)
+        with mock.patch.object(self.agent.subprocess, "run", run):
+            self.assertEqual(4242, self.agent.xray_identity())
+
+    def test_balancer_report_keeps_connections_when_present(self):
+        self.xray.balancers = {"boop-exits": {"selected": ["boop-exit-a"], "override": ""}}
+        raw = json.dumps({"balancer": {"principleTarget": {"tag": ["boop-exit-a"]}, "connections": {"boop-exit-a": 3}}})
+        parsed = self.agent.BALANCER._parse_json(raw)
+        self.assertEqual({"boop-exit-a": 3}, parsed["connections"])
 
 
 class AwgAgentTest(unittest.TestCase):
@@ -518,7 +561,12 @@ class IpBlocksTest(unittest.TestCase):
         with mock.patch.object(self.agent, "apply_vless"), mock.patch.object(self.agent, "api", return_value=res), \
                 mock.patch.object(self.agent.IP_BLOCKS, "apply") as apply:
             self.agent.sync_once(None)
-        apply.assert_called_once_with("enforce", ["203.0.113.8"])
+        apply.assert_not_called()
+        self.agent.XRAY_IP_LIMIT = True
+        with mock.patch.object(self.agent, "apply_vless"), mock.patch.object(self.agent, "api", return_value=res), \
+                mock.patch.object(self.agent.IP_BLOCKS, "apply") as apply_on:
+            self.agent.sync_once(None)
+        apply_on.assert_called_once_with("enforce", ["203.0.113.8"])
 
     def test_system_includes_steal_retrans_and_ping_when_available(self):
         with mock.patch.object(self.agent, "panel_ping", return_value=(12.5, 0.0)):

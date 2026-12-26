@@ -37,11 +37,14 @@ Sampling uses `ss -tin`, /proc counters, `tc -s qdisc` and at most one TCP-conne
 configured target per interval. Missing tools or files leave that part empty; the rest of the
 report is unchanged. Older panels ignore the extra block.
 
-Version 6 (sticky exits): a cascade entry may receive `exitRouting` on the peer list. The agent
-applies it only when the revision changes or Xray has restarted, by replacing routing rules
-through `xray api adrules` (no Xray restart). Static rules from the local config stay in place.
+Version 6 (sticky exits): a cascade entry may receive `exitRouting` on the peer list. Sticky
+routing is off unless XRAY_STICKY_ROUTING=1, and then only for XRAY_STICKY_INBOUNDS. The agent
+applies it when the revision changes or the configured Xray process has restarted, by replacing
+routing rules through `xray api adrules` (no Xray restart). Static rules and rules of other
+inbounds stay in place; sticky rules are inserted immediately before the catch-all balancer rule.
 On any validation or API error the previous routing is left intact. The report carries the
-applied `routingRevision`. Older panels omit the field and the agent stays idle.
+applied `routingRevision` and the balancer's available outbound tags. Older panels omit the
+fields and the agent stays idle. Concurrent IP limits stay off unless XRAY_IP_LIMIT=1.
 """
 import json
 import math
@@ -81,6 +84,11 @@ XRAY = ENV.get("XRAY_BIN", "xray")
 XRAY_API = ENV.get("XRAY_API", "127.0.0.1:10085")
 XRAY_INBOUNDS = ENV.get("XRAY_INBOUNDS", "vision,xhttp")
 XRAY_CONFIG = ENV.get("XRAY_CONFIG", "/usr/local/etc/xray/config.json")
+XRAY_SERVICE = ENV.get("XRAY_SERVICE", "xray")
+XRAY_STICKY_ROUTING = ENV.get("XRAY_STICKY_ROUTING", "0").strip().lower() in ("1", "on", "true")
+XRAY_STICKY_INBOUNDS = [t.strip() for t in ENV.get("XRAY_STICKY_INBOUNDS", "").split(",") if t.strip()]
+XRAY_STICKY_TARGET_BALANCER = ENV.get("XRAY_STICKY_TARGET_BALANCER", "").strip()
+XRAY_IP_LIMIT = ENV.get("XRAY_IP_LIMIT", "0").strip().lower() in ("1", "on", "true")
 VLESS = PROTOCOL == "vless"
 IP_LIMIT_CHAIN = "BOOP-IP-LIMIT"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -355,7 +363,14 @@ class Balancer:
         b = doc.get("balancer", {}) or {}
         selected = [t for t in ((b.get("principleTarget") or {}).get("tag") or []) if isinstance(t, str) and t]
         override = (b.get("override") or {}).get("target") or None
-        return {"tag": self.tag, "selected": selected, "override": override}
+        out = {"tag": self.tag, "selected": selected, "override": override}
+        if isinstance(b.get("connections"), dict):
+            out["connections"] = b["connections"]
+        exits = balancer_outbound_tags()
+        if exits:
+            out["exits"] = exits
+            out["selector"] = exits
+        return out
 
     def _parse_text(self, out):
         selected, override, section = [], None, None
@@ -370,7 +385,36 @@ class Balancer:
                     selected.append(m.group(1))
                 elif m and section == "override":
                     override = m.group(1)
-        return {"tag": self.tag, "selected": selected, "override": override}
+        out = {"tag": self.tag, "selected": selected, "override": override}
+        exits = balancer_outbound_tags()
+        if exits:
+            out["exits"] = exits
+            out["selector"] = exits
+        return out
+
+
+def balancer_outbound_tags():
+    """Outbound tags of the local balancer pool, from config.json."""
+    config = load_xray_config()
+    if not config:
+        return []
+    tags = []
+    selector = []
+    routing = config.get("routing") or {}
+    want = BALANCER.tag or XRAY_STICKY_TARGET_BALANCER
+    for b in routing.get("balancers") or []:
+        if not isinstance(b, dict):
+            continue
+        if want and b.get("tag") != want:
+            continue
+        selector.extend([s for s in (b.get("selector") or []) if isinstance(s, str)])
+    for ob in config.get("outbounds") or []:
+        tag = (ob or {}).get("tag") if isinstance(ob, dict) else None
+        if not tag:
+            continue
+        if not selector or any(tag == s or tag.startswith(s) for s in selector):
+            tags.append(tag)
+    return tags
 
 
 BALANCER = Balancer(ENV.get("XRAY_BALANCER", ""))
@@ -1196,85 +1240,152 @@ def load_xray_config(path=None):
 
 
 def xray_identity():
-    """PID of the local Xray process, or None. A change means Xray restarted."""
-    needle = os.path.basename(XRAY)
+    """PID of the configured Xray process. Never an arbitrary xray binary on the host."""
+    try:
+        out = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "--value", XRAY_SERVICE],
+            capture_output=True, text=True, timeout=3,
+        )
+        pid = int((out.stdout or "").strip() or "0")
+        if out.returncode == 0 and pid > 0:
+            return pid
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    api_port = (XRAY_API.rsplit(":", 1)[-1] if XRAY_API else "")
+    config_path = os.path.realpath(XRAY_CONFIG)
+    listen_pid = None
+    config_pid = None
     try:
         for name in os.listdir("/proc"):
             if not name.isdigit():
                 continue
             try:
-                with open("/proc/%s/comm" % name) as f:
-                    comm = f.read().strip()
-                if comm == needle or comm.startswith("xray"):
-                    return int(name)
+                with open("/proc/%s/cmdline" % name, "rb") as f:
+                    cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if config_path and config_path in cmd:
+                config_pid = int(name)
+            if api_port and _pid_listens(int(name), api_port):
+                listen_pid = int(name)
+    except OSError:
+        return listen_pid or config_pid
+    return listen_pid or config_pid
+
+
+def _pid_listens(pid, port):
+    try:
+        port_hex = "%04X" % int(port)
+    except ValueError:
+        return False
+    for table in ("/proc/%s/net/tcp" % pid, "/proc/net/tcp"):
+        try:
+            with open(table) as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 2:
+                        continue
+                    local = parts[1]
+                    if local.endswith(":" + port_hex) and parts[3] == "0A":
+                        if table.startswith("/proc/%s/" % pid):
+                            return True
+                        inode = parts[9] if len(parts) > 9 else ""
+                        if inode and _pid_has_inode(pid, inode):
+                            return True
+        except (OSError, StopIteration):
+            continue
+    return False
+
+
+def _pid_has_inode(pid, inode):
+    fd_dir = "/proc/%s/fd" % pid
+    try:
+        for fd in os.listdir(fd_dir):
+            try:
+                if os.readlink(os.path.join(fd_dir, fd)) == "socket:[%s]" % inode:
+                    return True
             except OSError:
                 continue
     except OSError:
-        return None
-    return None
+        return False
+    return False
 
 
-def _static_rules(config):
+def outbound_tag_set(config):
+    tags = set()
+    for ob in (config or {}).get("outbounds") or []:
+        if isinstance(ob, dict) and ob.get("tag"):
+            tags.add(ob["tag"])
+    return tags
+
+
+def _is_catch_all(rule, target, managed):
+    if not isinstance(rule, dict) or rule.get("user"):
+        return False
+    if rule.get("balancerTag") != target:
+        return False
+    tags = rule.get("inboundTag") or []
+    if not tags:
+        return True
+    return any(t in managed for t in tags)
+
+
+def build_sticky_routing(exit_routing, config, inbound_tags, target_balancer=None):
+    """Full routing table: keep every existing rule, insert sticky rules before the catch-all."""
     routing = (config or {}).get("routing") or {}
-    rules = []
-    default_balancer = None
+    managed = list(inbound_tags)
+    managed_set = set(managed)
+    target = target_balancer or XRAY_STICKY_TARGET_BALANCER or (exit_routing or {}).get("defaultBalancerTag") or "boop-exits"
+    kept = []
     for rule in routing.get("rules") or []:
         if not isinstance(rule, dict):
             continue
         tag = str(rule.get("ruleTag") or "")
         if tag.startswith(STICKY_RULE_PREFIX):
             continue
-        rules.append(rule)
-        if rule.get("balancerTag") and not rule.get("user"):
-            default_balancer = rule.get("balancerTag")
-    return rules, routing.get("balancers") or [], default_balancer
-
-
-def build_sticky_routing(exit_routing, config, inbound_tags):
-    """Xray config fragment with static rules, one pin balancer per exit, and a catch-all."""
-    static_rules, static_balancers, fallback_balancer = _static_rules(config)
-    default_tag = (exit_routing or {}).get("defaultBalancerTag") or fallback_balancer or "boop-exits"
-    # Drop the previous catch-all to the default balancer; sticky rules replace it.
-    kept = []
-    for rule in static_rules:
-        if rule.get("balancerTag") == default_tag and not rule.get("user") and rule.get("inboundTag"):
-            continue
         kept.append(rule)
-    balancers = [b for b in static_balancers if isinstance(b, dict) and not str(b.get("tag") or "").startswith(STICKY_PIN_PREFIX)]
-    rules = list(kept)
-    exits = list((exit_routing or {}).get("exits") or [])
-    for item in exits:
+    sticky = []
+    balancers = [b for b in (routing.get("balancers") or []) if isinstance(b, dict) and not str(b.get("tag") or "").startswith(STICKY_PIN_PREFIX)]
+    pool = [item.get("outboundTag") for item in ((exit_routing or {}).get("exits") or []) if item.get("outboundTag")]
+    for item in (exit_routing or {}).get("exits") or []:
         tag = item.get("outboundTag") or ""
         if not tag:
             continue
-        pin = STICKY_PIN_PREFIX + (tag[len(EXIT_TAG_PREFIX):] if tag.startswith(EXIT_TAG_PREFIX) else tag)
-        backups = [t for t in (item.get("backupTags") or []) if t]
+        pin = STICKY_PIN_PREFIX + tag
+        backups = [t for t in (item.get("backupTags") or []) if t and t != tag]
+        fallback = backups[0] if backups else next((t for t in pool if t != tag), tag)
         balancers.append({
             "tag": pin,
             "selector": [tag],
             "strategy": {"type": "random"},
-            "fallbackTag": backups[0] if backups else tag,
+            "fallbackTag": fallback,
         })
         users = [u for u in (item.get("users") or []) if isinstance(u, str) and UUID.match(u.lower())]
         if users:
-            rules.append({
+            sticky.append({
                 "type": "field",
-                "ruleTag": STICKY_RULE_PREFIX + (tag[len(EXIT_TAG_PREFIX):] if tag.startswith(EXIT_TAG_PREFIX) else tag),
-                "inboundTag": list(inbound_tags),
+                "ruleTag": STICKY_RULE_PREFIX + tag,
+                "inboundTag": managed,
                 "user": users,
                 "balancerTag": pin,
             })
-    rules.append({
-        "type": "field",
-        "ruleTag": STICKY_RULE_PREFIX + "fallback",
-        "inboundTag": list(inbound_tags),
-        "balancerTag": default_tag,
-    })
-    return {"routing": {"balancers": balancers, "rules": rules}}
+    insert_at = next((i for i, rule in enumerate(kept) if _is_catch_all(rule, target, managed_set)), None)
+    if insert_at is None:
+        kept.extend(sticky)
+        kept.append({
+            "type": "field",
+            "ruleTag": STICKY_RULE_PREFIX + "fallback",
+            "inboundTag": managed,
+            "balancerTag": target,
+        })
+    else:
+        kept[insert_at:insert_at] = sticky
+    return {"routing": {"balancers": balancers, "rules": kept}}
 
 
-def validate_sticky_routing(payload):
-    """True when the payload is a routing object adrules can load."""
+def validate_sticky_routing(payload, config=None):
+    """True when pin selectors, fallbacks and preserved rules point at real outbounds."""
     if not isinstance(payload, dict):
         return False
     routing = payload.get("routing")
@@ -1283,14 +1394,30 @@ def validate_sticky_routing(payload):
     rules, balancers = routing.get("rules"), routing.get("balancers")
     if not isinstance(rules, list) or not rules or not isinstance(balancers, list):
         return False
-    tags = {b.get("tag") for b in balancers if isinstance(b, dict)}
+    outbound_tags = outbound_tag_set(config) if config is not None else set()
+    balancer_tags = {b.get("tag") for b in balancers if isinstance(b, dict)}
+    for b in balancers:
+        if not isinstance(b, dict):
+            return False
+        tag = str(b.get("tag") or "")
+        if not tag.startswith(STICKY_PIN_PREFIX):
+            continue
+        selector = b.get("selector") or []
+        fallback = b.get("fallbackTag")
+        if outbound_tags:
+            if any(s not in outbound_tags for s in selector):
+                return False
+            if fallback and fallback not in outbound_tags:
+                return False
     for rule in rules:
         if not isinstance(rule, dict) or rule.get("type") != "field":
             return False
         balancer, outbound = rule.get("balancerTag"), rule.get("outboundTag")
         if not balancer and not outbound:
             return False
-        if isinstance(balancer, str) and balancer.startswith(STICKY_PIN_PREFIX) and balancer not in tags:
+        if balancer and balancer not in balancer_tags:
+            return False
+        if outbound and outbound_tags and outbound not in outbound_tags:
             return False
         users = rule.get("user")
         if users is not None and (not isinstance(users, list) or any(not isinstance(u, str) for u in users)):
@@ -1306,11 +1433,14 @@ class StickyRouting:
         self.pid = None
 
     def apply(self, res, inbound_tags):
+        if not XRAY_STICKY_ROUTING:
+            return self.applied
         routing = None
         if isinstance(res, dict):
             routing = res.get("exitRouting") or res.get("routing")
         if not isinstance(routing, dict) or routing.get("mode", "sticky") != "sticky":
             return self.applied
+        inbound_tags = XRAY_STICKY_INBOUNDS or inbound_tags
         revision = str(routing.get("revision") or "")
         if not revision:
             return self.applied
@@ -1323,8 +1453,8 @@ class StickyRouting:
         if config is None:
             log("sticky routing: cannot read %s; leaving existing Xray routing intact" % XRAY_CONFIG)
             return self.applied
-        payload = build_sticky_routing(routing, config, inbound_tags)
-        if not validate_sticky_routing(payload):
+        payload = build_sticky_routing(routing, config, inbound_tags, XRAY_STICKY_TARGET_BALANCER or None)
+        if not validate_sticky_routing(payload, config):
             log("sticky routing: payload failed validation; leaving existing Xray routing intact")
             return self.applied
         fd, path = tempfile.mkstemp(prefix="boop-adrules-", suffix=".json")
@@ -1357,8 +1487,9 @@ def sync_once(version):
         if res.get("balancer") and not ENV.get("XRAY_BALANCER"):
             BALANCER.tag = res["balancer"]
         apply_vless(res["peers"], res.get("inbounds"))
-        IP_BLOCKS.apply(res.get("ipLimitMode") or "off", res.get("ipBlocks") or [])
-        tags = [tag for tag, _ in inbound_specs({i.get("tag"): i.get("flow", "") for i in (res.get("inbounds") or [])})]
+        if XRAY_IP_LIMIT:
+            IP_BLOCKS.apply(res.get("ipLimitMode") or "off", res.get("ipBlocks") or [])
+        tags = XRAY_STICKY_INBOUNDS or [tag for tag, _ in inbound_specs({i.get("tag"): i.get("flow", "") for i in (res.get("inbounds") or [])})]
         STICKY.apply(res, tags or [t for t, _ in inbound_specs()])
     elif res["version"] != version:
         apply(res["peers"])

@@ -240,6 +240,11 @@ function Board({ d }: { d: Topology }) {
         </div>
       ) : null}
       {details && selected ? <Details n={selected} onClose={() => setDetails(false)} /> : null}
+      {d.sticky?.enabled && d.sticky.revisions?.length ? (
+        <p className="mt-4 text-sm text-muted">
+          {d.sticky.revisions.map((r) => `${r.entryId}: ${r.applied ?? "none"} / ${r.latest}`).join(", ")}
+        </p>
+      ) : null}
       {d.sticky?.enabled && d.sticky.recent?.length ? (
         <section className="mt-6">
           <h2 className="mb-3 text-lg">{t("Recent balancer events")}</h2>

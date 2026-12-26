@@ -165,7 +165,16 @@ data class NodeSystem(
  * (`xray api bi`). [selected] are outbound tags (`boop-exit-<node id>`), [override] a target set by hand.
  */
 @Serializable
-data class NodeBalancerReport(val tag: String = "", val selected: List<String> = emptyList(), val override: String? = null)
+data class NodeBalancerReport(
+    val tag: String = "",
+    val selected: List<String> = emptyList(),
+    val override: String? = null,
+    /** Outbound tags currently in this entry's balancer pool. */
+    val exits: List<String> = emptyList(),
+    val selector: List<String> = emptyList(),
+    /** Optional connection counters from Xray, preserved when the agent sends them. */
+    val connections: kotlinx.serialization.json.JsonObject? = null,
+)
 
 @Serializable
 data class NodeReportReq(
@@ -182,7 +191,14 @@ data class NodeReportReq(
 
 /** What the agent last said about the machine, plus speeds worked out from the previous report. */
 @Serializable
-internal data class StoredReport(val at: Long, val system: NodeSystem, val rxBps: Long = 0, val txBps: Long = 0, val balancer: NodeBalancerReport? = null)
+internal data class StoredReport(
+    val at: Long,
+    val system: NodeSystem,
+    val rxBps: Long = 0,
+    val txBps: Long = 0,
+    val balancer: NodeBalancerReport? = null,
+    val routingRevision: String? = null,
+)
 
 /** servers.report as stored by [Nodes.report]; null when there is none or it can't be read. */
 internal fun storedReport(r: Row): StoredReport? = r.jsonOrNull("report")?.let { runCatching { Protocols.decode<StoredReport>(it) }.getOrNull() }
@@ -817,7 +833,13 @@ class Nodes(private val ctx: Ctx) {
         val secs = prev?.let { (now.toEpochMilli() - it.at) / 1000.0 }?.takeIf { it > 0 }
         fun bps(a: Long, b: Long?) = if (secs == null || b == null || a < b) 0L else ((a - b) * 8 / secs).toLong()
         val balancer = req.balancer?.let { b ->
-            b.copy(tag = b.tag.take(64), selected = b.selected.take(32).map { it.take(80) }, override = b.override?.take(80)?.ifEmpty { null })
+            b.copy(
+                tag = b.tag.take(64),
+                selected = b.selected.take(32).map { it.take(80) },
+                override = b.override?.take(80)?.ifEmpty { null },
+                exits = b.exits.take(32).map { it.take(80) },
+                selector = b.selector.take(32).map { it.take(80) },
+            )
         }
         // Event log: back after silence, a restart (uptime went down).
         val lastAt = s.instantOrNull("last_report_at")
@@ -825,7 +847,10 @@ class Nodes(private val ctx: Ctx) {
             event(sql, id, now, "online", mapOf("downMinutes" to Duration.between(lastAt, now).toMinutes().toString()))
         }
         if (prev != null && prev.system.uptime > 0 && req.system.uptime in 1 until prev.system.uptime) event(sql, id, now, "restart")
-        val stored = StoredReport(now.toEpochMilli(), req.system, bps(req.system.rxBytes, prev?.system?.rxBytes), bps(req.system.txBytes, prev?.system?.txBytes), balancer)
+        val stored = StoredReport(
+            now.toEpochMilli(), req.system, bps(req.system.rxBytes, prev?.system?.rxBytes), bps(req.system.txBytes, prev?.system?.txBytes),
+            balancer, req.routingRevision?.take(40),
+        )
         sql.exec("UPDATE servers SET last_report_at=?, report=? WHERE id=?", now, Jsonb(Protocols.encode(stored).toString()), id)
         // One health sample per report for the status page's per-node charts (V24, kept 30 days).
         val online = sql.one("SELECT count(*)::int AS n FROM tunnels WHERE server_id=? AND last_seen_at > ?", id, now.minus(NODE_OFFLINE))!!.int("n")

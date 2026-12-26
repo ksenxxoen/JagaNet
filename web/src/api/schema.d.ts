@@ -3097,6 +3097,11 @@ export interface components {
             tag?: string;
             selected?: string[];
             override?: string | null;
+            exits?: string[];
+            selector?: string[];
+            connections?: {
+                [key: string]: unknown;
+            } | null;
         };
         NodeFailureCount: {
             serverId: string;
@@ -3892,6 +3897,12 @@ export interface components {
             enabled: boolean;
             exits: components["schemas"]["TopologyStickyExit"][];
             recent: components["schemas"]["TopologyStickyEvent"][];
+            revisions: components["schemas"]["TopologyStickyRevision"][];
+        };
+        TopologyStickyRevision: {
+            entryId: string;
+            latest: string;
+            applied?: string;
         };
         TopologyStickyEvent: {
             ts: string;

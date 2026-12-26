@@ -32,8 +32,9 @@ data class StickyBalancerConfig(
     val recoverTicks: Int = 2,
     val cpuDegrade: Double = 0.80,
     val cpuRecover: Double = 0.65,
-    val stealDegrade: Double = 0.15,
-    val stealRecover: Double = 0.08,
+    /** CPU steal as a percentage, 0..100. 0.5 means 0.5 percent. */
+    val stealDegrade: Double = 15.0,
+    val stealRecover: Double = 8.0,
     val p90DegradeMs: Double = 250.0,
     val p90RecoverMs: Double = 150.0,
     val probeFailDegrade: Double = 0.25,
@@ -44,6 +45,8 @@ data class StickyBalancerConfig(
     val bandwidthRecoverBps: Long = 50_000_000L,
     val safeLoadCeiling: Double = 0.75,
     val offlineAfter: Duration = Duration.ofMinutes(3),
+    /** Optional extra outbound tags, comma-separated in STICKY_BALANCER_EXITS. */
+    val exitTags: List<String> = emptyList(),
 ) {
     companion object {
         fun load(env: Map<String, String>, vlessBalancer: Boolean): StickyBalancerConfig {
@@ -56,6 +59,7 @@ data class StickyBalancerConfig(
                 drainCooldownSeconds = num("STICKY_DRAIN_COOLDOWN_SECONDS", 180).coerceIn(60, 600),
                 drainFraction = dbl("STICKY_DRAIN_FRACTION", 0.20).coerceIn(0.15, 0.25),
                 userCooldownSeconds = num("STICKY_USER_COOLDOWN_SECONDS", 20 * 60).coerceIn(15 * 60, 30 * 60),
+                exitTags = env["STICKY_BALANCER_EXITS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
             )
         }
     }
@@ -69,6 +73,8 @@ data class ExitSnapshot(
     val maintenance: Boolean,
     val active: Boolean,
     val status: String,
+    /** Matching servers.id when one exists; null when the exit is known only by outbound tag. */
+    val serverId: String? = null,
     val cpu: Double? = null,
     val steal: Double? = null,
     val p90Ms: Double? = null,
@@ -100,6 +106,7 @@ data class StickyAssignment(
     val assignedAt: Instant,
     val lastMovedAt: Instant,
     val moveReason: String,
+    val serverId: String? = null,
 )
 
 data class BalancerTickEvent(
@@ -176,9 +183,10 @@ object StickyBalancer {
         }
 
         fun place(uuid: String, exitId: String, reason: String, previous: StickyAssignment?) {
-            val tag = byId[exitId]?.outboundTag ?: (XrayBalancer.PREFIX + exitId)
+            val exit = byId[exitId]
+            val tag = exit?.outboundTag ?: exitId
             val assignedAt = previous?.assignedAt ?: now
-            kept[uuid] = StickyAssignment(uuid, exitId, tag, assignedAt, now, reason)
+            kept[uuid] = StickyAssignment(uuid, exitId, tag, assignedAt, now, reason, exit?.serverId)
             if (previous != null) counts[previous.exitId] = ((counts[previous.exitId] ?: 1) - 1).coerceAtLeast(0)
             counts[exitId] = (counts[exitId] ?: 0) + 1
             if (previous != null) refreshScore(previous.exitId)
@@ -249,8 +257,9 @@ object StickyBalancer {
     internal fun instantDead(cfg: StickyBalancerConfig, exit: ExitSnapshot, now: Instant): Boolean {
         if (!exit.active || exit.maintenance) return true
         if (exit.status == "blocked" || exit.status == "maintenance") return true
-        val last = exit.lastReportAt ?: return true
-        if (Duration.between(last, now) > cfg.offlineAfter) return true
+        val last = exit.lastReportAt
+        if (exit.serverId != null && last == null) return true
+        if (last != null && Duration.between(last, now) > cfg.offlineAfter) return true
         if (exit.sampleCount > 0 && exit.probeFailCount >= exit.sampleCount) return true
         if ((exit.probeFailRate ?: 0.0) >= 1.0 && exit.sampleCount > 0) return true
         return false
@@ -314,7 +323,10 @@ object XrayStickyRouting {
 
     data class ExitRoute(val outboundTag: String, val backupTags: List<String>, val users: List<String>)
 
-    fun pinTag(outboundTag: String) = PIN_PREFIX + outboundTag.removePrefix(XrayBalancer.PREFIX)
+    fun pinTag(outboundTag: String) = PIN_PREFIX + outboundTag
+
+    fun outboundTags(config: JsonObject): Set<String> =
+        (config["outbounds"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.get("tag")?.jsonPrimitive?.contentOrNull }?.toSet().orEmpty()
 
     fun build(
         staticConfig: JsonObject,
@@ -323,17 +335,37 @@ object XrayStickyRouting {
         defaultBalancerTag: String,
     ): JsonObject {
         val routing = staticConfig["routing"] as? JsonObject ?: JsonObject(emptyMap())
-        val staticRules = (routing["rules"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val managed = inboundTags.toSet()
+        val kept = (routing["rules"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
             .filter { rule ->
                 val tag = rule["ruleTag"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 tag.isEmpty() || !tag.startsWith(RULE_PREFIX)
             }
-            .filterNot { rule ->
-                // Drop the previous catch-all to the default balancer; sticky rules replace it.
-                rule["balancerTag"]?.jsonPrimitive?.contentOrNull == defaultBalancerTag &&
-                    rule["user"] == null &&
-                    (rule["inboundTag"] as? JsonArray)?.isNotEmpty() == true
+        val catchAllIndex = kept.indexOfFirst { rule -> isCatchAll(rule, defaultBalancerTag, managed) }
+        val stickyRules = buildList {
+            for (e in exits) {
+                if (e.users.isEmpty()) continue
+                add(buildJsonObject {
+                    put("type", "field")
+                    put("ruleTag", RULE_PREFIX + e.outboundTag)
+                    putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
+                    putJsonArray("user") { e.users.forEach { add(it) } }
+                    put("balancerTag", pinTag(e.outboundTag))
+                })
             }
+        }
+        val rules = kept.toMutableList()
+        if (catchAllIndex >= 0) {
+            rules.addAll(catchAllIndex, stickyRules)
+        } else {
+            rules.addAll(stickyRules)
+            rules.add(buildJsonObject {
+                put("type", "field")
+                put("ruleTag", RULE_PREFIX + "fallback")
+                putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
+                put("balancerTag", defaultBalancerTag)
+            })
+        }
         val staticBalancers = (routing["balancers"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
             .filter { it["tag"]?.jsonPrimitive?.contentOrNull?.startsWith(PIN_PREFIX) != true }
         return buildJsonObject {
@@ -344,47 +376,48 @@ object XrayStickyRouting {
                         put("tag", pinTag(e.outboundTag))
                         putJsonArray("selector") { add(e.outboundTag) }
                         putJsonObject("strategy") { put("type", "random") }
-                        val fallback = e.backupTags.firstOrNull() ?: e.outboundTag
+                        val fallback = e.backupTags.firstOrNull { it != e.outboundTag } ?: e.outboundTag
                         put("fallbackTag", fallback)
                     }
                 }
-                putJsonArray("rules") {
-                    staticRules.forEach { add(it) }
-                    for (e in exits) {
-                        if (e.users.isEmpty()) continue
-                        addJsonObject {
-                            put("type", "field")
-                            put("ruleTag", RULE_PREFIX + e.outboundTag.removePrefix(XrayBalancer.PREFIX))
-                            putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
-                            putJsonArray("user") { e.users.forEach { add(it) } }
-                            put("balancerTag", pinTag(e.outboundTag))
-                        }
-                    }
-                    addJsonObject {
-                        put("type", "field")
-                        put("ruleTag", RULE_PREFIX + "fallback")
-                        putJsonArray("inboundTag") { inboundTags.forEach { add(it) } }
-                        put("balancerTag", defaultBalancerTag)
-                    }
-                }
+                putJsonArray("rules") { rules.forEach { add(it) } }
             }
         }
     }
 
-    fun validate(payload: JsonObject): Boolean {
+    fun validate(payload: JsonObject, outboundTags: Set<String> = emptySet()): Boolean {
         val routing = payload["routing"] as? JsonObject ?: return false
         val rules = routing["rules"] as? JsonArray ?: return false
         val balancers = routing["balancers"] as? JsonArray ?: return false
         if (rules.isEmpty()) return false
-        val tags = balancers.mapNotNull { (it as? JsonObject)?.get("tag")?.jsonPrimitive?.contentOrNull }.toSet()
+        val balancerTags = balancers.mapNotNull { (it as? JsonObject)?.get("tag")?.jsonPrimitive?.contentOrNull }.toSet()
+        for (b in balancers) {
+            val o = b as? JsonObject ?: return false
+            val tag = o["tag"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (!tag.startsWith(PIN_PREFIX)) continue
+            val selector = (o["selector"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            val fallback = o["fallbackTag"]?.jsonPrimitive?.contentOrNull
+            if (outboundTags.isNotEmpty()) {
+                if (selector.any { it !in outboundTags }) return false
+                if (fallback != null && fallback !in outboundTags) return false
+            }
+        }
         for (rule in rules) {
             val o = rule as? JsonObject ?: return false
             if (o["type"]?.jsonPrimitive?.contentOrNull != "field") return false
             val balancer = o["balancerTag"]?.jsonPrimitive?.contentOrNull
             val outbound = o["outboundTag"]?.jsonPrimitive?.contentOrNull
             if (balancer == null && outbound == null) return false
-            if (balancer != null && balancer.startsWith(PIN_PREFIX) && balancer !in tags) return false
+            if (balancer != null && balancer !in balancerTags) return false
+            if (outbound != null && outboundTags.isNotEmpty() && outbound !in outboundTags) return false
         }
         return true
+    }
+
+    private fun isCatchAll(rule: JsonObject, defaultBalancerTag: String, managed: Set<String>): Boolean {
+        if (rule["user"] != null) return false
+        if (rule["balancerTag"]?.jsonPrimitive?.contentOrNull != defaultBalancerTag) return false
+        val tags = (rule["inboundTag"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        return tags.isEmpty() || tags.any { it in managed }
     }
 }

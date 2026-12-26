@@ -3559,6 +3559,13 @@ components:
           type: array
           items: {type: string}
         override: {type: [string, 'null']}
+        exits:
+          type: array
+          items: {type: string}
+        selector:
+          type: array
+          items: {type: string}
+        connections: {type: [object, 'null'], additionalProperties: true}
       x-kotlin: dev.jaganet.server.services.NodeBalancerReport
     NodeFailureCount:
       type: object
@@ -4555,8 +4562,19 @@ components:
         recent:
           type: array
           items: {$ref: '#/components/schemas/TopologyStickyEvent'}
-      required: [enabled, exits, recent]
+        revisions:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyStickyRevision'}
+      required: [enabled, exits, recent, revisions]
       x-kotlin: dev.jaganet.server.services.TopologySticky
+    TopologyStickyRevision:
+      type: object
+      properties:
+        entryId: {type: string}
+        latest: {type: string}
+        applied: {type: string}
+      required: [entryId, latest]
+      x-kotlin: dev.jaganet.server.services.TopologyStickyRevision
     TopologyStickyEvent:
       type: object
       properties:

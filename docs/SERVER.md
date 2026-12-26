@@ -383,8 +383,9 @@ Sticky exit assignments (`STICKY_BALANCER_ENABLED`, on by default when the balan
 each user on an entry to one exit outbound tag. The panel scores exits from live CPU, steal,
 hop latency, probe failures and bandwidth only. A degraded exit stops receiving new users and
 then drains a batch after a cooldown; a dead exit fails over at once. The peer list may include
-`exitRouting`; agent version 6 applies it with `xray api adrules` and reports `routingRevision`.
-Older agents ignore the extra field. Set `STICKY_BALANCER_ENABLED=0` to leave leastPing in charge.
+`exitRouting`; agent version 6 applies it with `xray api adrules` only when `XRAY_STICKY_ROUTING=1`
+and reports `routingRevision`. Older agents ignore the extra field. Set `STICKY_BALANCER_ENABLED=0`
+to leave leastPing in charge. Concurrent IP limits on the agent stay off unless `XRAY_IP_LIMIT=1`.
 
 ## AmneziaWG 3.1
 

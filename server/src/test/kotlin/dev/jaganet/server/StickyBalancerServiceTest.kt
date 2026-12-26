@@ -6,9 +6,11 @@ import dev.jaganet.api.Vless
 import dev.jaganet.server.monitor.NodeLatencyHost
 import dev.jaganet.server.monitor.NodeLatencyLeg
 import dev.jaganet.server.monitor.NodeLatencyReport
+import dev.jaganet.server.services.NodeBalancerReport
 import dev.jaganet.server.services.NodeRegisterReq
 import dev.jaganet.server.services.NodeReportReq
 import dev.jaganet.server.services.NodeSystem
+import dev.jaganet.server.services.StickyBalancerService
 import dev.jaganet.server.services.TopologyRes
 import dev.jaganet.server.services.XrayBalancer
 import io.ktor.client.request.get
@@ -39,16 +41,30 @@ class StickyBalancerServiceTest {
         return res.node.id to token
     }
 
-    private suspend fun Harness.reportHealthy(token: String, cpu: Double = 0.2, exitTag: String? = null) {
-        val legs = if (exitTag == null) emptyList() else listOf(
-            NodeLatencyLeg("entry_to_exit", exitTag, p50Ms = 30.0, p90Ms = 40.0, p99Ms = 50.0, sampleCount = 8, probeFailCount = 0),
-        )
+    private suspend fun Harness.reportHealthy(
+        token: String,
+        cpu: Double = 0.2,
+        exitTag: String? = null,
+        exits: List<String> = emptyList(),
+        stealPct: Double = 0.5,
+        revision: String? = null,
+    ) {
+        val tags = exits.ifEmpty { listOfNotNull(exitTag) }
+        val legs = tags.map { NodeLatencyLeg("entry_to_exit", it, p50Ms = 30.0, p90Ms = 40.0, p99Ms = 50.0, sampleCount = 8, probeFailCount = 0) }
         services.nodes.report(
             token,
             NodeReportReq(
                 "vless", emptyList(),
                 NodeSystem(cpu = cpu, steal = 0.02, uptime = 100, agent = "6"),
-                latency = NodeLatencyReport(legs = legs, host = NodeLatencyHost(retransPct = 0.1, bpsRx = 1_000_000, bpsTx = 500_000, cpuStealPct = 2.0)),
+                balancer = if (tags.isEmpty()) null else NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                latency = NodeLatencyReport(
+                    legs = legs,
+                    host = NodeLatencyHost(
+                        retransPct = 0.1, bpsRx = 1_000_000, bpsTx = 500_000, cpuStealPct = stealPct,
+                        balancerExits = tags.associateWith { 120_000L },
+                    ),
+                ),
+                routingRevision = revision,
             ),
         )
     }
@@ -59,7 +75,7 @@ class StickyBalancerServiceTest {
         val (exitB, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
         val user = signIn("sticky@example.com")
         services.vlessKeys.sync()
-        reportHealthy(entryToken, exitTag = XrayBalancer.PREFIX + exitA)
+        reportHealthy(entryToken, exits = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB))
         reportHealthy(tokenA)
         reportHealthy(tokenB)
         val before = services.nodes.peers(entryToken, null)
@@ -80,10 +96,10 @@ class StickyBalancerServiceTest {
         val owner = signIn("owner@test.dev")
         val (entry, entryToken) = vless("entry-1", "entry.example.com", "entry")
         val (exitA, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
-        val (_, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        val (exitB, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
         signIn("sticky2@example.com")
         services.vlessKeys.sync()
-        reportHealthy(entryToken, exitTag = XrayBalancer.PREFIX + exitA)
+        reportHealthy(entryToken, exits = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB), revision = "1")
         reportHealthy(tokenA)
         reportHealthy(tokenB)
         services.sticky.tick()
@@ -110,13 +126,13 @@ class StickyBalancerServiceTest {
             signIn("q$i@example.com")
         }
         services.vlessKeys.sync()
-        reportHealthy(entryToken)
+        reportHealthy(entryToken, exits = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB))
         reportHealthy(tokenA)
         reportHealthy(tokenB)
         services.sticky.tick()
         val counts = ctx.db.run {
             it.query("SELECT exit_server_id, count(*)::int AS n FROM user_exit_assignments GROUP BY exit_server_id")
-                .associate { r -> r.str("exit_server_id") to r.int("n") }
+                .associate { r -> r.strOrNull("exit_server_id") to r.int("n") }
         }
         val a = counts[exitA] ?: 0
         val b = counts[exitB] ?: 0
@@ -132,5 +148,74 @@ class StickyBalancerServiceTest {
         services.vlessKeys.sync()
         services.sticky.tick()
         assertNull(services.nodes.peers(entryToken, null).exitRouting)
+    }
+
+    @Test fun `candidate exits come from reported balancer tags and ignore inactive cascade rows`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (liveA, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (liveB, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        val (legacy, _) = vless("exit-legacy", "exit-legacy.example.com", "exit")
+        services.nodes.update(legacy, NodeReq("exit-legacy", "City", "ZZ", maxPeers = 100, protocol = "vless", vless = settings("exit-legacy.example.com"), cascadeRole = "exit", active = false))
+        repeat(6) { signIn("disc$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf("exit-pool-a", "exit-pool-b", "exit-unlisted")
+        reportHealthy(entryToken, exits = tags, stealPct = 0.5)
+        reportHealthy(tokenA)
+        reportHealthy(tokenB)
+        services.sticky.tick()
+        val assigned = ctx.db.run {
+            it.query("SELECT exit_outbound_tag, exit_server_id FROM user_exit_assignments").map { it.str("exit_outbound_tag") to it.strOrNull("exit_server_id") }
+        }
+        val state = ctx.db.run {
+            it.query("SELECT exit_outbound_tag, exit_server_id FROM exit_balancer_state").map { it.str("exit_outbound_tag") to it.strOrNull("exit_server_id") }
+        }
+        assertTrue(assigned.isNotEmpty())
+        assertTrue(assigned.all { it.first in tags })
+        assertTrue(assigned.none { it.first == XrayBalancer.PREFIX + liveA || it.first == XrayBalancer.PREFIX + legacy })
+        assertTrue(state.any { it.first == "exit-unlisted" && it.second == null })
+        assertTrue(state.none { it.first == XrayBalancer.PREFIX + legacy })
+        val routing = services.nodes.peers(entryToken, null).exitRouting
+        assertNotNull(routing)
+        assertTrue(routing!!.exits.all { it.outboundTag in tags })
+    }
+
+    @Test fun `steal of half a percent from latency samples does not degrade an exit`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (_, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (_, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        signIn("steal@example.com")
+        services.vlessKeys.sync()
+        val tags = listOf("exit-pool-a", "exit-pool-b")
+        repeat(3) {
+            clock = clock.plusSeconds(60)
+            reportHealthy(entryToken, exits = tags, stealPct = 0.5)
+            reportHealthy(tokenA, stealPct = 0.5)
+            reportHealthy(tokenB, stealPct = 0.5)
+            services.sticky.tick()
+        }
+        val health = ctx.db.run { it.query("SELECT health FROM exit_balancer_state").map { it.str("health") } }
+        assertTrue(health.isNotEmpty())
+        assertTrue(health.all { it == "healthy" })
+        assertEquals(0.5, StickyBalancerService.stealPercent(null, 0.5))
+        assertEquals(2.0, StickyBalancerService.stealPercent(0.02, null))
+    }
+
+    @Test fun `topology stores the agent routing revision`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (exitA, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (exitB, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        signIn("rev@example.com")
+        services.vlessKeys.sync()
+        reportHealthy(entryToken, exits = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB))
+        reportHealthy(tokenA)
+        reportHealthy(tokenB)
+        services.sticky.tick()
+        val latest = ctx.db.run { it.one("SELECT revision FROM sticky_routing_revisions")!!.long("revision").toString() }
+        reportHealthy(entryToken, exits = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB), revision = latest)
+        val res = b.createClient {}.get("/v1/admin/topology") { header("Authorization", "Bearer ${owner.session.token}") }
+        val g = Protocols.json.decodeFromString(TopologyRes.serializer(), res.bodyAsText())
+        assertEquals(latest, g.sticky!!.revisions.single().latest)
+        assertEquals(latest, g.sticky!!.revisions.single().applied)
     }
 }

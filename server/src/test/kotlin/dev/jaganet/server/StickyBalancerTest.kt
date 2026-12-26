@@ -31,7 +31,7 @@ class StickyBalancerTest {
         id: String,
         now: Instant = t0,
         cpu: Double = 0.20,
-        steal: Double = 0.02,
+        steal: Double = 2.0,
         p90: Double = 40.0,
         fail: Double = 0.0,
         samples: Int = 10,
@@ -226,12 +226,62 @@ class StickyBalancerTest {
         val rules = payload["routing"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
         assertEquals("api", rules.first()["ruleTag"]!!.jsonPrimitive.content)
         assertTrue(rules.any { it["outboundTag"]?.jsonPrimitive?.content == "boop-block" })
-        assertTrue(rules.any { it["balancerTag"]?.jsonPrimitive?.content == "pin-exit-a" && it["user"] is JsonArray })
-        assertEquals("boop-exits", rules.last()["balancerTag"]!!.jsonPrimitive.content)
+        assertTrue(rules.any { it["balancerTag"]?.jsonPrimitive?.content == "pin-boop-exit-exit-a" && it["user"] is JsonArray })
+        val stickyAt = rules.indexOfFirst { it["balancerTag"]?.jsonPrimitive?.content == "pin-boop-exit-exit-a" }
+        val catchAll = rules.indexOfFirst { it["balancerTag"]?.jsonPrimitive?.content == "boop-exits" && it["user"] == null }
+        assertTrue(stickyAt >= 0 && catchAll > stickyAt)
         val pins = payload["routing"]!!.jsonObject["balancers"]!!.jsonArray.map { it.jsonObject }
             .filter { it["tag"]!!.jsonPrimitive.content.startsWith("pin-") }
         assertEquals(2, pins.size)
-        assertEquals("boop-exit-exit-b", pins.first { it["tag"]!!.jsonPrimitive.content == "pin-exit-a" }["fallbackTag"]!!.jsonPrimitive.content)
+        assertEquals("boop-exit-exit-b", pins.first { it["tag"]!!.jsonPrimitive.content == "pin-boop-exit-exit-a" }["fallbackTag"]!!.jsonPrimitive.content)
         assertTrue(payload["routing"]!!.jsonObject["balancers"]!!.jsonArray.any { it.jsonObject["tag"]!!.jsonPrimitive.content == "boop-exits" })
+    }
+
+    @Test fun `steal of half a percent stays healthy while eighteen percent degrades`() {
+        val mild = listOf(exit("exit-a", steal = 0.5), exit("exit-b", steal = 0.5))
+        var state = tick(t0, users(6), mild)
+        state = tick(t0.plus(Duration.ofMinutes(1)), users(6), mild, state.assignments, state.runtime)
+        assertEquals(ExitHealth.HEALTHY, state.runtime["exit-a"]!!.health)
+        assertFalse(StickyBalancer.instantBad(cfg, exit("exit-a", steal = 0.5)))
+
+        val hot = listOf(exit("exit-a", steal = 18.0), exit("exit-b", steal = 2.0))
+        state = tick(t0.plus(Duration.ofMinutes(2)), users(6), hot, state.assignments, state.runtime)
+        assertEquals(ExitHealth.HEALTHY, state.runtime["exit-a"]!!.health)
+        state = tick(t0.plus(Duration.ofMinutes(3)), users(6), hot, state.assignments, state.runtime)
+        assertEquals(ExitHealth.DEGRADED, state.runtime["exit-a"]!!.health)
+        assertTrue(StickyBalancer.instantBad(cfg, exit("exit-a", steal = 18.0)))
+    }
+
+    @Test fun `xray routing keeps other inbound rules and rejects a missing outbound`() {
+        val static = Json.parseToJsonElement(
+            """
+            {"outbounds":[{"tag":"direct"},{"tag":"api"},{"tag":"boop-exit-a"},{"tag":"boop-exit-b"}],
+             "routing":{
+              "balancers":[{"tag":"boop-exits","selector":["boop-exit-"],"strategy":{"type":"leastPing"},"fallbackTag":"boop-exit-a"}],
+              "rules":[
+                {"type":"field","ruleTag":"api","inboundTag":["api"],"outboundTag":"api"},
+                {"type":"field","inboundTag":["other-in"],"outboundTag":"direct"},
+                {"type":"field","inboundTag":["vision"],"balancerTag":"boop-exits"}
+              ]
+            }}
+            """.trimIndent(),
+        ).jsonObject
+        val payload = XrayStickyRouting.build(
+            static, listOf("vision"),
+            listOf(XrayStickyRouting.ExitRoute("boop-exit-a", listOf("boop-exit-b"), listOf("00000000-0000-4000-8000-000000000001"))),
+            "boop-exits",
+        )
+        val rules = payload["routing"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(rules.any { (it["inboundTag"] as? JsonArray)?.any { t -> t.jsonPrimitive.content == "other-in" } == true })
+        val stickyAt = rules.indexOfFirst { it["ruleTag"]?.jsonPrimitive?.content?.startsWith("sticky-") == true }
+        val catchAll = rules.indexOfFirst { it["balancerTag"]?.jsonPrimitive?.content == "boop-exits" && it["user"] == null }
+        assertTrue(stickyAt in 0 until catchAll)
+        assertTrue(XrayStickyRouting.validate(payload, XrayStickyRouting.outboundTags(static)))
+        val bad = XrayStickyRouting.build(
+            static, listOf("vision"),
+            listOf(XrayStickyRouting.ExitRoute("boop-exit-missing", listOf("boop-exit-a"), listOf("00000000-0000-4000-8000-000000000001"))),
+            "boop-exits",
+        )
+        assertFalse(XrayStickyRouting.validate(bad, XrayStickyRouting.outboundTags(static)))
     }
 }
