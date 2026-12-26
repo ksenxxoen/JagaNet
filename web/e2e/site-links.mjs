@@ -57,6 +57,18 @@ answers["/referrals/stats"] = {
   rewardDays: 0,
   daysEarned: 0,
 };
+answers["/admin/topology"] = {
+  now: "2026-11-09T12:00:00Z",
+  entry: { connectedClients: 12 },
+  hostkeyConfigured: false,
+  nodes: [
+    { id: "clients", role: "clients", name: "Clients", health: "ok", online: 12 },
+    { id: "de-1", role: "exit", name: "Germany 1", health: "ok", location: "DC1", online: 12, pingMs: 18, rxMbps: 4, txMbps: 2 },
+  ],
+  edges: [{ from: "clients", to: "de-1", pingMs: 18, trafficShare: 1 }],
+  incidents: [],
+  inactive: [],
+};
 answers["/admin/servers/overview"] = {
   now: "2026-11-09T12:00:00Z",
   range: "24h",
