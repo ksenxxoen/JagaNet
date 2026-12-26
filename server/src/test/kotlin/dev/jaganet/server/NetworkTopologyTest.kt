@@ -226,6 +226,42 @@ class NetworkTopologyTest {
         assertEquals(55.0, hopB.pingMs)
         assertEquals(0.75, hopA.trafficShare!!, 0.001)
         assertEquals(0.25, hopB.trafficShare!!, 0.001)
+        assertEquals(listOf(10, 3, 11), NetworkTopology.allocate(24, listOf(0.44, 0.11, 0.45)))
+    }
+
+    @Test fun `a stale exit takes users and throughput from the feeding balancer`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, rxBytes = 1_000, txBytes = 1_000, uptime = 30, agent = "5")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-g", "entry", "203.0.113.15")
+        val (exit, exitToken) = vless("exit-g", "exit", "203.0.113.70")
+        clock = clock.plusSeconds(60)
+        services.nodes.report(entryToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, rxBytes = 8_000_000, txBytes = 4_000_000, uptime = 90, agent = "5")))
+        services.nodes.report(exitToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, rxBytes = 90_000_000, txBytes = 90_000_000, uptime = 90, agent = "5")))
+        clock = clock.plusSeconds(360)
+        services.nodes.report(entryToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, rxBytes = 16_000_000, txBytes = 8_000_000, uptime = 450, agent = "5")))
+        ctx.db.run {
+            it.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", XrayBalancer.PREFIX + exit, 28.0, 9,
+            )
+        }
+        val g = topology(owner.session.token)
+        val balancer = g.nodes.single { it.role == "balancer" }
+        val hopExit = g.nodes.single { it.id == exit }
+        assertTrue((hopExit.rxMbps ?: 0.0) + (hopExit.txMbps ?: 0.0) < (balancer.rxMbps ?: 0.0) + (balancer.txMbps ?: 0.0) + 0.01)
+        assertEquals(balancer.id, hopExit.filterServerId)
+        assertEquals((balancer.rxMbps ?: 0.0) * 1.0, hopExit.rxMbps!!, 0.05)
     }
 
     @Test fun `a dashed address target matches hoster inventory without a servers row`() = harness(mapOf("VLESS_BALANCER" to "1", "HOSTKEY_API_KEY" to "k")) {

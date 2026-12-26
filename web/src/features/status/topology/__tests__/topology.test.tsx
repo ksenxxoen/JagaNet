@@ -5,7 +5,7 @@ import { useSession } from "@/store/session";
 import { mockApi, resetApi } from "@/test/api";
 import { ownerMe, renderApp, serversOverview, siteInfo } from "@/test/app";
 import type { Schema } from "@/api/typed";
-import { bezier, place } from "../model";
+import { bezier, place, placeBadges } from "../model";
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -74,6 +74,53 @@ describe("topology layout", () => {
     expect(layout.colX.balancers - (layout.colX.clients + 236)).toBeGreaterThanOrEqual(140);
     expect(layout.colX.exits - (layout.colX.balancers + 236)).toBeGreaterThanOrEqual(140);
     expect(bezier(10, 20, 80, 60).d).toContain("C ");
+  });
+
+  it("keeps hop badges from overlapping", () => {
+    const nodes: Schema<"TopologyNode">[] = [
+      { id: "clients", role: "clients", name: "Clients", health: "ok", serverIds: [] },
+      { id: "b1", role: "balancer", name: "B1", health: "ok", serverIds: ["b1"] },
+      { id: "b2", role: "balancer", name: "B2", health: "ok", serverIds: ["b2"] },
+      { id: "x1", role: "exit", name: "X1", health: "ok", serverIds: [] },
+      { id: "x2", role: "exit", name: "X2", health: "ok", serverIds: [] },
+      { id: "x3", role: "exit", name: "X3", health: "ok", serverIds: [] },
+    ];
+    const layout = place(nodes);
+    const hops = [
+      ["b1", "x1"],
+      ["b1", "x2"],
+      ["b1", "x3"],
+      ["b2", "x1"],
+      ["b2", "x2"],
+      ["b2", "x3"],
+    ] as const;
+    const badges = placeBadges(
+      hops.map(([from, to]) => {
+        const a = layout.pos.get(from)!;
+        const b = layout.pos.get(to)!;
+        return {
+          key: `${from}>${to}`,
+          x1: a.x + 236,
+          y1: a.y + 68,
+          x2: b.x,
+          y2: b.y + 68,
+          w: 78,
+          source: from === "b1" ? 0 : 1,
+          sources: 2,
+          target: Number(to.slice(1)) - 1,
+          targets: 3,
+        };
+      }),
+    );
+    expect(badges).toHaveLength(6);
+    for (let i = 0; i < badges.length; i++) {
+      for (let j = i + 1; j < badges.length; j++) {
+        const a = badges[i];
+        const b = badges[j];
+        const hit = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        expect(hit, `${a.key} overlaps ${b.key}`).toBe(false);
+      }
+    }
   });
 });
 

@@ -3870,6 +3870,7 @@ export interface components {
             uptime?: number;
             hosting?: components["schemas"]["HostingInfo"];
             serverIds: string[];
+            filterServerId?: string;
         };
         TopologyRes: {
             now: string;

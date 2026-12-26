@@ -13,15 +13,14 @@ import { topologyQuery } from "../queries";
 import {
   BOX,
   bezier,
-  bezierAt,
   columns,
   edgeLabel,
   endToEnd,
   hourLabel,
   inactiveLabel,
   incidentPct,
-  labelT,
   liveEdge,
+  placeBadges,
   nodeName,
   pingText,
   pingTone,
@@ -94,6 +93,39 @@ function Board({ d }: { d: Topology }) {
   };
 
   const groups = [d.edges.filter((e) => e.from === "clients"), d.edges.filter((e) => e.from !== "clients")];
+  const badges = useMemo(() => {
+    const hops = d.edges;
+    return placeBadges(
+      hops.flatMap((e) => {
+        const a = layout.pos.get(e.from);
+        const b = layout.pos.get(e.to);
+        const label = edgeLabel(e);
+        if (!a || !b || !label) return [];
+        const sources = e.from === "clients" ? cols.clients : cols.balancers;
+        const targets = e.from === "clients" ? (cols.balancers.length ? cols.balancers : cols.exits) : cols.exits;
+        return [
+          {
+            key: `${e.from}>${e.to}`,
+            x1: a.x + BOX.w,
+            y1: a.y + BOX.h / 2,
+            x2: b.x,
+            y2: b.y + BOX.h / 2,
+            w: Math.max(72, label.length * 6.4 + 16),
+            source: Math.max(
+              0,
+              sources.findIndex((n) => n.id === e.from),
+            ),
+            sources: sources.length,
+            target: Math.max(
+              0,
+              targets.findIndex((n) => n.id === e.to),
+            ),
+            targets: targets.length,
+          },
+        ];
+      }),
+    );
+  }, [cols.balancers, cols.clients, cols.exits, d.edges, layout]);
 
   return (
     <>
@@ -124,7 +156,7 @@ function Board({ d }: { d: Topology }) {
             {t("3. EXIT NODES")}
           </text>
           {groups.flatMap((group) =>
-            group.map((e, i) => {
+            group.map((e) => {
               const a = layout.pos.get(e.from);
               const b = layout.pos.get(e.to);
               if (!a || !b) return null;
@@ -142,8 +174,8 @@ function Board({ d }: { d: Topology }) {
                   ? "#3f9d6a"
                   : "#64748b";
               const label = edgeLabel(e);
-              const at = bezierAt(x1, y1, x2, y2, labelT(i, group.length));
-              const pillW = label ? Math.max(72, label.length * 6.4 + 16) : 0;
+              const badge = badges.find((b) => b.key === `${e.from}>${e.to}`);
+              const pillW = badge?.w ?? 0;
               return (
                 <g
                   key={`${e.from}>${e.to}`}
@@ -153,8 +185,8 @@ function Board({ d }: { d: Topology }) {
                 >
                   <path d={curve.d} fill="none" stroke="transparent" strokeWidth={16} />
                   <path d={curve.d} fill="none" stroke={stroke} strokeWidth={on ? 3.2 : 1.8} />
-                  {label ? (
-                    <g transform={`translate(${at.x - pillW / 2} ${at.y - 11})`}>
+                  {label && badge ? (
+                    <g transform={`translate(${badge.x} ${badge.y})`}>
                       <rect width={pillW} height={22} rx={11} className="fill-paper stroke-line" strokeWidth={1} />
                       <text x={pillW / 2} y={15} textAnchor="middle" className="fill-ink text-[10px] font-medium">
                         {label}
@@ -328,7 +360,7 @@ function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
       <PropGrid rows={rows} />
       {n.role === "exit" ? <Hosting n={n} /> : null}
       {n.role === "exit" ? (
-        <Link to="/admin" search={{ tab: "users", server: n.id }} className={cn(buttonVariants(), "mt-4 inline-flex")}>
+        <Link to="/admin" search={{ tab: "users", server: n.filterServerId ?? n.id }} className={cn(buttonVariants(), "mt-4 inline-flex")}>
           {t("User list ({n})", { n: n.online ?? 0 })}
         </Link>
       ) : null}

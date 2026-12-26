@@ -60,7 +60,58 @@ export function bezierAt(x1: number, y1: number, x2: number, y2: number, u: numb
 
 export function labelT(i: number, n: number) {
   if (n <= 1) return 0.5;
-  return 0.4 + (i / (n - 1)) * 0.2;
+  return 0.26 + (i / (n - 1)) * 0.48;
+}
+
+export type BadgeBox = { key: string; x: number; y: number; w: number; h: number; t: number };
+
+const overlaps = (a: BadgeBox, b: BadgeBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+/** Place hop badges along the curves, then nudge any overlapping pills apart. */
+export function placeBadges(
+  edges: {
+    key: string;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    w: number;
+    source: number;
+    sources: number;
+    target: number;
+    targets: number;
+  }[],
+): BadgeBox[] {
+  const badges = edges.map((e) => {
+    const span = Math.max(1, e.sources * e.targets - 1);
+    const slot = e.source * e.targets + e.target;
+    const t = e.sources * e.targets <= 1 ? 0.5 : 0.26 + (slot / span) * 0.48;
+    const at = bezierAt(e.x1, e.y1, e.x2, e.y2, t);
+    return { key: e.key, x: at.x - e.w / 2, y: at.y - 11, w: e.w, h: 22, t };
+  });
+  for (let pass = 0; pass < 12; pass++) {
+    let moved = false;
+    for (let i = 0; i < badges.length; i++) {
+      for (let j = i + 1; j < badges.length; j++) {
+        const a = badges[i];
+        const b = badges[j];
+        if (!overlaps(a, b)) continue;
+        moved = true;
+        const edge = edges[j];
+        const nextT = Math.min(0.74, Math.max(0.26, b.t + (b.t >= 0.5 ? 0.06 : -0.06)));
+        if (nextT !== b.t) {
+          const at = bezierAt(edge.x1, edge.y1, edge.x2, edge.y2, nextT);
+          badges[j] = { ...b, t: nextT, x: at.x - edge.w / 2, y: at.y - 11 };
+        }
+        if (overlaps(badges[i], badges[j])) {
+          const gap = badges[i].y + badges[i].h - badges[j].y + 3;
+          badges[j] = { ...badges[j], y: badges[j].y + Math.max(gap, 12) };
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return badges;
 }
 
 export function mbps(n: number | null | undefined) {

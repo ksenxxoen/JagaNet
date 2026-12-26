@@ -4515,6 +4515,7 @@ components:
         serverIds:
           type: array
           items: {type: string}
+        filterServerId: {type: string}
       required: [id, role, name, health, serverIds]
       x-kotlin: dev.jaganet.server.services.TopologyNode
     TopologyRes:

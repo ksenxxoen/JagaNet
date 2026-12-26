@@ -53,6 +53,8 @@ data class TopologyNode(
     val hosting: HostingInfo? = null,
     /** Profile ids behind a grouped balancer. Empty for clients and exits. */
     val serverIds: List<String> = emptyList(),
+    /** Server id the user list should filter by. A cascade exit with no direct tunnels uses its feeding balancer. */
+    val filterServerId: String? = null,
 )
 
 @Serializable
@@ -228,6 +230,7 @@ class NetworkTopology(
                 n.cascadeRole != CASCADE_ENTRY && n.id !in shown && unused.none { it.id == n.id } && inactive.none { it.id == n.id }
             }.map { TopologyInactive(it.id, it.displayName ?: it.name, "unused") }
         }
+        attributeExits(nodesOut, edges, byId, now, list.map { it.id }.toSet())
         val healthy = nodesOut.count { it.role == "exit" && it.health == "ok" }
         for (i in nodesOut.indices) {
             if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
@@ -301,6 +304,44 @@ class NetworkTopology(
             health = health,
             serverIds = ids,
         )
+    }
+
+    private fun attributeExits(
+        nodes: MutableList<TopologyNode>,
+        edges: List<TopologyEdge>,
+        byId: Map<String, OverviewServer>,
+        now: Instant,
+        serverIds: Set<String>,
+    ) {
+        val balancers = nodes.filter { it.role == "balancer" }.associateBy { it.id }
+        val hops = edges.filter { it.from in balancers && it.trafficShare != null }
+        if (hops.isEmpty()) return
+        val allocated = mutableMapOf<String, Int>()
+        for ((balancerId, outs) in hops.groupBy { it.from }) {
+            val parts = allocate(balancers[balancerId]?.online ?: 0, outs.map { it.trafficShare ?: 0.0 })
+            outs.forEachIndexed { i, edge -> allocated[edge.to] = (allocated[edge.to] ?: 0) + parts[i] }
+        }
+        for (i in nodes.indices) {
+            val node = nodes[i]
+            if (node.role != "exit") continue
+            val incoming = hops.filter { it.to == node.id }
+            if (incoming.isEmpty()) continue
+            val direct = node.online ?: 0
+            val fresh = node.id in serverIds && freshReport(node.id, byId, now)
+            val online = if (direct == 0 || !fresh) allocated[node.id] ?: direct else direct
+            val missingRate = node.rxMbps == null && node.txMbps == null
+            val rx = if (!fresh || missingRate) incoming.sumOf { (balancers[it.from]?.rxMbps ?: 0.0) * (it.trafficShare ?: 0.0) } else node.rxMbps
+            val tx = if (!fresh || missingRate) incoming.sumOf { (balancers[it.from]?.txMbps ?: 0.0) * (it.trafficShare ?: 0.0) } else node.txMbps
+            val feeder = incoming.maxWith(compareBy<TopologyEdge> { it.trafficShare ?: 0.0 }.thenByDescending { it.from }).from
+            val filter = if (node.id !in serverIds || direct == 0) feeder else node.id
+            nodes[i] = node.copy(online = online, rxMbps = rx, txMbps = tx, filterServerId = filter)
+        }
+    }
+
+    private fun freshReport(id: String, byId: Map<String, OverviewServer>, now: Instant): Boolean {
+        val raw = byId[id]?.lastReportAt ?: return false
+        val at = runCatching { Instant.parse(raw) }.getOrNull() ?: return false
+        return !at.isBefore(now.minus(Duration.ofMinutes(5)))
     }
 
     private fun representative(group: List<AdminNode>, byId: Map<String, OverviewServer>): AdminNode {
@@ -550,6 +591,23 @@ class NetworkTopology(
 
     companion object {
         const val CLIENTS = "clients"
+
+        /** Split [total] by [shares] with largest-remainder rounding so the parts sum to [total]. */
+        internal fun allocate(total: Int, shares: List<Double>): List<Int> {
+            if (shares.isEmpty()) return emptyList()
+            if (total <= 0) return List(shares.size) { 0 }
+            val raw = shares.map { total * it.coerceAtLeast(0.0) }
+            val parts = raw.map { kotlin.math.floor(it).toInt() }.toMutableList()
+            var left = total - parts.sum()
+            val order = raw.indices.sortedWith(compareByDescending<Int> { raw[it] - parts[it] }.thenBy { it })
+            var i = 0
+            while (left > 0) {
+                parts[order[i % order.size]] += 1
+                left--
+                i++
+            }
+            return parts
+        }
         private val DASHED_IP = Regex("""(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})""")
 
         internal fun dashedIp(target: String): String? {
