@@ -105,7 +105,7 @@ class LatencyTest {
         uptime = 10_000, proxyUptime = 9_000,
     )
 
-    private fun spike(leg: String, host: NodeLatencyHost = NodeLatencyHost(retransPct = 0.1, cpuStealPct = 0.2), uptime: Long = 10_000) =
+    private fun spike(leg: String, host: NodeLatencyHost = NodeLatencyHost(retransPct = 0.1, cpuStealPct = 0.34975225881667155), uptime: Long = 10_000) =
         NodeLatencyReport(
             legs = listOf(
                 NodeLatencyLeg("client_to_entry", p50Ms = 45.0, p90Ms = if (leg == "client_to_entry") 320.0 else 50.0, p99Ms = if (leg == "client_to_entry") 420.0 else 60.0, sampleCount = 20),
@@ -149,6 +149,9 @@ class LatencyTest {
         assertEquals("open", open.single().status)
         assertTrue(open.single().peakP99Ms!! >= 400.0)
         assertTrue(sent.any { it.first.contains("Задержка") && it.second.contains("клиент → вход") })
+        assertTrue(sent.none { it.first.contains("[Boop VPN]") || it.first.contains("BoopVPN") }, sent.joinToString { it.first })
+        assertTrue(sent.any { "CPU steal 0.3%" in it.second }, sent.joinToString { it.second })
+        assertTrue(sent.none { "0.34975" in it.second })
         val alerts = ctx.db.run { it.query("SELECT key, resolved_at FROM monitor_alerts WHERE key LIKE 'latency:%'") }
         assertEquals(1, alerts.size)
         assertNull(alerts.single()["resolved_at"])

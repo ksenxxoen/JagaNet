@@ -180,7 +180,10 @@ object LatencyMath {
 object LatencyClassifier {
     fun classify(s: LatencySignals, cfg: LatencyConfig): LatencyCause {
         val evidence = linkedMapOf<String, String>()
-        fun put(k: String, v: Any?) { if (v != null) evidence[k] = v.toString() }
+        fun put(k: String, v: Any?) {
+            if (v == null) return
+            evidence[k] = if (k.endsWith("Pct") && v is Number) LatencyMonitor.pct(v.toDouble()) else v.toString()
+        }
         put("leg", s.leg)
         put("target", s.target.ifEmpty { null })
         put("p50Ms", s.p50Ms)
@@ -429,8 +432,8 @@ class LatencyMonitor(
             appendLine("Пик p99 ${fmt(leg.p99Ms)} мс, p90 ${fmt(leg.p90Ms)} мс")
             appendLine("Причина: ${cause.summary}")
             append("Уверенность: ${confidenceRu(cause.confidence)}")
-            cause.evidence["retransPct"]?.let { append("\nРетрансмиты $it%") }
-            cause.evidence["cpuStealPct"]?.let { append("\nCPU steal $it%") }
+            cause.evidence["retransPct"]?.toDoubleOrNull()?.let { append("\nРетрансмиты ${pct(it)}%") }
+            cause.evidence["cpuStealPct"]?.toDoubleOrNull()?.let { append("\nCPU steal ${pct(it)}%") }
         }
         notify("Задержка: $name", text)
         ctx.db.run { it.exec("UPDATE monitor_alerts SET last_notified_at=? WHERE key=? AND resolved_at IS NULL", now, key) }
@@ -446,7 +449,7 @@ class LatencyMonitor(
 
     private suspend fun notify(subject: String, text: String) {
         log.warn("latency alert: $subject")
-        for (s in sinks()) runCatching { s.send("[Boop VPN] $subject", text) }.onFailure { log.error("latency alert delivery failed", it) }
+        for (s in sinks()) runCatching { s.send(subject, text) }.onFailure { log.error("latency alert delivery failed", it) }
     }
 
     private suspend fun nodeLabel(id: String) = ctx.db.run { sql ->
@@ -555,5 +558,6 @@ class LatencyMonitor(
         }
         fun confidenceRu(c: String) = when (c) { "high" -> "высокая"; "medium" -> "средняя"; else -> "низкая" }
         fun fmt(v: Double?) = if (v == null) "?" else if (v >= 10) "${Math.round(v)}" else "${Math.round(v * 10) / 10.0}"
+        fun pct(v: Double) = "%.1f".format(java.util.Locale.US, v)
     }
 }
