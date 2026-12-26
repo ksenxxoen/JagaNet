@@ -218,6 +218,7 @@ class StickyBalancerService(private val ctx: Ctx) {
                 recoverTicks = r.int("recover_ticks"),
                 lastDrainAt = r.instantOrNull("last_drain_at"),
                 score = (r["last_score"] as Number?)?.toDouble() ?: 0.0,
+                deadTicks = (r["dead_ticks"] as Number?)?.toInt() ?: 0,
             )
         }
         val counts = assignments.values.groupingBy { it.exitId }.eachCount()
@@ -254,11 +255,12 @@ class StickyBalancerService(private val ctx: Ctx) {
         val bwExit = hop?.exitBytes?.let { bytesToBps(it) }
         val bandwidth = listOfNotNull(bwHost, bwExit).maxOrNull()
         val failRate = hop?.let { s -> if (s.sampleCount > 0) s.probeFailCount.toDouble() / s.sampleCount.toDouble() else null }
-        val last = matched?.instantOrNull("last_report_at") ?: hop?.at ?: entry.instantOrNull("last_report_at") ?: now
+        val last = matched?.instantOrNull("last_report_at")
         return ExitSnapshot(
             id = tag,
             outboundTag = tag,
             lastReportAt = last,
+            probeAt = hop?.at,
             maintenance = matched?.bool("maintenance") ?: false,
             active = matched?.bool("active") ?: true,
             status = matched?.strOrNull("status") ?: NodeStatus.OK,
@@ -367,9 +369,9 @@ class StickyBalancerService(private val ctx: Ctx) {
                 val serverId = loaded.exits.firstOrNull { it.outboundTag == tag }?.serverId
                 sql.exec(
                     """INSERT INTO exit_balancer_state
-                         (entry_server_id, exit_server_id, exit_outbound_tag, health, degrade_ticks, recover_ticks, last_drain_at, last_score, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    entryId, serverId, tag, st.health.name.lowercase(), st.degradeTicks, st.recoverTicks, st.lastDrainAt, st.score, now,
+                         (entry_server_id, exit_server_id, exit_outbound_tag, health, degrade_ticks, recover_ticks, last_drain_at, last_score, dead_ticks, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    entryId, serverId, tag, st.health.name.lowercase(), st.degradeTicks, st.recoverTicks, st.lastDrainAt, st.score, st.deadTicks, now,
                 )
             }
             if (changed || sql.one("SELECT 1 AS one FROM sticky_routing_revisions WHERE entry_server_id=?", entryId) == null) {
@@ -394,6 +396,7 @@ class StickyBalancerService(private val ctx: Ctx) {
         val base = when (kind) {
             StickyBalancer.FAILOVER -> dev.jaganet.api.i18n.I18n.tr(lang, "Moved {n} users off a dead exit", "n" to n)
             StickyBalancer.DRAIN -> dev.jaganet.api.i18n.I18n.tr(lang, "Drained {n} users from a degraded exit", "n" to n)
+            StickyBalancer.REBALANCE -> dev.jaganet.api.i18n.I18n.tr(lang, "Rebalanced {n} users onto a healthy exit", "n" to n)
             StickyBalancer.INITIAL -> dev.jaganet.api.i18n.I18n.tr(lang, "Assigned {n} new users", "n" to n)
             "cleanup" -> dev.jaganet.api.i18n.I18n.tr(lang, "Removed {n} inactive users", "n" to n)
             else -> dev.jaganet.api.i18n.I18n.tr(lang, "Balancer event {kind}", "kind" to kind)

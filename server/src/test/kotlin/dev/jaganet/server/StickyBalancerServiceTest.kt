@@ -298,6 +298,28 @@ class StickyBalancerServiceTest {
         assertEquals(0, ctx.db.run { it.one("SELECT count(*)::int AS n FROM balancer_events WHERE kind='drain'")!!.int("n") })
     }
 
+    @Test fun `stale exit report with healthy entry probes does not fail over`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (exitA, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (exitB, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        repeat(6) { signIn("live$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf(XrayBalancer.PREFIX + exitA, XrayBalancer.PREFIX + exitB)
+        reportHealthy(entryToken, exits = tags)
+        reportHealthy(tokenA)
+        reportHealthy(tokenB)
+        services.sticky.tick()
+        ctx.db.run { it.exec("UPDATE servers SET last_report_at=? WHERE id=?", clock.minus(Duration.ofDays(5)), exitA) }
+        clock = clock.plusSeconds(60)
+        reportHealthy(entryToken, exits = tags)
+        services.sticky.tick()
+        val health = ctx.db.run { it.one("SELECT health FROM exit_balancer_state WHERE exit_outbound_tag=?", tags[0])!!.str("health") }
+        assertEquals("healthy", health)
+        val onA = ctx.db.run { it.one("SELECT count(*)::int AS n FROM user_exit_assignments WHERE exit_outbound_tag=?", tags[0])!!.int("n") }
+        assertTrue(onA > 0)
+        assertEquals(0, ctx.db.run { it.one("SELECT count(*)::int AS n FROM balancer_events WHERE kind='failover'")!!.int("n") })
+    }
+
     @Test fun `an entry with no reported balancer pool creates no assignments`() = harness(mapOf("VLESS_BALANCER" to "1")) {
         val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
         vless("exit-a", "exit-a.example.com", "exit")

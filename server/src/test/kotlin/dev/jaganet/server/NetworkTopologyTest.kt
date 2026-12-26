@@ -689,4 +689,55 @@ class NetworkTopologyTest {
         assertEquals(card.online, listed.total)
         assertTrue((card.stickyAssigned ?: 0) > 0)
     }
+
+    @Test fun `code tagged exit card and server user list share the same online users`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, code: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", code, maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-parity", "entry", "203.0.113.36", "XX")
+        val (exitId, exitToken) = vless("exit-parity", "exit", "203.0.113.71", "XX")
+        val (_, tokenB) = vless("exit-parity-b", "exit", "203.0.113.72", "YY")
+        repeat(4) { signIn("parity$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf("boop-exit-xx", "boop-exit-yy")
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                latency = NodeLatencyReport(
+                    legs = tags.map { NodeLatencyLeg("entry_to_exit", it, p50Ms = 20.0, sampleCount = 8, probeFailCount = 0) },
+                    host = NodeLatencyHost(balancerExits = tags.associateWith { 60_000L }),
+                ),
+            ),
+        )
+        services.nodes.report(exitToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.nodes.report(tokenB, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.sticky.tick()
+        ctx.db.run {
+            it.exec("UPDATE user_exit_assignments SET exit_server_id=NULL WHERE exit_outbound_tag=?", "boop-exit-xx")
+            it.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            it.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id=?", clock, entry)
+        }
+        val g = topology(owner.session.token)
+        val card = g.nodes.single { it.id == exitId }
+        val listed = Protocols.json.decodeFromString(
+            CtlUsersRes.serializer(),
+            b.createClient {}.get("/v1/admin/users?server=$exitId") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
+        )
+        assertTrue((card.online ?: 0) > 1)
+        assertEquals(card.online, listed.total)
+        assertEquals(listed.total, listed.users.size)
+    }
 }

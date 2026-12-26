@@ -84,6 +84,8 @@ data class ExitSnapshot(
     val retransPct: Double? = null,
     val bandwidthBps: Long? = null,
     val assignedUsers: Int = 0,
+    /** Timestamp of the latest entry_to_exit probe sample for this exit. */
+    val probeAt: Instant? = null,
 )
 
 data class ExitRuntime(
@@ -92,6 +94,7 @@ data class ExitRuntime(
     val recoverTicks: Int = 0,
     val lastDrainAt: Instant? = null,
     val score: Double = 0.0,
+    val deadTicks: Int = 0,
 )
 
 data class UserOnEntry(
@@ -250,18 +253,93 @@ object StickyBalancer {
             }
         }
 
+        rebalance(cfg, input, kept, counts, runtime, events, now, liveUsers, ::place, ::healthOf).also { moved += it }
+
         if (removed > 0) events += BalancerTickEvent("cleanup", null, removed, "removed $removed inactive users")
         return StickyTickResult(kept, runtime, events, moved, removed)
     }
 
+    private fun rebalance(
+        cfg: StickyBalancerConfig,
+        input: StickyTickInput,
+        kept: MutableMap<String, StickyAssignment>,
+        counts: MutableMap<String, Int>,
+        runtime: MutableMap<String, ExitRuntime>,
+        events: MutableList<BalancerTickEvent>,
+        now: Instant,
+        liveUsers: Map<String, UserOnEntry>,
+        place: (String, String, String, StickyAssignment?) -> Unit,
+        healthOf: (String) -> ExitHealth,
+    ): Int {
+        val healthy = input.exits.filter { healthOf(it.id) == ExitHealth.HEALTHY }
+        if (healthy.size < 2 || kept.isEmpty()) return 0
+        val fair = kept.size.toDouble() / healthy.size
+        val over = input.exits.filter { (counts[it.id] ?: 0) > fair * 1.25 }
+            .maxByOrNull { counts[it.id] ?: 0 }
+        val underSevere = healthy.filter { (counts[it.id] ?: 0) < fair * 0.60 }
+            .minByOrNull { counts[it.id] ?: 0 }
+        val started = kept.values.any { it.moveReason == REBALANCE }
+        val under = underSevere ?: healthy.filter { (counts[it.id] ?: 0) + 1 < fair }.minByOrNull { counts[it.id] ?: 0 }
+        val source = over ?: input.exits.filter { (counts[it.id] ?: 0) > fair + 1 }.maxByOrNull { counts[it.id] ?: 0 }
+        if (under == null || source == null) return 0
+        val overCount = counts[source.id] ?: 0
+        val underCount = counts[under.id] ?: 0
+        if (overCount - underCount < 5) return 0
+        if (!started && (underSevere == null || over == null)) return 0
+        val prev = runtime[source.id] ?: ExitRuntime()
+        val cooled = prev.lastDrainAt == null || Duration.between(prev.lastDrainAt, now).seconds >= cfg.drainCooldownSeconds
+        if (!cooled) return 0
+        val excess = overCount - fair
+        val room = fair - underCount
+        val batchCap = max(1, ceil(excess * cfg.drainFraction).toInt())
+        val limit = min(batchCap.toDouble(), min(overCount - fair, room)).toInt()
+        if (limit <= 0) return 0
+        val movable = kept.values.filter { it.exitId == source.id }.filter { a ->
+            a.moveReason == INITIAL || Duration.between(a.lastMovedAt, now).seconds >= cfg.userCooldownSeconds
+        }.sortedWith(
+            compareBy<StickyAssignment> { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }.thenBy { it.userUuid },
+        )
+        var n = 0
+        for (a in movable) {
+            if (n >= limit) break
+            if ((counts[source.id] ?: 0) <= fair) break
+            if ((counts[under.id] ?: 0) >= fair) break
+            place(a.userUuid, under.id, REBALANCE, a)
+            n++
+        }
+        if (n > 0) {
+            runtime[source.id] = (runtime[source.id] ?: prev).copy(lastDrainAt = now)
+            events += BalancerTickEvent(REBALANCE, source.id, n, "rebalanced $n users onto a healthy exit")
+        }
+        return n
+    }
+
+    internal fun probesRecent(exit: ExitSnapshot, now: Instant): Boolean {
+        val at = exit.probeAt ?: return false
+        return !at.isBefore(now.minus(Duration.ofMinutes(5)))
+    }
+
+    internal fun probesSucceeded(exit: ExitSnapshot, now: Instant): Boolean {
+        if (!probesRecent(exit, now) || exit.sampleCount <= 0) return false
+        if (exit.probeFailCount >= exit.sampleCount) return false
+        if ((exit.probeFailRate ?: 0.0) >= 1.0) return false
+        return true
+    }
+
+    internal fun probesAllFailed(exit: ExitSnapshot, now: Instant): Boolean {
+        if (!probesRecent(exit, now) || exit.sampleCount <= 0) return false
+        return exit.probeFailCount >= exit.sampleCount || (exit.probeFailRate ?: 0.0) >= 1.0
+    }
+
     internal fun instantDead(cfg: StickyBalancerConfig, exit: ExitSnapshot, now: Instant): Boolean {
         if (!exit.active || exit.maintenance) return true
-        if (exit.status == "blocked" || exit.status == "maintenance") return true
+        val status = exit.status.lowercase()
+        if (status == "blocked" || status == "maintenance" || status == "disabled" || status == "inactive") return true
+        if (probesSucceeded(exit, now)) return false
+        if (probesAllFailed(exit, now)) return false
         val last = exit.lastReportAt
         if (exit.serverId != null && last == null) return true
         if (last != null && Duration.between(last, now) > cfg.offlineAfter) return true
-        if (exit.sampleCount > 0 && exit.probeFailCount >= exit.sampleCount) return true
-        if ((exit.probeFailRate ?: 0.0) >= 1.0 && exit.sampleCount > 0) return true
         return false
     }
 
@@ -297,7 +375,14 @@ object StickyBalancer {
     private fun nextHealth(cfg: StickyBalancerConfig, exit: ExitSnapshot, prev: ExitRuntime, now: Instant): ExitRuntime {
         val score = loadScore(cfg, exit, 1, max(1, exit.assignedUsers))
         if (instantDead(cfg, exit, now)) {
-            return prev.copy(health = ExitHealth.DEAD, degradeTicks = 0, recoverTicks = 0, score = score)
+            return prev.copy(health = ExitHealth.DEAD, degradeTicks = 0, recoverTicks = 0, deadTicks = 0, score = score)
+        }
+        if (probesAllFailed(exit, now)) {
+            val ticks = prev.deadTicks + 1
+            if (ticks >= cfg.degradeTicks) {
+                return prev.copy(health = ExitHealth.DEAD, degradeTicks = 0, recoverTicks = 0, deadTicks = ticks, score = score)
+            }
+            return prev.copy(deadTicks = ticks, score = score)
         }
         // Composite score ranks placement only. Degraded starts from explicit bottleneck thresholds.
         val bad = instantBad(cfg, exit)
@@ -305,13 +390,13 @@ object StickyBalancer {
         return when (prev.health) {
             ExitHealth.DEAD, ExitHealth.HEALTHY -> {
                 val ticks = if (bad) prev.degradeTicks + 1 else 0
-                if (ticks >= cfg.degradeTicks) prev.copy(health = ExitHealth.DEGRADED, degradeTicks = ticks, recoverTicks = 0, score = score)
-                else prev.copy(health = ExitHealth.HEALTHY, degradeTicks = ticks, recoverTicks = 0, score = score)
+                if (ticks >= cfg.degradeTicks) prev.copy(health = ExitHealth.DEGRADED, degradeTicks = ticks, recoverTicks = 0, deadTicks = 0, score = score)
+                else prev.copy(health = ExitHealth.HEALTHY, degradeTicks = ticks, recoverTicks = 0, deadTicks = 0, score = score)
             }
             ExitHealth.DEGRADED -> {
                 val ticks = if (recovered) prev.recoverTicks + 1 else 0
-                if (ticks >= cfg.recoverTicks) prev.copy(health = ExitHealth.HEALTHY, degradeTicks = 0, recoverTicks = ticks, score = score)
-                else prev.copy(health = ExitHealth.DEGRADED, degradeTicks = if (bad) prev.degradeTicks + 1 else prev.degradeTicks, recoverTicks = ticks, score = score)
+                if (ticks >= cfg.recoverTicks) prev.copy(health = ExitHealth.HEALTHY, degradeTicks = 0, recoverTicks = ticks, deadTicks = 0, score = score)
+                else prev.copy(health = ExitHealth.DEGRADED, degradeTicks = if (bad) prev.degradeTicks + 1 else prev.degradeTicks, recoverTicks = ticks, deadTicks = 0, score = score)
             }
         }
     }

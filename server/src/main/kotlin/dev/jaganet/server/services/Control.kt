@@ -133,7 +133,9 @@ class Control(
      */
     suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null, server: String? = null): CtlUsersRes = ctx.db.run { sql ->
         val q = query?.trim().orEmpty().take(200)
-        val node = server?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+        val node = server?.trim()?.takeIf { it.isNotEmpty() }?.take(80)?.let { key ->
+            ExitPresence.resolveKey(sql, key)
+        }
         val (pageNo, pageSize, off) = ctlUsersPage(page, offset, limit)
         val threshold = settings(sql).sharingThreshold
         val uname = usernameColumn(sql)

@@ -16,6 +16,9 @@ object ExitPresence {
 
     data class Ref(val serverId: String?, val tags: Set<String>)
 
+    /** Canonical filter key: a matched servers.id when one exists, otherwise the original identifier. */
+    fun resolveKey(sql: Sql, key: String): String = resolve(sql, key).serverId ?: key.trim()
+
     fun resolve(sql: Sql, key: String): Ref {
         val raw = key.trim()
         if (raw.isEmpty()) return Ref(null, emptySet())

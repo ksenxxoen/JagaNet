@@ -251,10 +251,8 @@ class NetworkTopology(
             for (i in nodesOut.indices) {
                 val node = nodesOut[i]
                 if (node.role != "exit") continue
-                val fed = edges.any { it.to == node.id && it.from != CLIENTS }
-                if (!fed) continue
                 val online = ExitPresence.onlineUserIds(sql, node.id, now).size
-                nodesOut[i] = node.copy(online = online, filterServerId = node.id)
+                nodesOut[i] = node.copy(online = online, filterServerId = ExitPresence.resolveKey(sql, node.id))
             }
         }
         val healthy = nodesOut.count { it.role == "exit" && it.health == "ok" }

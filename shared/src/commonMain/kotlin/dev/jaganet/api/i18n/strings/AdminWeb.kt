@@ -371,6 +371,7 @@ internal val adminWebStrings: List<S> = listOf(
     S("Routing revision not applied yet, latest {latest}", "Ревизия маршрутизации ещё не применена, последняя {latest}", "Routing Revision noch nicht angewendet, letzte {latest}"),
     S("Moved {n} users off a dead exit", "С мёртвого выхода снято пользователей: {n}", "{n} Nutzer von einem toten Ausgang genommen"),
     S("Drained {n} users from a degraded exit", "С перегруженного выхода снято пользователей: {n}", "{n} Nutzer von einem belasteten Ausgang genommen"),
+    S("Rebalanced {n} users onto a healthy exit", "Перераспределено пользователей на исправный выход: {n}", "{n} Nutzer auf einen gesunden Ausgang verteilt"),
     S("Assigned {n} new users", "Назначено новых пользователей: {n}", "{n} neue Nutzer zugewiesen"),
     S("Removed {n} inactive users", "Снято неактивных пользователей: {n}", "{n} inaktive Nutzer entfernt"),
     S("Balancer event {kind}", "Событие балансировщика {kind}", "Balancer Ereignis {kind}"),

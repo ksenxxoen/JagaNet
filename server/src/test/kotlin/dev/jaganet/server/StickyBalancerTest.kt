@@ -7,6 +7,7 @@ import dev.jaganet.server.services.StickyAssignment
 import dev.jaganet.server.services.StickyBalancer
 import dev.jaganet.server.services.StickyBalancerConfig
 import dev.jaganet.server.services.StickyTickInput
+import dev.jaganet.server.services.StickyTickResult
 import dev.jaganet.server.services.UserOnEntry
 import dev.jaganet.server.services.XrayBalancer
 import dev.jaganet.server.services.XrayStickyRouting
@@ -42,6 +43,8 @@ class StickyBalancerTest {
         maintenance: Boolean = false,
         lastReportAt: Instant? = Instant.parse("2099-01-01T00:00:00Z"),
         status: String = "ok",
+        probeAt: Instant? = now,
+        serverId: String? = null,
     ) = ExitSnapshot(
         id = id,
         outboundTag = XrayBalancer.PREFIX + id,
@@ -57,6 +60,8 @@ class StickyBalancerTest {
         probeFailCount = fails,
         retransPct = retrans,
         bandwidthBps = bw,
+        serverId = serverId,
+        probeAt = probeAt,
     )
 
     private fun users(n: Int) = (1..n).map { UserOnEntry("00000000-0000-4000-8000-%012d".format(it)) }
@@ -146,7 +151,7 @@ class StickyBalancerTest {
         val healthy = listOf(exit("exit-a"), exit("exit-b"), exit("exit-c"))
         val first = tick(t0, users, healthy)
         val cooled = first.assignments.mapValues { (_, a) -> a.copy(lastMovedAt = t0, moveReason = StickyBalancer.DRAIN) }
-        val dead = listOf(exit("exit-a", lastReportAt = t0.minus(Duration.ofMinutes(5))), exit("exit-b"), exit("exit-c"))
+        val dead = listOf(exit("exit-a", lastReportAt = t0.minus(Duration.ofMinutes(5)), samples = 0, probeAt = null), exit("exit-b"), exit("exit-c"))
         val failed = tick(t0.plus(Duration.ofMinutes(1)), users, dead, cooled, first.runtime)
         assertEquals(ExitHealth.DEAD, failed.runtime["exit-a"]!!.health)
         assertEquals(0, counts(failed.assignments)["exit-a"] ?: 0)
@@ -203,6 +208,57 @@ class StickyBalancerTest {
         val score = StickyBalancer.loadScore(cfg, sample, 3, 22)
         assertTrue(score in 0.40..0.65, "score $score")
         assertFalse(StickyBalancer.instantBad(cfg, sample))
+    }
+
+    @Test fun `stale server report with healthy probes stays alive and does not fail over`() {
+        val users = users(12)
+        val live = listOf(
+            exit("exit-a", lastReportAt = t0.minus(Duration.ofDays(5)), serverId = "node-a", p90 = 20.0, fail = 0.0, samples = 8, fails = 0, probeAt = t0),
+            exit("exit-b"),
+            exit("exit-c"),
+        )
+        val first = tick(t0, users, live)
+        val second = tick(t0.plus(Duration.ofMinutes(1)), users, live.map { it.copy(probeAt = t0.plus(Duration.ofMinutes(1))) }, first.assignments, first.runtime)
+        assertEquals(ExitHealth.HEALTHY, second.runtime["exit-a"]!!.health)
+        assertTrue(second.events.none { it.kind == StickyBalancer.FAILOVER })
+        assertTrue((counts(second.assignments)["exit-a"] ?: 0) > 0)
+    }
+
+    @Test fun `a single failed probe interval does not mark an exit dead`() {
+        val users = users(9)
+        val healthy = listOf(exit("exit-a"), exit("exit-b"))
+        val first = tick(t0, users, healthy)
+        val failed = listOf(
+            exit("exit-a", fail = 1.0, samples = 8, fails = 8, probeAt = t0.plus(Duration.ofMinutes(1))),
+            exit("exit-b", probeAt = t0.plus(Duration.ofMinutes(1))),
+        )
+        val once = tick(t0.plus(Duration.ofMinutes(1)), users, failed, first.assignments, first.runtime)
+        assertEquals(ExitHealth.HEALTHY, once.runtime["exit-a"]!!.health)
+        assertTrue(once.events.none { it.kind == StickyBalancer.FAILOVER })
+        val twiceSnaps = failed.map { it.copy(probeAt = t0.plus(Duration.ofMinutes(2))) }
+        val twice = tick(t0.plus(Duration.ofMinutes(2)), users, twiceSnaps, once.assignments, once.runtime)
+        assertEquals(ExitHealth.DEAD, twice.runtime["exit-a"]!!.health)
+        assertEquals(0, counts(twice.assignments)["exit-a"] ?: 0)
+    }
+
+    @Test fun `gentle rebalance returns users to recovered healthy exits`() {
+        val users = users(250)
+        val exits = listOf(exit("exit-a"), exit("exit-b"), exit("exit-c"))
+        val packed = users.associate { u ->
+            u.uuid to StickyAssignment(u.uuid, "exit-a", XrayBalancer.PREFIX + "exit-a", t0.minus(Duration.ofHours(1)), t0.minus(Duration.ofHours(1)), StickyBalancer.FAILOVER)
+        }
+        var state = StickyTickResult(packed, exits.associate { it.id to ExitRuntime(health = ExitHealth.HEALTHY) }, emptyList(), 0, 0)
+        var now = t0
+        repeat(12) {
+            now = now.plus(Duration.ofMinutes(3))
+            val snaps = exits.map { it.copy(probeAt = now, lastReportAt = now) }
+            state = tick(now, users, snaps, state.assignments, state.runtime)
+        }
+        val c = counts(state.assignments)
+        val vals = listOf(c["exit-a"] ?: 0, c["exit-b"] ?: 0, c["exit-c"] ?: 0)
+        assertEquals(250, vals.sum())
+        assertTrue(vals.all { n -> n in 70..100 }, vals.toString())
+        assertTrue(state.assignments.values.any { it.moveReason == StickyBalancer.REBALANCE } || vals.all { it in 80..90 })
     }
 
     @Test fun `health and load scoring ignore traffic quota fields`() {
