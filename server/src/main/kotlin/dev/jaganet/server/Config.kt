@@ -53,6 +53,7 @@ data class Config(
     /** Outgoing e-mail (sign-in codes, alerts). Null = not set up. */
     val smtp: Smtp? = null,
     val monitor: MonitorConfig = MonitorConfig(),
+    val latency: LatencyConfig = LatencyConfig(),
     /** BitTorrent counters of this machine's VPN devices, written by traffic.py; missing = no split. */
     val trafficClassesFile: String = "/run/boop/traffic.json",
     /** Where the free plan's speed limit for this machine's VPN is written for traffic.py; null = not written. */
@@ -161,6 +162,24 @@ data class Config(
                         security = security,
                     )
                 },
+                latency = LatencyConfig(
+                    openAfter = (env["LATENCY_OPEN_MINUTES"]?.trim()?.toIntOrNull() ?: 2).coerceIn(1, 30),
+                    closeAfter = (env["LATENCY_CLOSE_MINUTES"]?.trim()?.toIntOrNull() ?: 2).coerceIn(1, 30),
+                    spikeMinMs = env["LATENCY_SPIKE_MIN_MS"]?.trim()?.toDoubleOrNull() ?: 250.0,
+                    spikeMult = env["LATENCY_SPIKE_MULT"]?.trim()?.toDoubleOrNull() ?: 3.0,
+                    spikeAddMs = env["LATENCY_SPIKE_ADD_MS"]?.trim()?.toDoubleOrNull() ?: 100.0,
+                    recoverMult = env["LATENCY_RECOVER_MULT"]?.trim()?.toDoubleOrNull() ?: 2.0,
+                    recoverAddMs = env["LATENCY_RECOVER_ADD_MS"]?.trim()?.toDoubleOrNull() ?: 50.0,
+                    baselineMinutes = (env["LATENCY_BASELINE_MINUTES"]?.trim()?.toIntOrNull() ?: 60).coerceIn(10, 24 * 60),
+                    baselineMinSamples = (env["LATENCY_BASELINE_MIN_SAMPLES"]?.trim()?.toIntOrNull() ?: 10).coerceIn(3, 120),
+                    alertCooldownMinutes = (env["LATENCY_ALERT_COOLDOWN_MINUTES"]?.trim()?.toIntOrNull() ?: 30).coerceIn(1, 24 * 60),
+                    retransPct = env["LATENCY_RETRANS_PCT"]?.trim()?.toDoubleOrNull() ?: 1.0,
+                    stealPct = env["LATENCY_STEAL_PCT"]?.trim()?.toDoubleOrNull() ?: 5.0,
+                    softirqPct = env["LATENCY_SOFTIRQ_PCT"]?.trim()?.toDoubleOrNull() ?: 20.0,
+                    loadPerCore = env["LATENCY_LOAD_PER_CORE"]?.trim()?.toDoubleOrNull() ?: 1.5,
+                    saturationBps = env["LATENCY_SATURATION_BPS"]?.trim()?.toLongOrNull() ?: 80_000_000L,
+                    topPeerShare = env["LATENCY_TOP_PEER_SHARE"]?.trim()?.toDoubleOrNull() ?: 0.5,
+                ),
                 monitor = MonitorConfig(
                     enabled = env["MONITOR"]?.let { it != "0" } ?: (mode != Mode.TEST),
                     alertEmails = (env["ALERT_EMAILS"] ?: env["OWNER_EMAIL"].orEmpty()).split(',').map { it.trim().lowercase() }
@@ -228,4 +247,30 @@ data class MonitorConfig(
     val rknSubnetWarnPrefix: Int = 32,
     /** How often a still-open critical problem is repeated, in hours. */
     val alertRemindHours: Long = 24,
+)
+
+/** Thresholds for node latency spikes, incident lifetime and alert cooldown. */
+data class LatencyConfig(
+    val openAfter: Int = 2,
+    val closeAfter: Int = 2,
+    val spikeMinMs: Double = 250.0,
+    val spikeMult: Double = 3.0,
+    val spikeAddMs: Double = 100.0,
+    val recoverMult: Double = 2.0,
+    val recoverAddMs: Double = 50.0,
+    val baselineMinutes: Int = 60,
+    val baselineMinSamples: Int = 10,
+    val alertCooldownMinutes: Int = 30,
+    val retransPct: Double = 1.0,
+    val timeoutMin: Int = 3,
+    val stealPct: Double = 5.0,
+    val softirqPct: Double = 20.0,
+    val loadPerCore: Double = 1.5,
+    val softnetDropMin: Long = 10,
+    val qdiscBacklogMin: Long = 10,
+    val qdiscDropMin: Long = 5,
+    val saturationBps: Long = 80_000_000L,
+    val topPeerShare: Double = 0.5,
+    val synSentMin: Int = 3,
+    val probeFailMin: Int = 2,
 )

@@ -169,6 +169,8 @@ data class NodeReportReq(
     val system: NodeSystem = NodeSystem(),
     /** Since agent version 3, optional: the balancer's choice on a cascade entry. */
     val balancer: NodeBalancerReport? = null,
+    /** Since agent version 5, optional: one minute of RTT aggregates and host health. */
+    val latency: dev.jaganet.server.monitor.NodeLatencyReport? = null,
 )
 
 /** What the agent last said about the machine, plus speeds worked out from the previous report. */
@@ -223,6 +225,8 @@ private val IPV4 = Regex("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1
 class Nodes(private val ctx: Ctx) {
     /** Set after construction: the concurrent-IP cap, used in the peer list for VLESS agents. */
     var ipLimits: IpLimits? = null
+    /** Set after construction: stores optional v5 latency samples and runs incident detection. */
+    var latency: dev.jaganet.server.monitor.LatencyMonitor? = null
     private val speedLimits = SpeedLimits(ctx)
     private val box by lazy { SecretBox("node-keys:${ctx.cfg.authSecret}") }
     /** How installs reach new machines: SSH, or a stand-in in the simulator and tests. */
@@ -757,12 +761,23 @@ class Nodes(private val ctx: Ctx) {
 
     /** Counters and machine health, every minute. */
     suspend fun report(token: String?, req: NodeReportReq) {
-        ctx.db.tx { sql -> record(sql, bySql(sql, token), req) }
+        val id = ctx.db.tx { sql ->
+            val s = bySql(sql, token)
+            record(sql, s, req)
+            s.str("id")
+        }
+        ingestLatency(id, req)
     }
 
     /** The simulator's stand-in agents report through here (no token). */
     suspend fun simulatedReport(id: String, req: NodeReportReq) {
         ctx.db.tx { sql -> record(sql, sql.one("SELECT * FROM servers WHERE id=?", id) ?: throw notFound("Node not found"), req) }
+        ingestLatency(id, req)
+    }
+
+    private suspend fun ingestLatency(id: String, req: NodeReportReq) {
+        val block = req.latency ?: return
+        runCatching { latency?.ingest(id, block, req.system.uptime) }
     }
 
     private fun record(sql: Sql, s: Row, req: NodeReportReq) {
@@ -814,6 +829,7 @@ class Nodes(private val ctx: Ctx) {
             it.exec("DELETE FROM node_metrics WHERE ts < ?", ctx.now().minus(Duration.ofDays(30)))
             it.exec("DELETE FROM node_events WHERE ts < ?", ctx.now().minus(Duration.ofDays(30)))
         }
+        latency?.prune()
     }
 }
 

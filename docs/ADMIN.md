@@ -181,7 +181,12 @@ exits, charts of one color for 1 hour to 30 days (gaps in reports are gaps in th
 down), maintenance on / off. Events are in `node_events` (V26, kept 30 days): "online" and "restart"
 are written when the agent reports, "offline" by the monitor. The main server's card keeps the
 monitoring sections below. Disk of a node comes from agent version 3 built after #115 (older agents
-show "not reported").
+show "not reported"). Agent version 5 also sends an optional `latency` block. The open card then shows
+**Network latency (RTT)** charts by leg (client to entry, entry to exit, exit to internet) and a
+**Latency incidents** feed with the automatic cause. Samples live in `node_latency_samples` and
+incidents in `latency_incidents` (V32, kept 30 days). Older agents omit the block and keep reporting
+as before. Series: `GET /v1/admin/nodes/{id}/latency?range=1h|6h|24h|7d|30d`. Incidents:
+`GET /v1/admin/latency/incidents`.
 
 **Maintenance** (`servers.maintenance`, V26): the button on the card, or
 `PUT /v1/admin/nodes/{id}/maintenance` `{maintenance: true|false}` (owner only), marks a node that is

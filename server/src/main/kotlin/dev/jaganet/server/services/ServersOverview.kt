@@ -111,6 +111,10 @@ data class OverviewServer(
     /** Only for the servers asked for with ?open=: users per inbound and the event log, newest first. */
     val inbounds: List<OverviewInbound>? = null,
     val events: List<OverviewEvent>? = null,
+    /** Only for open remote cards: RTT history for the selected range. */
+    val latencyHistory: List<dev.jaganet.server.monitor.LatencyPoint>? = null,
+    /** Only for open remote cards: open and recent latency incidents. */
+    val latencyIncidents: List<dev.jaganet.server.monitor.LatencyIncident>? = null,
 )
 
 /** The main server itself: its latest measurements and the services the map shows. */
@@ -150,7 +154,7 @@ data class ServersOverviewRes(
  * traffic history for sparklines and, for open cards, the detailed history. Node history comes from
  * node_metrics (one sample per agent report, V24); the main server's from server_metrics.
  */
-class ServersOverview(private val ctx: Ctx, private val nodes: Nodes, private val monitor: Monitor) {
+class ServersOverview(private val ctx: Ctx, private val nodes: Nodes, private val monitor: Monitor, private val latency: dev.jaganet.server.monitor.LatencyMonitor? = null) {
     companion object {
         const val SPARK = 40
         const val HISTORY = 120
@@ -249,6 +253,8 @@ class ServersOverview(private val ctx: Ctx, private val nodes: Nodes, private va
                     classes = rep?.system?.classes, reportedAt = rep?.at?.let { Instant.ofEpochMilli(it).toString() },
                     inbounds = if (n.remote && n.id in open) inbounds(sql, n, now) else null,
                     events = if (n.remote && n.id in open) events(sql, n.id) else null,
+                    latencyHistory = if (n.remote && n.id in open) latency?.history(sql, n.id, now, span, histStep) else null,
+                    latencyIncidents = if (n.remote && n.id in open) latency?.let { sqlIncidents(sql, n.id) } else null,
                     balancer = if (balancerOn && n.cascadeRole == CASCADE_ENTRY) rep?.balancer?.let { b ->
                         OverviewBalancer(
                             b.selected.map { it.removePrefix(XrayBalancer.PREFIX) },
@@ -302,6 +308,26 @@ class ServersOverview(private val ctx: Ctx, private val nodes: Nodes, private va
         )
         return rows.map { OverviewInbound(it.str("protocol"), it.int("users"), it.int("online"), if (it.str("protocol") in n.protocols) n.endpoint else null) }
     }
+
+    private fun sqlIncidents(sql: Sql, id: String): List<dev.jaganet.server.monitor.LatencyIncident> =
+        sql.query(
+            """SELECT i.*, s.name, s.display_name FROM latency_incidents i JOIN servers s ON s.id = i.node_id
+                 WHERE i.node_id=? ORDER BY (i.status='open') DESC, i.started_at DESC LIMIT 30""",
+            id,
+        ).map { r ->
+            dev.jaganet.server.monitor.LatencyIncident(
+                id = r.str("id"), nodeId = r.str("node_id"),
+                nodeName = r.strOrNull("display_name") ?: r.strOrNull("name"),
+                leg = r.str("leg"), target = r.str("target"), status = r.str("status"),
+                startedAt = r.instant("started_at").toString(), resolvedAt = r.instantOrNull("resolved_at")?.toString(),
+                peakP99Ms = (r["peak_p99_ms"] as Number?)?.toDouble(),
+                peakP90Ms = (r["peak_p90_ms"] as Number?)?.toDouble(),
+                baselineP50Ms = (r["baseline_p50_ms"] as Number?)?.toDouble(),
+                causeCode = r.strOrNull("cause_code"), causeConfidence = r.strOrNull("cause_confidence"),
+                causeSummary = r.strOrNull("cause_summary"),
+                evidence = r.jsonOrNull("evidence_json") ?: kotlinx.serialization.json.JsonObject(emptyMap()),
+            )
+        }
 
     /** The node's event log, newest first. */
     private fun events(sql: Sql, id: String): List<OverviewEvent> =

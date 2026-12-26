@@ -30,4 +30,16 @@ fun Route.monitorApi(s: Services) {
         s.monitor.testAlert()
         call.respond(OkRes())
     }
+    // Per-node RTT time series: ?range=1h|6h|24h|7d|30d
+    get("/admin/nodes/{id}/latency") {
+        if (call.principal(s).user.role != Role.OWNER) throw forbidden()
+        call.respond(s.latency.series(call.parameters["id"]!!, call.request.queryParameters["range"]))
+    }
+    // Open and recent latency incidents with cause and evidence. ?nodeId=&status=open|resolved
+    get("/admin/latency/incidents") {
+        if (call.principal(s).user.role != Role.OWNER) throw forbidden()
+        val nodeId = call.request.queryParameters["nodeId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val status = call.request.queryParameters["status"]?.trim()?.takeIf { it == "open" || it == "resolved" }
+        call.respond(dev.jaganet.server.monitor.LatencyIncidentsRes(s.latency.incidents(nodeId, status)))
+    }
 }
