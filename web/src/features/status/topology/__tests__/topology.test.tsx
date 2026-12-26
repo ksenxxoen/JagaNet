@@ -171,4 +171,39 @@ describe("#/status topology", () => {
     expect(await screen.findByText("Ping to the node")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide incident list" })).toBeInTheDocument();
   });
+
+  it("keeps routing revision in the balancer card and formats balancer events", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/topology": {
+        ...graph(),
+        sticky: {
+          enabled: true,
+          exits: [],
+          revisions: [{ entryId: "b1", latest: "2", applied: "2" }],
+          recent: [
+            {
+              ts: "2026-12-26T12:00:00Z",
+              kind: "drain",
+              entryId: "b1",
+              exitId: "x1",
+              userCount: 2,
+              message: "Drained 2 users from a degraded exit (b1, x1)",
+            },
+          ],
+        },
+      },
+      "GET /admin/servers/overview": serversOverview(),
+    });
+    renderApp("/status");
+    await screen.findByText("1. ENTRY POINT");
+    expect(screen.queryByText("b1: 2 / 2")).not.toBeInTheDocument();
+    await user.click(screen.getByText("Recent balancer events"));
+    expect(await screen.findByText(/Drained 2 users from a degraded exit/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Entry 1" }));
+    expect(await screen.findByText("Routing revision")).toBeInTheDocument();
+    expect(screen.getByText("Routing revision 2 of 2")).toBeInTheDocument();
+  });
 });

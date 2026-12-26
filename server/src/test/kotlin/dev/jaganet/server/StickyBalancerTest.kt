@@ -186,6 +186,25 @@ class StickyBalancerTest {
         assertEquals(ExitHealth.HEALTHY, back.runtime["exit-a"]!!.health)
     }
 
+    @Test fun `moderate baseline score does not mark healthy exits degraded`() {
+        val users = users(22)
+        fun pool(assigned: Map<String, Int> = emptyMap()) = listOf("exit-a", "exit-b", "exit-c").map { id ->
+            exit(id, cpu = 0.45, steal = 0.5, p90 = 90.0, fail = 0.0, retrans = 0.2, bw = 24_000_000L)
+                .copy(assignedUsers = assigned[id] ?: 0)
+        }
+        var state = tick(t0, users, pool())
+        repeat(3) { i ->
+            val assigned = counts(state.assignments)
+            state = tick(t0.plus(Duration.ofMinutes((i + 1).toLong())), users, pool(assigned), state.assignments, state.runtime)
+        }
+        assertTrue(state.runtime.values.all { it.health == ExitHealth.HEALTHY })
+        assertTrue(state.events.none { it.kind == StickyBalancer.DRAIN })
+        val sample = pool(counts(state.assignments)).first().copy(assignedUsers = 8)
+        val score = StickyBalancer.loadScore(cfg, sample, 3, 22)
+        assertTrue(score in 0.40..0.65, "score $score")
+        assertFalse(StickyBalancer.instantBad(cfg, sample))
+    }
+
     @Test fun `health and load scoring ignore traffic quota fields`() {
         val names = ExitSnapshot::class.java.declaredFields.map { it.name.lowercase() }
         assertTrue(names.none { "quota" in it || "billing" in it || "monthly" in it })

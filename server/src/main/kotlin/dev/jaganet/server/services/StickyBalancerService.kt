@@ -153,7 +153,13 @@ class StickyBalancerService(private val ctx: Ctx) {
                     entryId = r.str("entry_server_id"),
                     exitId = r.strOrNull("exit_server_id") ?: r.strOrNull("exit_outbound_tag"),
                     userCount = r.int("user_count"),
-                    message = eventMessage(lang, r.str("kind"), r.int("user_count")),
+                    message = eventMessage(
+                        lang,
+                        r.str("kind"),
+                        r.int("user_count"),
+                        r.str("entry_server_id"),
+                        r.strOrNull("exit_server_id") ?: r.strOrNull("exit_outbound_tag"),
+                    ),
                 )
             }
             val revisions = sql.query(
@@ -237,10 +243,16 @@ class StickyBalancerService(private val ctx: Ctx) {
         val serverReport = matched?.let { storedReport(it) }
         val metrics = matched?.let { sql.one("SELECT cpu, rx_bps, tx_bps FROM node_metrics WHERE server_id=? ORDER BY ts DESC LIMIT 1", it.str("id")) }
         val cpu = serverReport?.system?.cpu ?: (metrics?.get("cpu") as Number?)?.toDouble()
-        val steal = stealPercent(serverReport?.system?.steal, hop?.stealPct)
-        val bwHost = listOfNotNull(serverReport?.rxBps, serverReport?.txBps).maxOrNull()
+        // Health uses the exit node's own steal, retransmits and interface rate.
+        // Entry hop samples carry the entry host metrics and must not mark every exit degraded.
+        val steal = stealPercent(serverReport?.system?.steal, exitStealPct(sql, matched?.str("id")))
+        val bwMetrics = listOfNotNull(
+            (metrics?.get("rx_bps") as Number?)?.toLong(),
+            (metrics?.get("tx_bps") as Number?)?.toLong(),
+        ).maxOrNull()
+        val bwHost = listOfNotNull(serverReport?.rxBps, serverReport?.txBps, bwMetrics).maxOrNull()
         val bwExit = hop?.exitBytes?.let { bytesToBps(it) }
-        val bandwidth = listOfNotNull(bwHost, bwExit, hop?.bpsRx, hop?.bpsTx).maxOrNull()
+        val bandwidth = listOfNotNull(bwHost, bwExit).maxOrNull()
         val failRate = hop?.let { s -> if (s.sampleCount > 0) s.probeFailCount.toDouble() / s.sampleCount.toDouble() else null }
         val last = matched?.instantOrNull("last_report_at") ?: hop?.at ?: entry.instantOrNull("last_report_at") ?: now
         return ExitSnapshot(
@@ -256,7 +268,7 @@ class StickyBalancerService(private val ctx: Ctx) {
             probeFailRate = failRate,
             sampleCount = hop?.sampleCount ?: 0,
             probeFailCount = hop?.probeFailCount ?: 0,
-            retransPct = hop?.retrans,
+            retransPct = exitRetransPct(sql, matched?.str("id")),
             bandwidthBps = bandwidth,
             assignedUsers = assigned,
             serverId = matched?.str("id"),
@@ -282,25 +294,32 @@ class StickyBalancerService(private val ctx: Ctx) {
                WHERE node_id=? AND leg='entry_to_exit' AND (target=? OR target LIKE ?)
                ORDER BY ts DESC LIMIT 1""",
             entryId, tag, "%$tag%",
-        ) ?: sql.one(
-            """SELECT ts, p90_ms, sample_count, probe_fail_count, retrans_pct, cpu_steal_pct, bps_rx, bps_tx, meta_json, target
-               FROM node_latency_samples
-               WHERE node_id=? AND leg='entry_to_exit'
-               ORDER BY ts DESC LIMIT 1""",
-            entryId,
-        )?.takeIf { row ->
-            val target = row.str("target")
-            target.equals(tag, true) || tag.contains(target) || target.contains(tag)
-        } ?: return latestHostOnly(sql, entryId, tag)
+        ) ?: return latestHostOnly(sql, entryId, tag)
         return hopOf(r, tag)
     }
 
     private fun latestHostOnly(sql: Sql, entryId: String, tag: String): Hop? {
         val r = sql.one(
-            "SELECT ts, meta_json, cpu_steal_pct, retrans_pct, bps_rx, bps_tx FROM node_latency_samples WHERE node_id=? ORDER BY ts DESC LIMIT 1",
+            "SELECT ts, meta_json FROM node_latency_samples WHERE node_id=? ORDER BY ts DESC LIMIT 1",
             entryId,
         ) ?: return null
-        return hopOf(r, tag).copy(p90 = null, sampleCount = 0, probeFailCount = 0)
+        return hopOf(r, tag).copy(p90 = null, sampleCount = 0, probeFailCount = 0, retrans = null, stealPct = null, bpsRx = null, bpsTx = null)
+    }
+
+    private fun exitStealPct(sql: Sql, serverId: String?): Double? {
+        if (serverId == null) return null
+        return sql.one(
+            "SELECT cpu_steal_pct FROM node_latency_samples WHERE node_id=? AND cpu_steal_pct IS NOT NULL ORDER BY ts DESC LIMIT 1",
+            serverId,
+        )?.let { (it["cpu_steal_pct"] as Number?)?.toDouble() }
+    }
+
+    private fun exitRetransPct(sql: Sql, serverId: String?): Double? {
+        if (serverId == null) return null
+        return sql.one(
+            "SELECT retrans_pct FROM node_latency_samples WHERE node_id=? AND retrans_pct IS NOT NULL ORDER BY ts DESC LIMIT 1",
+            serverId,
+        )?.let { (it["retrans_pct"] as Number?)?.toDouble() }
     }
 
     private fun hopOf(r: Row, tag: String): Hop {
@@ -371,12 +390,16 @@ class StickyBalancerService(private val ctx: Ctx) {
         }
     }
 
-    private fun eventMessage(lang: dev.jaganet.api.i18n.Lang, kind: String, n: Int): String = when (kind) {
-        StickyBalancer.FAILOVER -> dev.jaganet.api.i18n.I18n.tr(lang, "Moved {n} users off a dead exit", "n" to n)
-        StickyBalancer.DRAIN -> dev.jaganet.api.i18n.I18n.tr(lang, "Drained {n} users from a degraded exit", "n" to n)
-        StickyBalancer.INITIAL -> dev.jaganet.api.i18n.I18n.tr(lang, "Assigned {n} new users", "n" to n)
-        "cleanup" -> dev.jaganet.api.i18n.I18n.tr(lang, "Removed {n} inactive users", "n" to n)
-        else -> dev.jaganet.api.i18n.I18n.tr(lang, "Balancer event {kind}", "kind" to kind)
+    private fun eventMessage(lang: dev.jaganet.api.i18n.Lang, kind: String, n: Int, entryId: String, exitId: String?): String {
+        val base = when (kind) {
+            StickyBalancer.FAILOVER -> dev.jaganet.api.i18n.I18n.tr(lang, "Moved {n} users off a dead exit", "n" to n)
+            StickyBalancer.DRAIN -> dev.jaganet.api.i18n.I18n.tr(lang, "Drained {n} users from a degraded exit", "n" to n)
+            StickyBalancer.INITIAL -> dev.jaganet.api.i18n.I18n.tr(lang, "Assigned {n} new users", "n" to n)
+            "cleanup" -> dev.jaganet.api.i18n.I18n.tr(lang, "Removed {n} inactive users", "n" to n)
+            else -> dev.jaganet.api.i18n.I18n.tr(lang, "Balancer event {kind}", "kind" to kind)
+        }
+        val where = listOfNotNull(entryId.takeIf { it.isNotBlank() }, exitId?.takeIf { it.isNotBlank() }).joinToString(", ")
+        return if (where.isEmpty()) base else "$base ($where)"
     }
 
     companion object {

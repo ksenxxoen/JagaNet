@@ -299,6 +299,7 @@ object StickyBalancer {
         if (instantDead(cfg, exit, now)) {
             return prev.copy(health = ExitHealth.DEAD, degradeTicks = 0, recoverTicks = 0, score = score)
         }
+        // Composite score ranks placement only. Degraded starts from explicit bottleneck thresholds.
         val bad = instantBad(cfg, exit)
         val recovered = instantRecovered(cfg, exit)
         return when (prev.health) {

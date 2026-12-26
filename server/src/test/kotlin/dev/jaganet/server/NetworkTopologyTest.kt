@@ -5,6 +5,10 @@ import dev.jaganet.api.Vless
 import dev.jaganet.api.Protocols
 import dev.jaganet.api.TunnelProvisionReq
 import dev.jaganet.api.WireGuard
+import dev.jaganet.server.monitor.NodeLatencyHost
+import dev.jaganet.server.monitor.NodeLatencyLeg
+import dev.jaganet.server.monitor.NodeLatencyReport
+import dev.jaganet.server.services.CtlUsersRes
 import dev.jaganet.server.services.NetworkTopology
 import dev.jaganet.server.services.NodeBalancerReport
 import dev.jaganet.server.services.NodeRegisterReq
@@ -16,6 +20,8 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -224,8 +230,8 @@ class NetworkTopologyTest {
         val hopB = g.edges.single { it.from == balancer.id && it.to == exitB }
         assertEquals(40.0, hopA.pingMs)
         assertEquals(55.0, hopB.pingMs)
-        assertEquals(0.75, hopA.trafficShare!!, 0.001)
-        assertEquals(0.25, hopB.trafficShare!!, 0.001)
+        assertEquals(0.5, hopA.trafficShare!!, 0.001)
+        assertEquals(0.5, hopB.trafficShare!!, 0.001)
         assertEquals(listOf(10, 3, 11), NetworkTopology.allocate(24, listOf(0.44, 0.11, 0.45)))
     }
 
@@ -259,9 +265,9 @@ class NetworkTopologyTest {
         val g = topology(owner.session.token)
         val balancer = g.nodes.single { it.role == "balancer" }
         val hopExit = g.nodes.single { it.id == exit }
-        assertTrue((hopExit.rxMbps ?: 0.0) + (hopExit.txMbps ?: 0.0) < (balancer.rxMbps ?: 0.0) + (balancer.txMbps ?: 0.0) + 0.01)
-        assertEquals(balancer.id, hopExit.filterServerId)
-        assertEquals((balancer.rxMbps ?: 0.0) * 1.0, hopExit.rxMbps!!, 0.05)
+        assertEquals(exit, hopExit.filterServerId)
+        assertTrue((hopExit.rxMbps ?: 0.0) > 0.0 || (hopExit.txMbps ?: 0.0) > 0.0)
+        assertTrue((hopExit.rxMbps ?: 0.0) != (balancer.rxMbps ?: -1.0))
     }
 
     @Test fun `a dashed address target matches hoster inventory without a servers row`() = harness(mapOf("VLESS_BALANCER" to "1", "HOSTKEY_API_KEY" to "k")) {
@@ -300,5 +306,118 @@ class NetworkTopologyTest {
         )
         assertTrue(filtered.users.any { it.email == "on-node@example.com" }, filtered.users.joinToString { it.email })
         assertTrue(filtered.users.none { it.email == "owner@test.dev" })
+    }
+
+    @Test fun `balancer exit share prefers outbound byte deltas over socket counts`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-bytes", "entry", "203.0.113.21")
+        val (exitA, _) = vless("exit-bytes-a", "exit", "203.0.113.81")
+        val (exitB, _) = vless("exit-bytes-b", "exit", "203.0.113.82")
+        val tagA = XrayBalancer.PREFIX + exitA
+        val tagB = XrayBalancer.PREFIX + exitB
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(
+                    XrayBalancer.BALANCER,
+                    selected = listOf(tagA),
+                    exits = listOf(tagA, tagB),
+                    selector = listOf(tagA, tagB),
+                    connections = buildJsonObject { put(tagA, 200); put(tagB, 8) },
+                ),
+                latency = NodeLatencyReport(
+                    legs = listOf(
+                        NodeLatencyLeg("entry_to_exit", tagA, p50Ms = 30.0, sampleCount = 80),
+                        NodeLatencyLeg("entry_to_exit", tagB, p50Ms = 32.0, sampleCount = 10),
+                    ),
+                    host = NodeLatencyHost(balancerExits = mapOf(tagA to 400_000L, tagB to 600_000L)),
+                ),
+            ),
+        )
+        val g = topology(owner.session.token)
+        val balancer = g.nodes.single { it.role == "balancer" }
+        val hopA = g.edges.single { it.from == balancer.id && it.to == exitA }
+        val hopB = g.edges.single { it.from == balancer.id && it.to == exitB }
+        assertEquals(0.4, hopA.trafficShare!!, 0.001)
+        assertEquals(0.6, hopB.trafficShare!!, 0.001)
+        val exitNode = g.nodes.single { it.id == exitB }
+        assertTrue((exitNode.txMbps ?: 0.0) > 0.0)
+        assertTrue((exitNode.rxMbps ?: 0.0) + (exitNode.txMbps ?: 0.0) < (balancer.rxMbps ?: 0.0) + (balancer.txMbps ?: 0.0) + 50.0)
+    }
+
+    @Test fun `exit online users match the admin list for server ids, synthetic ids and short tags`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, host: String = "$name.example.test"): Pair<String, String> {
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-users", "entry", "203.0.113.22")
+        val (exitA, tokenA) = vless("exit-users-a", "exit", "203.0.113.91", "exit-users-a.example.test")
+        val (exitB, tokenB) = vless("exit-users-b", "exit", "203.0.113.92")
+        repeat(3) { signIn("cascade$it@example.com") }
+        services.vlessKeys.sync()
+        val pool = listOf("boop-exit-pool-a", XrayBalancer.PREFIX + exitB)
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = pool.take(1), exits = pool, selector = pool),
+                latency = NodeLatencyReport(
+                    legs = listOf(
+                        NodeLatencyLeg("entry_to_exit", pool[0], p50Ms = 30.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", pool[1], p50Ms = 31.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", "boop-exit-203-0-113-91", p50Ms = 29.0, sampleCount = 8),
+                    ),
+                    host = NodeLatencyHost(balancerExits = mapOf(pool[0] to 100_000L, pool[1] to 100_000L)),
+                ),
+            ),
+        )
+        services.nodes.report(tokenA, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.nodes.report(tokenB, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.sticky.tick()
+        ctx.db.run {
+            it.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            it.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id=?", clock, entry)
+            it.exec(
+                "UPDATE user_exit_assignments SET exit_server_id=? WHERE exit_outbound_tag=?",
+                exitA, "boop-exit-pool-a",
+            )
+        }
+        val g = topology(owner.session.token)
+        suspend fun listed(server: String) = Protocols.json.decodeFromString(
+            CtlUsersRes.serializer(),
+            b.createClient {}.get("/v1/admin/users?server=$server") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
+        )
+        for (exit in g.nodes.filter { it.role == "exit" }) {
+            assertEquals(exit.online, listed(exit.id).total, exit.id)
+        }
+        assertTrue(g.nodes.filter { it.role == "exit" }.any { (it.online ?: 0) > 0 })
+        val exitNodeA = g.nodes.single { it.id == exitA }
+        assertEquals(exitNodeA.online, listed("exit-203-0-113-91").total)
+        val short = g.nodes.first { it.role == "exit" && it.id != exitA && it.id != exitB }
+        assertEquals(short.online, listed("boop-exit-pool-a").total)
+        assertEquals(listed(exitB).total, listed(g.nodes.single { it.id == exitB }.id).total)
     }
 }

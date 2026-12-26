@@ -263,6 +263,41 @@ class StickyBalancerServiceTest {
         assertTrue(tags.none { it in setOf("direct", "block", "boop-block", "boop-exit-legacy") })
     }
 
+    @Test fun `entry host load does not mark healthy exits degraded`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
+        val (_, tokenA) = vless("exit-a", "exit-a.example.com", "exit")
+        val (_, tokenB) = vless("exit-b", "exit-b.example.com", "exit")
+        repeat(6) { signIn("base$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf("boop-exit-pool-a", "boop-exit-pool-b")
+        repeat(3) {
+            clock = clock.plusSeconds(60)
+            services.nodes.report(
+                entryToken,
+                NodeReportReq(
+                    "vless", emptyList(),
+                    NodeSystem(cpu = 0.2, steal = 0.02, uptime = 100, agent = "6"),
+                    balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                    latency = NodeLatencyReport(
+                        legs = tags.map { NodeLatencyLeg("entry_to_exit", it, p50Ms = 30.0, p90Ms = 40.0, sampleCount = 8, probeFailCount = 0) },
+                        host = NodeLatencyHost(
+                            retransPct = 5.0, bpsRx = 90_000_000, bpsTx = 90_000_000, cpuStealPct = 0.5,
+                            balancerExits = tags.associateWith { 120_000L },
+                        ),
+                    ),
+                ),
+            )
+            reportHealthy(tokenA, stealPct = 0.5)
+            reportHealthy(tokenB, stealPct = 0.5)
+            services.sticky.tick()
+        }
+        val rows = ctx.db.run { it.query("SELECT health, last_score FROM exit_balancer_state") }
+        assertTrue(rows.isNotEmpty())
+        assertTrue(rows.all { it.str("health") == "healthy" })
+        assertTrue(rows.all { ((it["last_score"] as Number?)?.toDouble() ?: 0.0) < 0.75 })
+        assertEquals(0, ctx.db.run { it.one("SELECT count(*)::int AS n FROM balancer_events WHERE kind='drain'")!!.int("n") })
+    }
+
     @Test fun `an entry with no reported balancer pool creates no assignments`() = harness(mapOf("VLESS_BALANCER" to "1")) {
         val (_, entryToken) = vless("entry-1", "entry.example.com", "entry")
         vless("exit-a", "exit-a.example.com", "exit")

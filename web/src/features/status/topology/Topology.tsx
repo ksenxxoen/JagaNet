@@ -239,23 +239,24 @@ function Board({ d }: { d: Topology }) {
           </p>
         </div>
       ) : null}
-      {details && selected ? <Details n={selected} onClose={() => setDetails(false)} /> : null}
-      {d.sticky?.enabled && d.sticky.revisions?.length ? (
-        <p className="mt-4 text-sm text-muted">
-          {d.sticky.revisions.map((r) => `${r.entryId}: ${r.applied ?? "none"} / ${r.latest}`).join(", ")}
-        </p>
-      ) : null}
+      {details && selected ? <Details n={selected} sticky={d.sticky} onClose={() => setDetails(false)} /> : null}
       {d.sticky?.enabled && d.sticky.recent?.length ? (
-        <section className="mt-6">
-          <h2 className="mb-3 text-lg">{t("Recent balancer events")}</h2>
-          <ul className="mb-0 list-none rounded-lg border border-line bg-surface p-4">
+        <details className="mt-6 rounded-lg border border-line bg-surface p-4">
+          <summary className="cursor-pointer text-lg">{t("Recent balancer events")}</summary>
+          <ul className="mb-0 mt-3 list-none p-0">
             {d.sticky.recent.map((e) => (
               <li key={`${e.ts}-${e.kind}-${e.entryId}-${e.exitId ?? ""}`} className="py-1 text-sm">
+                <span className="mr-2 text-muted tnum">{hourLabel(Date.parse(e.ts))}</span>
                 {e.message}
+                <span className="text-muted">
+                  {" "}
+                  {nodeName(d.nodes, e.entryId)}
+                  {e.exitId ? ` ${nodeName(d.nodes, e.exitId)}` : ""}
+                </span>
               </li>
             ))}
           </ul>
-        </section>
+        </details>
       ) : null}
       <Timeline d={d} onPick={pickIncident} />
       {d.inactive?.length ? <InactiveList items={d.inactive} /> : null}
@@ -343,7 +344,7 @@ function PropGrid({ rows, danger }: { rows: [string, string][]; danger?: string 
   );
 }
 
-function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
+function Details({ n, sticky, onClose }: { n: TopoNode; sticky?: Topology["sticky"]; onClose: () => void }) {
   const { t, bytes, percent } = useI18n();
   if (n.role === "clients") {
     return (
@@ -364,6 +365,18 @@ function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
     [t("Packet loss"), n.packetLoss == null ? t("No data") : `${n.packetLoss}%${n.tcpRetrans != null ? `, TCP ${n.tcpRetrans}` : ""}`],
   ];
   if (n.role === "balancer") rows.push([t("Healthy exits"), String(n.healthyExits ?? 0)]);
+  if (n.role === "balancer" && sticky?.enabled) {
+    const ids = new Set(n.serverIds.length ? n.serverIds : [n.id]);
+    const rev = sticky.revisions?.find((r) => ids.has(r.entryId) || r.entryId === n.id);
+    if (rev) {
+      rows.push([
+        t("Routing revision"),
+        rev.applied
+          ? t("Routing revision {applied} of {latest}", { applied: rev.applied, latest: rev.latest })
+          : t("Routing revision not applied yet, latest {latest}", { latest: rev.latest }),
+      ]);
+    }
+  }
   if (n.role === "exit" && n.stickyAssigned != null) rows.push([t("Sticky assignments"), String(n.stickyAssigned)]);
   if (n.role === "exit" && n.stickyHealth) rows.push([t("Sticky health"), t(n.stickyHealth)]);
   if (n.role === "exit") rows.push([t("IP block"), blockText(n.blocklist?.status)]);

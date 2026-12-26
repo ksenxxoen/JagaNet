@@ -53,7 +53,7 @@ data class TopologyNode(
     val hosting: HostingInfo? = null,
     /** Profile ids behind a grouped balancer. Empty for clients and exits. */
     val serverIds: List<String> = emptyList(),
-    /** Server id the user list should filter by. A cascade exit with no direct tunnels uses its feeding balancer. */
+    /** Identifier the user list should filter by. Exit cards use the exit id so cascade users stay included. */
     val filterServerId: String? = null,
     /** Sticky assignment count on this exit, when sticky balancing is on. */
     val stickyAssigned: Int? = null,
@@ -210,6 +210,7 @@ class NetworkTopology(
             }
         }
         nodesOut += exitNodes.values
+        val traffic = ctx.db.run { sql -> loadHopTraffic(sql, now) }
         val edges = mutableListOf<TopologyEdge>()
         val first = nodesOut.filter { it.role == if (groupsLive.isNotEmpty()) "balancer" else "exit" }
         val firstSamples = first.associate { n -> n.id to clientSamples(n, samples) }
@@ -218,12 +219,20 @@ class NetworkTopology(
             val share = if (firstTotal > 0) (firstSamples[n.id] ?: 0).toDouble() / firstTotal else if (first.isNotEmpty()) 1.0 / first.size else null
             edges += TopologyEdge(CLIENTS, n.id, pingMs = n.pingMs, trafficShare = share)
         }
+        val byteMbps = mutableMapOf<String, Double>()
         for (b in nodesOut.filter { it.role == "balancer" }) {
             val routes = routesOf(b, samples, exitNodes, exitIps, list, ipsById, reports)
-            val total = routes.sumOf { it.samples }
-            for (r in routes) {
-                val share = if (total > 0) r.samples.toDouble() / total else if (routes.isNotEmpty()) 1.0 / routes.size else null
+            val ids = b.serverIds.ifEmpty { listOf(b.id) }.toSet()
+            val weights = hopWeights(routes, ids, traffic, exitNodes, exitIps, list, ipsById, reports)
+            val total = weights.sum()
+            routes.forEachIndexed { i, r ->
+                val share = if (total > 0) weights[i].toDouble() / total else if (routes.isNotEmpty()) 1.0 / routes.size else null
                 edges += TopologyEdge(b.id, r.exitId, pingMs = r.ms, trafficShare = share)
+                val bytes = bytesForExit(r.exitId, ids, traffic, exitNodes, exitIps, list, ipsById)
+                if (bytes > 0) {
+                    val mbps = bytes.toDouble() * 8.0 / traffic.seconds.coerceAtLeast(1) / 1_000_000.0
+                    byteMbps[r.exitId] = (byteMbps[r.exitId] ?: 0.0) + mbps
+                }
             }
         }
         val unused = mutableListOf<TopologyInactive>()
@@ -237,7 +246,17 @@ class NetworkTopology(
                 n.cascadeRole != CASCADE_ENTRY && n.id !in shown && unused.none { it.id == n.id } && inactive.none { it.id == n.id }
             }.map { TopologyInactive(it.id, it.displayName ?: it.name, "unused") }
         }
-        attributeExits(nodesOut, edges, byId, now, list.map { it.id }.toSet())
+        attributeExits(nodesOut, edges, byteMbps)
+        ctx.db.run { sql ->
+            for (i in nodesOut.indices) {
+                val node = nodesOut[i]
+                if (node.role != "exit") continue
+                val fed = edges.any { it.to == node.id && it.from != CLIENTS }
+                if (!fed) continue
+                val online = ExitPresence.onlineUserIds(sql, node.id, now).size
+                nodesOut[i] = node.copy(online = online, filterServerId = node.id)
+            }
+        }
         val healthy = nodesOut.count { it.role == "exit" && it.health == "ok" }
         for (i in nodesOut.indices) {
             if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
@@ -295,6 +314,127 @@ class NetworkTopology(
         }
     }
 
+    private data class HopTraffic(
+        val bytes: Map<Pair<String, String>, Long>,
+        val assigned: Map<Pair<String, String>, Int>,
+        val seconds: Long,
+    )
+
+    private fun loadHopTraffic(sql: dev.jaganet.server.db.Sql, now: Instant): HopTraffic {
+        val since = now.minus(Duration.ofMinutes(15))
+        val bytes = mutableMapOf<Pair<String, String>, Long>()
+        val rows = sql.query(
+            """SELECT DISTINCT ON (node_id, ts) node_id, meta_json
+                 FROM node_latency_samples
+                WHERE ts >= ? AND meta_json IS NOT NULL
+                ORDER BY node_id, ts""",
+            since,
+        )
+        for (r in rows) {
+            val host = r.jsonOrNull("meta_json")?.get("host") as? JsonObject ?: continue
+            val exits = host["balancerExits"] as? JsonObject ?: continue
+            for ((tag, el) in exits) {
+                val n = (el as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
+                if (n <= 0L) continue
+                val key = r.str("node_id") to tag
+                bytes[key] = (bytes[key] ?: 0L) + n
+            }
+        }
+        val assigned = sql.query(
+            "SELECT entry_server_id, exit_outbound_tag, count(*)::int AS n FROM user_exit_assignments GROUP BY entry_server_id, exit_outbound_tag",
+        ).associate { (it.str("entry_server_id") to it.str("exit_outbound_tag")) to it.int("n") }
+        return HopTraffic(bytes, assigned, 15 * 60)
+    }
+
+    private fun hopWeights(
+        routes: List<Route>,
+        entryIds: Set<String>,
+        traffic: HopTraffic,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+        reports: Map<String, StoredReport?>,
+    ): List<Long> {
+        val bytes = routes.map { bytesForExit(it.exitId, entryIds, traffic, exits, exitIps, list, ipsById) }
+        if (bytes.sum() > 0L) return bytes
+        val assigned = routes.map { assignedForExit(it.exitId, entryIds, traffic, exits, exitIps, list, ipsById) }
+        if (assigned.sum() > 0L) return assigned
+        val connections = routes.map { connectionsForExit(it.exitId, entryIds, reports, exits, exitIps, list, ipsById) }
+        if (connections.sum() > 0L) return connections
+        return routes.map { 1L }
+    }
+
+    private fun bytesForExit(
+        exitId: String,
+        entryIds: Set<String>,
+        traffic: HopTraffic,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+    ): Long = traffic.bytes.entries.sumOf { (key, n) ->
+        val (entryId, tag) = key
+        if (entryId in entryIds && exitIdOf(tag, exits, exitIps, list, ipsById) == exitId) n else 0L
+    }
+
+    private fun assignedForExit(
+        exitId: String,
+        entryIds: Set<String>,
+        traffic: HopTraffic,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+    ): Long = traffic.assigned.entries.sumOf { (key, n) ->
+        val (entryId, tag) = key
+        if (entryId in entryIds && exitIdOf(tag, exits, exitIps, list, ipsById) == exitId) n.toLong() else 0L
+    }
+
+    private fun connectionsForExit(
+        exitId: String,
+        entryIds: Set<String>,
+        reports: Map<String, StoredReport?>,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+    ): Long {
+        var total = 0L
+        for (id in entryIds) {
+            val conn = reports[id]?.balancer?.connections ?: continue
+            for ((tag, el) in conn) {
+                if (exitIdOf(tag, exits, exitIps, list, ipsById) != exitId) continue
+                total += (el as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+            }
+        }
+        return total
+    }
+
+    private fun exitIdOf(
+        tag: String,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+    ): String? {
+        val server = matchServer(tag, list, ipsById)
+        if (server != null && server.id in exits) return server.id
+        val ip = dashedIp(tag)
+        if (ip != null) {
+            exits.entries.firstOrNull { (id, _) -> ip in exitIps[id].orEmpty() }?.key?.let { return it }
+            val synthetic = "exit-$ip".replace('.', '-')
+            if (synthetic in exits) return synthetic
+            val dashed = "exit-${ip.replace('.', '-')}"
+            if (dashed in exits) return dashed
+        }
+        if (tag in exits) return tag
+        val named = "exit-${tag.removePrefix(XrayBalancer.PREFIX)}"
+        if (named in exits) return named
+        if ("exit-$tag" in exits) return "exit-$tag"
+        return exits.keys.firstOrNull { stickyMatches(exits[it]!!, TopologyStickyExit("", it, tag, 0, "healthy")) }
+    }
+
     private fun liveExitTargets(samples: List<SampleAgg>, entryIds: Set<String>): List<SampleAgg> {
         val live = samples.filter { it.leg == "entry_to_exit" && it.nodeId in entryIds && it.samples > 0 && it.ms != null }
         val real = live.filterNot { it.target.lowercase().endsWith("-cdn") }
@@ -333,39 +473,22 @@ class NetworkTopology(
     private fun attributeExits(
         nodes: MutableList<TopologyNode>,
         edges: List<TopologyEdge>,
-        byId: Map<String, OverviewServer>,
-        now: Instant,
-        serverIds: Set<String>,
+        byteMbps: Map<String, Double>,
     ) {
         val balancers = nodes.filter { it.role == "balancer" }.associateBy { it.id }
         val hops = edges.filter { it.from in balancers && it.trafficShare != null }
         if (hops.isEmpty()) return
-        val allocated = mutableMapOf<String, Int>()
-        for ((balancerId, outs) in hops.groupBy { it.from }) {
-            val parts = allocate(balancers[balancerId]?.online ?: 0, outs.map { it.trafficShare ?: 0.0 })
-            outs.forEachIndexed { i, edge -> allocated[edge.to] = (allocated[edge.to] ?: 0) + parts[i] }
-        }
         for (i in nodes.indices) {
             val node = nodes[i]
             if (node.role != "exit") continue
             val incoming = hops.filter { it.to == node.id }
             if (incoming.isEmpty()) continue
-            val direct = node.online ?: 0
-            val fresh = node.id in serverIds && freshReport(node.id, byId, now)
-            val online = if (direct == 0 || !fresh) allocated[node.id] ?: direct else direct
-            val missingRate = node.rxMbps == null && node.txMbps == null
-            val rx = if (!fresh || missingRate) incoming.sumOf { (balancers[it.from]?.rxMbps ?: 0.0) * (it.trafficShare ?: 0.0) } else node.rxMbps
-            val tx = if (!fresh || missingRate) incoming.sumOf { (balancers[it.from]?.txMbps ?: 0.0) * (it.trafficShare ?: 0.0) } else node.txMbps
-            val feeder = incoming.maxWith(compareBy<TopologyEdge> { it.trafficShare ?: 0.0 }.thenByDescending { it.from }).from
-            val filter = if (node.id !in serverIds || direct == 0) feeder else node.id
-            nodes[i] = node.copy(online = online, rxMbps = rx, txMbps = tx, filterServerId = filter)
+            val ownRate = (node.rxMbps ?: 0.0) > 0.0 || (node.txMbps ?: 0.0) > 0.0
+            val fromBytes = byteMbps[node.id]
+            val rx = if (ownRate) node.rxMbps else if (fromBytes != null) 0.0 else node.rxMbps
+            val tx = if (ownRate) node.txMbps else fromBytes ?: node.txMbps
+            nodes[i] = node.copy(rxMbps = rx, txMbps = tx, filterServerId = node.id)
         }
-    }
-
-    private fun freshReport(id: String, byId: Map<String, OverviewServer>, now: Instant): Boolean {
-        val raw = byId[id]?.lastReportAt ?: return false
-        val at = runCatching { Instant.parse(raw) }.getOrNull() ?: return false
-        return !at.isBefore(now.minus(Duration.ofMinutes(5)))
     }
 
     private fun representative(group: List<AdminNode>, byId: Map<String, OverviewServer>): AdminNode {
