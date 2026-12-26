@@ -277,7 +277,7 @@ func TestWireSplit(t *testing.T) {
 	if w := Wire(base); w.Split != nil {
 		t.Fatalf("empty settings sent: %+v", w.Split)
 	}
-	base.Split = &split.Settings{LAN: true, RU: true, Custom: []string{"192.168.9.0/24"}, Domains: []string{"sber.ru"}, Resolved: []string{"1.2.3.4/32"}}
+	base.Split = &split.Settings{LAN: true, Home: true, Custom: []string{"192.168.9.0/24"}, Domains: []string{"shop.example.com"}, Resolved: []string{"1.2.3.4/32"}}
 	b, err := json.Marshal(Wire(base))
 	if err != nil {
 		t.Fatal(err)

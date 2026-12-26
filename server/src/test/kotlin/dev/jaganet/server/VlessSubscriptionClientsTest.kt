@@ -234,7 +234,11 @@ class VlessSubscriptionClientsTest {
     }
 
     @Test fun `with regional direct Happ and v2RayTun get Xray configs even when VLESS_SUB_XRAY_JSON=0`() = harness(
-        mapOf("VLESS_SUB_XRAY_JSON" to "0", "VLESS_SUB_REGIONAL_DIRECT" to "1"),
+        mapOf(
+            "VLESS_SUB_XRAY_JSON" to "0",
+            "VLESS_SUB_REGIONAL_DIRECT" to "1",
+            "REGIONAL_ROUTING_FILE" to (VlessSubscriptionClientsTest::class.java.classLoader.getResource("regional-routing.json")!!.path),
+        ),
     ) {
         val (token, _) = twoLocations()
         for (ua in listOf("Happ/3.7.0/Android", "Happ/4.8.0/Android/1", "v2RayTun/5.23.74")) {
@@ -250,30 +254,30 @@ class VlessSubscriptionClientsTest {
                 assertEquals("1.1.1.1", dns["hosts"]!!.jsonObject.str("cloudflare-dns.com"))
                 val servers = dns["servers"]!!.jsonArray
                 assertEquals("https://8.8.8.8/dns-query", servers[0].jsonObject.str("address"))
-                assertTrue("domain:ru" in servers[0].jsonObject.strs("domains"))
-                assertFalse(servers[0].jsonObject.strs("domains").any { "4pda" in it })
+                assertTrue("domain:example" in servers[0].jsonObject.strs("domains"))
+                assertFalse(servers[0].jsonObject.strs("domains").any { "wiki.example.org" in it })
                 assertEquals("https://1.1.1.1/dns-query", servers[1].jsonPrimitive.content)
                 val routing = c["routing"]!!.jsonObject
                 assertEquals("IPIfNonMatch", routing.str("domainStrategy"))
                 val domains = routing.arr("rules").map { it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList() }
                 val ips = routing.arr("rules").map { it["ip"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList() }
-                assertTrue(domains.any { "domain:4pda.ru" in it })
-                assertTrue(routing.arr("rules").any { "domain:ru" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it.str("outboundTag") == "direct" })
-                assertTrue(ips.any { "geoip:ru" in it })
+                assertTrue(domains.any { "domain:wiki.example.org" in it })
+                assertTrue(routing.arr("rules").any { "domain:example" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it.str("outboundTag") == "direct" })
+                assertTrue(ips.any { "geoip:zz" in it })
                 assertTrue(routing.arr("rules").any { "1.1.1.1" in (it["ip"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it["port"]?.jsonPrimitive?.content == "443" })
                 assertTrue(routing.arr("rules").any { "8.8.8.8" in (it["ip"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it["port"]?.jsonPrimitive?.content == "443" && it.str("outboundTag") == "direct" })
             }
             if (VlessSubscription.client(ua) == VlessSubscription.Client.HAPP) {
                 val profile = Json.parseToJsonElement(String(Base64.getDecoder().decode(res.headers["routing"]!!.removePrefix("happ://routing/onadd/")))).jsonObject
                 assertEquals("IPIfNonMatch", profile.str("DomainStrategy"))
-                assertTrue("domain:4pda.ru" in profile.strs("ProxySites"))
-                assertTrue("domain:ru" in profile.strs("DirectSites"))
-                assertTrue("geoip:ru" in profile.strs("DirectIp"))
+                assertTrue("domain:wiki.example.org" in profile.strs("ProxySites"))
+                assertTrue("domain:example" in profile.strs("DirectSites"))
+                assertTrue("geoip:zz" in profile.strs("DirectIp"))
                 assertEquals("1.1.1.1", profile["DnsHosts"]!!.jsonObject.str("cloudflare-dns.com"))
             } else {
                 val routing = Json.parseToJsonElement(String(Base64.getDecoder().decode(res.headers["routing"]!!))).jsonObject
                 assertEquals("IPIfNonMatch", routing.str("domainStrategy"))
-                assertTrue(routing.arr("rules").any { "domain:4pda.ru" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) })
+                assertTrue(routing.arr("rules").any { "domain:wiki.example.org" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) })
             }
         }
         // An old Happ still gets the links, with the same regional rules in the header.
@@ -281,7 +285,7 @@ class VlessSubscriptionClientsTest {
         assertTrue(old.headers["Content-Type"]!!.startsWith("text/plain"))
         val profile = Json.parseToJsonElement(String(Base64.getDecoder().decode(old.headers["routing"]!!.removePrefix("happ://routing/onadd/")))).jsonObject
         assertEquals("IPIfNonMatch", profile.str("DomainStrategy"))
-        assertTrue("domain:ru" in profile.strs("DirectSites"))
+        assertTrue("domain:example" in profile.strs("DirectSites"))
     }
 
     @Test fun `sing-box and Clash profiles carry the remote DNS and the QUIC block`() = harness {

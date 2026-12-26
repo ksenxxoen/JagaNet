@@ -105,10 +105,12 @@ An old panel ignores what a new agent adds, so the order of updating does not ma
 
 ## VLESS nodes (Xray, VLESS+Reality)
 
-A VLESS node runs Xray-core (26.x or newer) set up by you; the main server never sees its
-Reality private key. The agent only adds and removes users through Xray's API, never restarts
+A VLESS node runs Xray-core (26.x or newer) set up by you. Reality and XHTTP encapsulate proxy
+traffic inside standard HTTPS for commercial VPN reliability, network compatibility and
+corporate tunnels. The main server never sees its Reality private key. The agent only adds and
+removes users through Xray's API, never restarts
 Xray and never edits its config. For the panel and the apps the node is the address the apps
-connect to: in a cascade (entry ru1 → exit fi1) that is the entry, and the exit is the entry's
+connect to: in a cascade (entry entry1 → exit exit1) that is the entry, and the exit is the entry's
 own business. Parameter format for the apps: docs/ARCHITECTURE.md, "VLESS+Reality".
 
 1. **Xray config** on the node (`/usr/local/etc/xray/config.json`), next to your inbounds and
@@ -123,13 +125,13 @@ own business. Parameter format for the apps: docs/ARCHITECTURE.md, "VLESS+Realit
        {"tag": "vision", "port": 443, "protocol": "vless",
         "settings": {"clients": [], "decryption": "none"},
         "streamSettings": {"network": "raw", "security": "reality",
-          "realitySettings": {"dest": "127.0.0.1:4443", "serverNames": ["ru1.vpn.example.com"],
+          "realitySettings": {"dest": "127.0.0.1:4443", "serverNames": ["entry1.example.com"],
             "privateKey": "<xray x25519: PrivateKey>", "shortIds": ["a1b2c3d4"]}}},
        {"tag": "xhttp", "port": 8443, "protocol": "vless",
         "settings": {"clients": [], "decryption": "none"},
         "streamSettings": {"network": "xhttp", "xhttpSettings": {"path": "/<secret>", "mode": "auto"},
           "security": "reality",
-          "realitySettings": {"dest": "127.0.0.1:4443", "serverNames": ["ru1.vpn.example.com"],
+          "realitySettings": {"dest": "127.0.0.1:4443", "serverNames": ["entry1.example.com"],
             "privateKey": "<the same private key>", "shortIds": ["a1b2c3d4"]}}}
      ]
    }
@@ -212,9 +214,10 @@ switch in `/etc/jaganet/env`, all on by default except `VLESS_SUB_REGIONAL_DIREC
 | `VLESS_SUB_DNS` | `https://1.1.1.1/dns-query,https://8.8.8.8/dns-query` | Remote DNS of the clients: DNS over HTTPS through the tunnel, comma-separated `https://` addresses; `off` leaves DNS to the clients. No fake DNS, so Android's Private DNS check keeps working. |
 | `VLESS_SUB_BLOCK_QUIC` | on | UDP 443 (QUIC) blocked in the clients, so apps use TCP at once. `0` turns it off. |
 | `VLESS_SUB_XRAY_JSON` | on | Happ (1.63.1+) and v2RayTun get Xray configs, plus their `routing` header. `0`: links again, with the same header (Happ: DNS, v2RayTun: the QUIC block), unless `VLESS_SUB_REGIONAL_DIRECT` is on (then they still get the Xray configs so each entry carries the regional rules). |
-| `VLESS_SUB_REGIONAL_DIRECT` | **off** | `1`/`on`: regional direct routing in the clients (JAG-7): the home region's zones and `geoip:ru`, big portals, banks and payment services, IP-checker pages go direct; `4pda`, `habr` and a few more are forced through the tunnel and win over the direct rules. Xray configs get the rules and `domainStrategy: IPIfNonMatch` (Happ and v2RayTun get those configs even if `VLESS_SUB_XRAY_JSON=0`); the second DoH server is used only for those direct domains and goes direct, the first stays the remote DNS through the tunnel; `dns.hosts` bootstraps DoH names; the Happ/v2RayTun `routing` header stays consistent with the configs; sing-box (domains only, no geo rule) and Clash (`GEOIP,RU`) get them too. Lists: `RegionalRouting.kt`. |
+| `VLESS_SUB_REGIONAL_DIRECT` | **off** | `1`/`on`: regional direct routing in the clients (JAG-7). Lists come from `REGIONAL_ROUTING_FILE` (see docs/REGIONAL-OVERLAY.md); unset or missing file = no-op. Xray configs get the rules and `domainStrategy: IPIfNonMatch` (Happ and v2RayTun get those configs even if `VLESS_SUB_XRAY_JSON=0`); the second DoH server is used only for those direct domains and goes direct, the first stays the remote DNS through the tunnel; `dns.hosts` bootstraps DoH names; the Happ/v2RayTun `routing` header stays consistent with the configs; sing-box (domains only, no geo rule) and Clash get them too. |
 | `VLESS_SUB_REGIONAL_DIRECT_EXTRA` | empty | Comma-separated domains added to the direct list (a name and its subdomains). |
 | `VLESS_SUB_REGIONAL_PROXY_EXTRA` | empty | Comma-separated domains added to the forced-through-the-tunnel list. |
+| `REGIONAL_ROUTING_FILE` | unset | JSON file of regional direct-routing rules. See docs/REGIONAL-OVERLAY.md. |
 | `VLESS_SUB_ANNOUNCE` | empty | Text for Happ's `announce` header (shown at the top of the subscription). Line breaks as `\n`, or a `base64:` value; `off` or empty: no header. Describe only the badges actually used on the entries. An XHTTP backup of a location is named with the suffix ` XHTTP` instead of "(backup)". A `display_name` like `Нидерланды #1 ⚡` is shown with a leading country-flag emoji (`🇳🇱 Нидерланды #1 ⚡`) so Happ can draw the flag; a name that already starts with a flag is left as-is. Balancing entries do not get a country flag. |
 | `VLESS_ENTRY_BLOCK_QUIC` | on | The UDP 443 block in a cascade entry's balancer fragment (below). `0` leaves it out. |
 | `VLESS_ENTRY_TRANSPORT` | `tcp` | How a cascade entry links to its exits: `tcp` (Reality Vision) or `xhttp` (the exit's XHTTP inbound; falls back to Vision if the exit has none). See "Entry → exit link". |
@@ -278,7 +281,7 @@ over https and put that base URL in `VLESS_SUB_GEO_URL_HOME` or `VLESS_SUB_GEO_U
 Run only one writer per directory: either the panel's refresh or this timer, not both.
 The CIDR URL is read by the script only; the panel only watches the file.
 
-**XHTTP tuning per node (JAG-7).** A node's XHTTP transport may carry `xhttp` (client-side tuning), set
+**XHTTP tuning per node (JAG-7).** XHTTP carries proxy traffic inside standard HTTPS for commercial VPN reliability, network compatibility and corporate tunnels. A node's XHTTP transport may carry `xhttp` (client-side tuning), set
 through the admin API (`PUT /admin/nodes/{id}`, `vless.transports[].xhttp`; the form has no field and
 keeps it on edit). Unset = nothing is added, clients keep their defaults. Values are numbers or
 `from-to` ranges as Xray reads them:
@@ -382,10 +385,10 @@ if set) and the apps' list names it "Авто".
 ## AmneziaWG 3.1
 
 Servers run AmneziaWG 3.1, the profile the AmneziaVPN app installs on its own servers: the first
-packet of each handshake looks like a DNS answer (I1), message headers are encrypted
-(HeaderProtectionKey), packets get random trailers and padding, and the UDP port is random.
-AmneziaWG 1.0 profiles (junk sizes and headers only, port 51821) are recognized by some mobile
-networks: the first handshake gets through, then the connection is cut.
+packet of each handshake uses a DNS-shaped signature (I1) for network compatibility, message
+headers are encrypted (HeaderProtectionKey), packets get random trailers and padding, and the
+UDP port is random. AmneziaWG 1.0 profiles (junk sizes and headers only, port 51821) are less
+compatible on some mobile networks: the first handshake gets through, then the connection is cut.
 
 - The installer builds the current `amneziawg-tools` and `amneziawg-go` from source (the PPA
   kernel module lags behind and is switched off) and records the versions in

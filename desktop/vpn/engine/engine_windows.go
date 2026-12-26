@@ -298,7 +298,7 @@ func (w *winTunnel) setRoutes(c *vpn.Config) error {
 		})
 	}
 	if !c.Split.Empty() {
-		log.Printf("vpn: split tunnel: lan=%v ru=%v custom=%d domains=%d resolved=%d, %d routes", c.Split.LAN, c.Split.RU,
+		log.Printf("vpn: split tunnel: lan=%v home=%v custom=%d domains=%d resolved=%d, %d routes", c.Split.LAN, c.Split.Home,
 			len(c.Split.Custom), len(c.Split.Domains), len(c.Split.Resolved), len(data))
 	}
 	return w.luid.SetRoutesForFamily(windows.AF_INET, data)

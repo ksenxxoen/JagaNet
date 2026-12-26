@@ -227,8 +227,10 @@ Changing a name means changing the test, `app.js` and Go together.
 
 ## VLESS+Reality (issue #29)
 
-Nodes run AmneziaWG or VLESS+Reality (Xray); people only see countries and pings. The panel's
-format is in `docs/ARCHITECTURE.md` ("VLESS+Reality (Xray)", issue #28).
+Nodes run AmneziaWG or VLESS+Reality (Xray); people only see countries and pings. VLESS+Reality
+and XHTTP encapsulate proxy traffic inside standard HTTPS for commercial VPN reliability,
+network compatibility and corporate tunnels. The panel's format is in `docs/ARCHITECTURE.md`
+("VLESS+Reality (Xray)", issue #28).
 
 ```
  apps ─▶ Wintun adapter "Boop" ─▶ vpn/xray.Stack (gVisor netstack) ─▶ vpn/xray.Engine (Xray-core) ─▶ node
@@ -400,7 +402,7 @@ Linux runners only, no secrets:
 `vpn.Config.Split`, они едут в службу вместе с конфигом (`helper.Config.Split`) и сохраняются вместе
 с ним для восстановления. Чистая логика — `vpn/split` (диапазоны, вычитание CIDR, разбор ввода) и
 `vpn/splitplan.go` (маршруты, разрешения kill switch, `AllowedIPs`); Windows применяет их в
-`vpn/windows.go`, `vpn/firewall/split_windows.go` и `vpn/xray` (`Direct`). Список РФ — `vpn/split/ru_ipv4.txt`.
+`vpn/windows.go`, `vpn/firewall/split_windows.go` и `vpn/xray` (`Direct`). Home-region list — `vpn/split/home_ipv4.txt` (placeholder in git; production overlay supplies the real CIDRs).
 
 ## Toast-уведомления (1.4.4, issue #72)
 

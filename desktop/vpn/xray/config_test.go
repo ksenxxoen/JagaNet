@@ -30,13 +30,13 @@ var testPBK = base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef01234
 var panelParams = `{
   "uuid": "6286D380-3D9C-4118-B62E-8B761A279E20",
   "variants": [
-    {"transport": "tcp", "host": "ru1.example.com", "port": 443, "flow": "xtls-rprx-vision",
-     "security": "reality", "sni": "ru1.example.com", "pbk": "` + testPBK + `",
+    {"transport": "tcp", "host": "entry1.example.com", "port": 443, "flow": "xtls-rprx-vision",
+     "security": "reality", "sni": "entry1.example.com", "pbk": "` + testPBK + `",
      "sid": "a1b2c3d4", "fp": "firefox", "spx": "/future"},
-    {"transport": "grpc", "host": "ru1.example.com", "port": 2053, "flow": "", "security": "reality",
-     "sni": "ru1.example.com", "pbk": "` + testPBK + `", "sid": "a1b2c3d4", "fp": "firefox"},
-    {"transport": "xhttp", "host": "ru1.example.com", "port": 8443, "flow": "",
-     "security": "reality", "sni": "ru1.example.com", "pbk": "` + testPBK + `",
+    {"transport": "grpc", "host": "entry1.example.com", "port": 2053, "flow": "", "security": "reality",
+     "sni": "entry1.example.com", "pbk": "` + testPBK + `", "sid": "a1b2c3d4", "fp": "firefox"},
+    {"transport": "xhttp", "host": "entry1.example.com", "port": 8443, "flow": "",
+     "security": "reality", "sni": "entry1.example.com", "pbk": "` + testPBK + `",
      "sid": "a1b2c3d4", "fp": "firefox", "path": "/secret", "mode": "auto"}
   ],
   "endpointIps": ["203.0.113.70"],
@@ -130,7 +130,7 @@ func TestBuildVision(t *testing.T) {
 		t.Fatal(err)
 	}
 	rc := r.(*reality.Config)
-	if rc.ServerName != "ru1.example.com" || rc.Fingerprint != "firefox" || string(rc.PublicKey) != "0123456789abcdef0123456789abcdef" ||
+	if rc.ServerName != "entry1.example.com" || rc.Fingerprint != "firefox" || string(rc.PublicKey) != "0123456789abcdef0123456789abcdef" ||
 		len(rc.ShortId) != 8 || rc.ShortId[0] != 0xa1 || rc.ShortId[3] != 0xd4 || rc.ShortId[4] != 0 {
 		t.Fatalf("reality %+v", rc)
 	}
@@ -383,7 +383,7 @@ func TestBuildDirect(t *testing.T) {
 
 	d := &Direct{
 		Prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fe80::/10")},
-		Domains:  []string{"sber.ru"},
+		Domains:  []string{"shop.example.com"},
 	}
 	c, err := BuildDirect(p.UUID, p.Variants[0], addr, d)
 	if err != nil {
@@ -409,7 +409,7 @@ func TestBuildDirect(t *testing.T) {
 	if !d.Sniffs() || (&Direct{Prefixes: d.Prefixes}).Sniffs() {
 		t.Fatal("Sniffs")
 	}
-	if !d.Equal(&Direct{Prefixes: d.Prefixes, Domains: []string{"sber.ru"}}) || d.Equal(&Direct{}) || !(*Direct)(nil).Equal(&Direct{}) {
+	if !d.Equal(&Direct{Prefixes: d.Prefixes, Domains: []string{"shop.example.com"}}) || d.Equal(&Direct{}) || !(*Direct)(nil).Equal(&Direct{}) {
 		t.Fatal("Equal")
 	}
 }

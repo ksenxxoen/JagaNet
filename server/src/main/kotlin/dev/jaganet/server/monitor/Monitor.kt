@@ -68,7 +68,7 @@ class Monitor(
     /** The bot's speed over the last hour (issue #160); null when the bot is off. */
     private val botStats: () -> dev.jaganet.server.telegram.BotMetrics.Snapshot? = { null },
     private val lang: Lang = Lang.DEFAULT,
-    /** Roskomnadzor and throttled-range lists (cheburcheck.ru's sources); null = not checked. */
+    /** External block lists; null = not checked. */
     private val blocklists: dev.jaganet.server.services.Blocklists? = null,
 ) {
     private val log = LoggerFactory.getLogger("monitor")
@@ -131,7 +131,7 @@ class Monitor(
         val remote = runCatching {
             ctx.db.run { it.query("SELECT id, name, display_name, maintenance, last_report_at FROM servers WHERE active AND agent_token_hash IS NOT NULL AND protocols <> '{}'::jsonb ORDER BY name") }
         }.getOrDefault(emptyList())
-        // ---- VPN addresses on Russian block lists (see Blocklists)
+        // ---- VPN addresses on the configured external block lists (see Blocklists)
         val listed = mutableListOf<Pair<String, dev.jaganet.server.services.BlocklistHit>>()
         var addressesChecked = 0
         val lists = blocklists
@@ -276,17 +276,17 @@ class Monitor(
             )
             if (addressesChecked > 0) {
                 fun who(list: List<Pair<String, dev.jaganet.server.services.BlocklistHit>>) = list.joinToString(", ") { (n, h) -> "$n (${h.ip})" }
-                val rkn = listed.filter { it.second.rknExact.isNotEmpty() }
-                val subnetOnly = listed.filter { it.second.rknSubnetOnly }
+                val primary = listed.filter { it.second.primaryExact.isNotEmpty() }
+                val subnetOnly = listed.filter { it.second.primarySubnetOnly }
                 add(
                     when {
-                        rkn.isNotEmpty() -> HealthCheck("blocklist", CheckLevel.CRITICAL, "On the Roskomnadzor block list: {nodes}", mapOf("nodes" to who(rkn)))
+                        primary.isNotEmpty() -> HealthCheck("blocklist", CheckLevel.CRITICAL, "On the external block list: {nodes}", mapOf("nodes" to who(primary)))
                         subnetOnly.isNotEmpty() -> HealthCheck(
                             "blocklist", CheckLevel.WARNING, "In a registry subnet, the address itself is not listed: {nodes}",
-                            mapOf("nodes" to subnetOnly.joinToString(", ") { (n, h) -> "$n (${h.ip} in ${h.rknSubnets.joinToString(" ")})" }),
+                            mapOf("nodes" to subnetOnly.joinToString(", ") { (n, h) -> "$n (${h.ip} in ${h.primarySubnets.joinToString(" ")})" }),
                         )
                         listed.isNotEmpty() -> HealthCheck(
-                            "blocklist", CheckLevel.WARNING, "In ranges throttled in Russia ({providers}): {nodes}",
+                            "blocklist", CheckLevel.WARNING, "Throttled on external networks ({providers}): {nodes}",
                             mapOf("nodes" to who(listed), "providers" to listed.flatMap { it.second.providers }.distinct().joinToString(", ")),
                         )
                         else -> HealthCheck("blocklist", CheckLevel.OK, "{n} VPN addresses checked, none on the lists", mapOf("n" to "$addressesChecked"))

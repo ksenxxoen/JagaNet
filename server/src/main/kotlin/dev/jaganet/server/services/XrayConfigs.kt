@@ -36,8 +36,8 @@ import kotlinx.serialization.json.putJsonObject
  *    the tunnel and (with regional direct) DoH of the domestic server direct, the apps' DNS
  *    queries (port 53) to Xray's DNS (`dns-out`), private networks direct,
  *    with VLESS_SUB_REGIONAL_DIRECT the regional rules ([RegionalRouting]: forced-through-the-tunnel
- *    sites first, then the direct domains and `geoip:ru`; `domainStrategy` IPIfNonMatch so the
- *    geo rule sees names too), everything else through the tunnel.
+ *    sites first, then the direct domains and an optional GeoIP rule; `domainStrategy` IPIfNonMatch
+ *    so the geo rule sees names too), everything else through the tunnel.
  *  - XHTTP outbounds of a node that tunes them (`Vless.XhttpTuning`) get `xhttpSettings.extra`.
  */
 object XrayConfigs {
@@ -149,7 +149,7 @@ object XrayConfigs {
      * (through the tunnel), the second is domestic (direct, only for the regional domains).
      */
     fun splitDns(options: SubscriptionOptions): Boolean =
-        options.regionalDirect && options.dns.size >= 2 && dohRouteIp(options.dns[0]) != null &&
+        RegionalRouting.active(options) && RegionalRouting.direct(options).isNotEmpty() && options.dns.size >= 2 && dohRouteIp(options.dns[0]) != null &&
             dohRouteIp(options.dns[1]) != null && dohRouteIp(options.dns[0]) != dohRouteIp(options.dns[1])
 
     /** The IPv4/IPv6 a DoH server is reached at, so routing can send it direct or through the tunnel. */
@@ -201,7 +201,7 @@ object XrayConfigs {
             if (options.dns.isNotEmpty()) addJsonObject { put("tag", DNS_OUT); put("protocol", "dns") }
         }
         putJsonObject("routing") {
-            put("domainStrategy", if (options.regionalDirect) "IPIfNonMatch" else "AsIs")
+            put("domainStrategy", if (RegionalRouting.active(options)) "IPIfNonMatch" else "AsIs")
             putJsonArray("rules") {
                 if (options.blockQuic) addJsonObject { put("type", "field"); put("network", "udp"); put("port", "443"); put("outboundTag", BLOCK) }
                 if (options.dns.isNotEmpty()) {
@@ -219,19 +219,21 @@ object XrayConfigs {
                     addJsonObject { put("type", "field"); put("port", "53"); put("outboundTag", DNS_OUT) }
                 }
                 addJsonObject { put("type", "field"); putJsonArray("ip") { VlessSubscription.PRIVATE.forEach { add(it) } }; put("outboundTag", DIRECT) }
-                if (options.regionalDirect) {
+                if (RegionalRouting.active(options)) {
                     // The forced sites first: Xray takes the first rule that matches, and most of them sit in a direct zone.
-                    addJsonObject {
+                    if (RegionalRouting.proxied(options).isNotEmpty()) addJsonObject {
                         put("type", "field")
                         putJsonArray("domain") { RegionalRouting.proxied(options).forEach { add("domain:$it") } }
                         if (balanced) put("balancerTag", AUTO) else put("outboundTag", PROXY)
                     }
-                    addJsonObject {
+                    if (RegionalRouting.direct(options).isNotEmpty()) addJsonObject {
                         put("type", "field")
                         putJsonArray("domain") { RegionalRouting.direct(options).forEach { add("domain:$it") } }
                         put("outboundTag", DIRECT)
                     }
-                    addJsonObject { put("type", "field"); putJsonArray("ip") { add(RegionalRouting.GEOIP) }; put("outboundTag", DIRECT) }
+                    RegionalRouting.geoip(options)?.let { geo ->
+                        addJsonObject { put("type", "field"); putJsonArray("ip") { add(geo) }; put("outboundTag", DIRECT) }
+                    }
                 }
                 if (balanced) addJsonObject { put("type", "field"); put("network", "tcp,udp"); put("balancerTag", AUTO) }
             }

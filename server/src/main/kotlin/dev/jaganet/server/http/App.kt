@@ -211,7 +211,7 @@ fun Application.jaganet(s: Services) {
     fun code(c: String) = c.also { if (!SIX.matches(it)) throw badRequest("Code must be 6 digits") }
 
     routing {
-        legalPages()
+        legalPages(s)
         website(s)
         miniAppPage(s)
         ownerLoginLink(s)

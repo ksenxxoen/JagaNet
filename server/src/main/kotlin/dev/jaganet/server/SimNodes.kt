@@ -20,7 +20,7 @@ import kotlin.math.sin
  *
  * SIM_SCENARIO picks the picture: "ok" (default, every node works), "down" (one node stopped
  * reporting four minutes ago) or "many" (twelve servers in every state: load, maintenance, off,
- * not responding, a long name). With VLESS_BALANCER=1 a cascade is added: entry "Вход RU" balancing
+ * not responding, a long name). With VLESS_BALANCER=1 a cascade is added: entry "Entry" balancing
  * over the two VLESS nodes as exits.
  */
 object SimNodes {
@@ -31,8 +31,8 @@ object SimNodes {
     private val silent: Set<String> get() = when (scenario) { "down" -> setOf("sim-4"); "many" -> setOf("sim-4", "sim-8"); else -> emptySet() }
 
     /** Typical processor load per node (the Turkish one is busy). */
-    private fun baseCpu(id: String) = when (id) { "sim-6" -> 0.92; "sim-2" -> 0.22; "sim-ru" -> 0.31; else -> 0.06 + (id.hashCode() and 0xff) / 2550.0 }
-    private fun scale(id: String) = when (id) { "sim-2" -> 90e6; "sim-ru" -> 160e6; "sim-6" -> 40e6; else -> 8e6 + (id.hashCode() and 0xff) * 1e5 }
+    private fun baseCpu(id: String) = when (id) { "sim-6" -> 0.92; "sim-2" -> 0.22; "sim-entry" -> 0.31; else -> 0.06 + (id.hashCode() and 0xff) / 2550.0 }
+    private fun scale(id: String) = when (id) { "sim-2" -> 90e6; "sim-entry" -> 160e6; "sim-6" -> 40e6; else -> 8e6 + (id.hashCode() and 0xff) * 1e5 }
 
     private fun awg(host: String, ip: String, port: Int) =
         """{"amneziawg":{"endpoint":"$host:$port","publicIp":"$ip","port":$port,"publicKey":"c2ltdWxhdGVkLW5vZGUtcHVibGljLWtleS0wMDAwMDE="}}"""
@@ -62,8 +62,8 @@ object SimNodes {
             node("sim-12", "Сербия", "Belgrade", "RS", awg("rs1.sim.jaganet.dev", "203.0.113.68", 51820), 40)
         }
         if (ctx.cfg.vlessBalancer) {
-            node("sim-ru", "Вход RU", "Moscow", "RU", vless("ru1.sim.jaganet.dev", "203.0.113.70"), 1000, subnet = "10.9.0.0/16")
-            sql.exec("UPDATE servers SET cascade_role='entry', cascade_uuid=? WHERE id='sim-ru'", java.util.UUID.randomUUID().toString())
+            node("sim-entry", "Entry", "Amsterdam", "NL", vless("entry1.sim.jaganet.dev", "203.0.113.70"), 1000, subnet = "10.9.0.0/16")
+            sql.exec("UPDATE servers SET cascade_role='entry', cascade_uuid=? WHERE id='sim-entry'", java.util.UUID.randomUUID().toString())
             sql.exec("UPDATE servers SET cascade_role='exit', display_name=CASE id WHEN 'sim-3' THEN 'Выход FI' ELSE 'Выход NL' END WHERE id IN ('sim-3','sim-4')")
         }
         for (id in silent) sql.exec("UPDATE servers SET last_report_at=? WHERE id=?", now.minus(Duration.ofMinutes(4)), id)
@@ -115,7 +115,7 @@ object SimNodes {
                     val peers = ctx.db.run { sql -> sql.query("SELECT peer_key FROM tunnels WHERE server_id=? AND protocol=?", id, protocol).map { it.str("peer_key") } }
                         .filter { (it.hashCode() and 3) != 0 }
                         .map { NodePeerCounter(it, rx / 1000, tx / 1000, lastHandshake = now.epochSecond) }
-                    val balancer = if (ctx.cfg.vlessBalancer && id == "sim-ru") {
+                    val balancer = if (ctx.cfg.vlessBalancer && id == "sim-entry") {
                         NodeBalancerReport(XrayBalancer.BALANCER, exits.filter { it !in silent }.take(1).map { XrayBalancer.PREFIX + it })
                     } else null
                     s.nodes.simulatedReport(

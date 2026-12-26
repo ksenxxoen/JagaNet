@@ -33,3 +33,9 @@ DerivedData/
 node_modules/
 third_party/amneziawg/*.aar
 __pycache__/
+
+# Overlay-supplied legal documents and split-tunnel CIDR lists (see docs/REGIONAL-OVERLAY.md)
+server/src/main/resources/web/docs/*.pdf
+server/src/main/resources/web/docs/*.docx
+desktop/vpn/split/home_ipv4.overlay.txt
+overlay/

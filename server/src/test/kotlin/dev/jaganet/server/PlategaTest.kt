@@ -57,11 +57,11 @@ class PlategaTest {
             requests += Req(method, url, headers, body?.let { Json.parseToJsonElement(it).jsonObject })
             when {
                 method == "POST" && createCode != 200 -> createCode to """{"message":"bad"}"""
-                method == "POST" -> 200 to """{"paymentMethod":"SBPQR","transactionId":"$nextTx","redirect":"https://pay.platega.io?id=$nextTx","status":"PENDING","expiresIn":"00:15:00"}"""
+                method == "POST" -> 200 to """{"paymentMethod":"CARD","transactionId":"$nextTx","redirect":"https://pay.platega.io?id=$nextTx","status":"PENDING","expiresIn":"00:15:00"}"""
                 else -> status?.let { (st, amount, cur) ->
                     val shown = amountText ?: amount.toString()
                     val fee = comission?.let { ""","comission":$it,"comissionType":${comissionType ?: 0}""" } ?: ""
-                    200 to """{"id":"${url.substringAfterLast('/')}","status":"$st","paymentDetails":{"amount":$shown,"currency":"$cur"},"paidAmount":$shown$fee,"paymentMethod":"SBPQR","payload":"x"}"""
+                    200 to """{"id":"${url.substringAfterLast('/')}","status":"$st","paymentDetails":{"amount":$shown,"currency":"$cur"},"paidAmount":$shown$fee,"paymentMethod":"CARD","payload":"x"}"""
                 } ?: (404 to "")
             }
         }

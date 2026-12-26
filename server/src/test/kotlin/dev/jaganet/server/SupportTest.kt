@@ -16,19 +16,12 @@ import kotlin.test.assertTrue
 class SupportTest {
     private data class Sent(val to: String, val subject: String, val text: String, val replyTo: String)
 
-    @Test fun `legal documents are served as PDF files and old paths redirect to them`() = harness {
+    @Test fun `legal document paths redirect, and PDFs are served from LEGAL_DOCS_DIR when set`() = harness {
         val follow = b.createClient {}
         val raw = b.createClient { followRedirects = false }
 
-        suspend fun assertPdf(path: String) {
-            val r = follow.get(path)
-            assertEquals(200, r.status.value, path)
-            assertTrue("pdf" in r.contentType().toString().lowercase(), r.contentType().toString())
-            val bytes = r.readRawBytes()
-            assertTrue(bytes.size > 100 && bytes.copyOf(4).toString(Charsets.US_ASCII) == "%PDF")
-        }
-        assertPdf("/docs/boopvpn-terms.pdf")
-        assertPdf("/docs/boopvpn-privacy.pdf")
+        assertEquals(404, follow.get("/docs/boopvpn-terms.pdf").status.value)
+        assertEquals(404, follow.get("/docs/boopvpn-privacy.pdf").status.value)
 
         val terms = raw.get("/terms")
         assertEquals(302, terms.status.value)
@@ -39,6 +32,25 @@ class SupportTest {
 
         val support = raw.get("/support")
         assertEquals("/#/support", support.headers[HttpHeaders.Location])
+    }
+
+    @Test fun `LEGAL_DOCS_DIR serves the overlay PDF files`() {
+        val dir = kotlin.io.path.createTempDirectory("legal-docs").toFile()
+        val pdf = "%PDF-1.1\n" + "x".repeat(120) + "\n%%EOF\n"
+        dir.resolve("boopvpn-terms.pdf").writeText(pdf)
+        dir.resolve("boopvpn-privacy.pdf").writeText(pdf)
+        harness(mapOf("LEGAL_DOCS_DIR" to dir.absolutePath)) {
+            val follow = b.createClient {}
+            suspend fun assertPdf(path: String) {
+                val r = follow.get(path)
+                assertEquals(200, r.status.value, path)
+                val bytes = r.readRawBytes()
+                assertTrue(bytes.size > 100 && bytes.copyOf(4).toString(Charsets.US_ASCII) == "%PDF")
+            }
+            assertPdf("/docs/boopvpn-terms.pdf")
+            assertPdf("/docs/boopvpn-privacy.pdf")
+        }
+        dir.deleteRecursively()
     }
 
     @Test fun `the support form e-mails the owner with Reply-To, filters bots and limits the rate`() = harness {
@@ -110,8 +122,8 @@ class SupportTest {
     }
 
     @Test fun `isAddress accepts only plain addresses`() {
-        assertTrue(dev.jaganet.server.services.Support.isAddress("a.b+c@mail.example.ru"))
-        for (bad in listOf("Владелец", "a@b", "a@b.c,d@e.f", "\"a\"@b.ru", "a @b.ru", "tg123@telegram.invalid")) {
+        assertTrue(dev.jaganet.server.services.Support.isAddress("a.b+c@mail.example.com"))
+        for (bad in listOf("Владелец", "a@b", "a@b.c,d@e.f", "\"a\"@b.example", "a @b.example", "tg123@telegram.invalid")) {
             assertEquals(false, dev.jaganet.server.services.Support.isAddress(bad), bad)
         }
     }

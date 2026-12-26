@@ -4,12 +4,13 @@ import java.security.SecureRandom
 import java.util.Base64
 
 /**
- * Generates a fresh AmneziaWG obfuscation profile for a node: AmneziaWG 3.1, the profile the
+ * Generates a fresh AmneziaWG traffic-protection profile for a node: AmneziaWG 3.1, the profile the
  * AmneziaVPN app itself installs on servers (amnezia-client awgInstaller + protocolConstants).
- *  - I1: the first packet of every handshake looks like a DNS answer (icloud.com).
+ *  - I1: the first packet of every handshake uses a DNS-shaped signature (icloud.com) for
+ *    network compatibility.
  *  - HeaderProtectionKey: message headers are encrypted, so H1–H4 can stay 1–4.
  *  - Random trailers and padding, randomized rekey and keepalive timings.
- * AWG 1.0 profiles (junk sizes and headers only) are recognized by some mobile networks:
+ * AWG 1.0 profiles (junk sizes and headers only) are less compatible on some mobile networks:
  * the first handshake gets through, then the connection is cut.
  *
  * `./gradlew :server:awgParams` prints one as JSON and as awg-quick lines.

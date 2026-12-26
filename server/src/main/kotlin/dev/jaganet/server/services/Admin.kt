@@ -19,7 +19,7 @@ private const val ACTIVE = "status='active' AND started_at <= ? AND expires_at >
 
 /** Owner dashboard. Business numbers from the DB; host numbers from this machine for now. */
 class Admin(private val ctx: Ctx) {
-    /** Revenue in the owner's language currency (rubles for Russian, euros otherwise). */
+    /** Revenue in the configured currency of the owner's language. */
     suspend fun overview(lang: Lang = Lang.DEFAULT): AdminOverviewRes = ctx.db.run { sql ->
         val now = ctx.now()
         fun count(where: String, vararg p: Any?) = sql.one("SELECT count(DISTINCT user_id)::int AS n FROM subscriptions WHERE $where", *p)!!.int("n")

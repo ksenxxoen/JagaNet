@@ -58,17 +58,13 @@ class WebUiTest {
         for (f in listOf("/app.js", "/control.js", "/telegram.js", "/invite.js", "/support.js", "/style.css", "/tg/app.js", "/tg/app.css", "/tg/open.js")) {
             assertEquals(HttpStatusCode.NotFound, c.get(f).status, f)
         }
-        // Only the server pages' files and the published legal documents stay in resources/web
-        // (no scripts, no pages of the old website).
+        // Only the server pages' files stay in resources/web
+        // (no scripts, no pages of the old website). Legal documents come from LEGAL_DOCS_DIR.
         val left = File("src/main/resources/web").walk().filter { it.isFile }.map { it.relativeTo(File("src/main/resources/web")).invariantSeparatorsPath }.toSet()
         assertEquals(
             setOf(
                 "favicon.svg",
                 "pages.css",
-                "docs/boopvpn-terms.pdf",
-                "docs/boopvpn-privacy.pdf",
-                "docs/boopvpn-terms.docx",
-                "docs/boopvpn-privacy.docx",
             ),
             left,
         )

@@ -10,7 +10,7 @@ A VPN app for iPhone and Android with one shared backend, written in Kotlin end 
 | `androidApp/` | Android shell + tunnel backends | AGP 9, AmneziaWG / WireGuard |
 | `iosApp/` | iOS shell + Packet Tunnel extension | SwiftUI host, NetworkExtension, amneziawg-apple |
 
-Default protocol: **AmneziaWG** (WireGuard with DPI obfuscation). Protocols are plug-ins, see
+Default protocol: **AmneziaWG** (WireGuard with traffic protection). Protocols are plug-ins, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#protocols).
 
 ## Try it
@@ -61,3 +61,4 @@ iOS needs a Mac: see [docs/MOBILE.md](docs/MOBILE.md).
 - [Design](docs/DESIGN.md): design system, screens, decisions made while implementing the drafts
 - [Mobile](docs/MOBILE.md): building and running on Android and iOS
 - [Server](docs/SERVER.md): deploying the control plane and VPN nodes
+- [Regional overlay](docs/REGIONAL-OVERLAY.md): env vars and files supplied at build/deploy time

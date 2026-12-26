@@ -10,9 +10,9 @@ import (
 )
 
 func TestDirect(t *testing.T) {
-	c := &vpn.Config{Vless: &vpn.Vless{}, Split: &split.Settings{LAN: true, RU: true, Custom: []string{"203.0.113.9/32"}, Domains: []string{"sber.ru"}}}
+	c := &vpn.Config{Vless: &vpn.Vless{}, Split: &split.Settings{LAN: true, Home: true, Custom: []string{"203.0.113.9/32"}, Domains: []string{"shop.example.com"}}}
 	d := direct(c)
-	if d == nil || !slices.Equal(d.Domains, []string{"sber.ru"}) || !split.Contains(d.Prefixes, netip.MustParseAddr("192.168.0.9")) || !split.Contains(d.Prefixes, split.RUPrefixes()[0].Addr()) {
+	if d == nil || !slices.Equal(d.Domains, []string{"shop.example.com"}) || !split.Contains(d.Prefixes, netip.MustParseAddr("192.168.0.9")) || !split.Contains(d.Prefixes, netip.MustParseAddr("203.0.113.9")) {
 		t.Fatalf("direct %+v", d)
 	}
 	if direct(&vpn.Config{Vless: &vpn.Vless{}, Split: &split.Settings{LAN: true}}) == nil {

@@ -6,6 +6,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondFile
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -31,11 +32,19 @@ object LegalDocs {
     const val PRIVACY = "/docs/boopvpn-privacy.pdf"
 }
 
-fun Route.legalPages() {
+fun Route.legalPages(s: Services) {
     // Keep the old /terms and /privacy addresses working for existing links (bot, mail, bookmarks).
     get("/terms") { call.respondRedirect(LegalDocs.TERMS) }
     get("/privacy") { call.respondRedirect(LegalDocs.PRIVACY) }
     get("/support") { call.respondRedirect("/#/support") }
+    get("/docs/{name}") {
+        val dir = s.ctx.cfg.legalDocsDir ?: throw dev.jaganet.server.notFound()
+        val name = call.parameters["name"].orEmpty()
+        if (name.isEmpty() || '/' in name || '\\' in name || ".." in name) throw dev.jaganet.server.notFound()
+        val file = java.io.File(dir, name)
+        if (!file.isFile) throw dev.jaganet.server.notFound()
+        call.respondFile(file)
+    }
 }
 
 private val SUPPORT_EMAIL_RE = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")

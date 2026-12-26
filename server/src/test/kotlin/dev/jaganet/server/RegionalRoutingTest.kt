@@ -39,7 +39,9 @@ class RegionalRoutingTest {
         VlessLocation("n2", "NL", "NL", settings("nl.example.com").params(uuid)),
     )
 
-    private val on = SubscriptionOptions(regionalDirect = true)
+    private val fixture = RegionalRoutingTest::class.java.classLoader.getResource("regional-routing.json")!!.path
+    private val profile = RegionalRouting.load(fixture)
+    private val on = SubscriptionOptions(regionalDirect = true, regional = profile)
     private fun JsonObject.arr(k: String) = this[k]!!.jsonArray.map { it.jsonObject }
     private fun JsonObject.strs(k: String) = this[k]!!.jsonArray.map { it.jsonPrimitive.content }
     private fun configs(o: SubscriptionOptions, l: List<VlessLocation> = locations()) = XrayConfigs.configs(l, Lang.DEFAULT, o).map { it.jsonObject }
@@ -66,22 +68,25 @@ class RegionalRoutingTest {
     @Test fun `the flag and the owner's own lists come from the environment`() {
         val o = SubscriptionOptions.load(mapOf(
             "VLESS_SUB_REGIONAL_DIRECT" to "on",
+            "REGIONAL_ROUTING_FILE" to fixture,
             "VLESS_SUB_REGIONAL_DIRECT_EXTRA" to " Shop.Example.com , domain:bank.example.net.",
-            "VLESS_SUB_REGIONAL_PROXY_EXTRA" to "wiki.example.org",
+            "VLESS_SUB_REGIONAL_PROXY_EXTRA" to "news.example.org",
         ))
         assertTrue(o.regionalDirect)
         assertEquals(listOf("shop.example.com", "bank.example.net"), o.regionalDirectExtra)
-        assertEquals(listOf("wiki.example.org"), o.regionalProxyExtra)
+        assertEquals(listOf("news.example.org"), o.regionalProxyExtra)
         assertTrue("shop.example.com" in RegionalRouting.direct(o))
-        assertEquals(RegionalRouting.PROXIED + "wiki.example.org", RegionalRouting.proxied(o))
+        assertEquals(profile.proxied + "news.example.org", RegionalRouting.proxied(o))
+        assertTrue(RegionalRouting.load(null).empty)
+        assertTrue(RegionalRouting.load("/no/such/regional-routing.json").empty)
         assertFailsWith<IllegalArgumentException> { SubscriptionOptions.load(mapOf("VLESS_SUB_REGIONAL_DIRECT_EXTRA" to "not a domain")) }
         assertFailsWith<IllegalArgumentException> { SubscriptionOptions.load(mapOf("VLESS_SUB_REGIONAL_PROXY_EXTRA" to "a/b.example.com")) }
     }
 
-    @Test fun `the lists cover zones, banks and IP checkers, and the forced sites are not hidden by a direct rule`() {
+    @Test fun `the lists cover zones and IP checkers, and the forced sites are not hidden by a direct rule`() {
         val direct = RegionalRouting.direct(on)
-        for (d in listOf("ru", "su", "xn--p1ai", "sberbank.com", "ipify.org", "ifconfig.me", "checkip.amazonaws.com")) assertTrue(d in direct, d)
-        assertEquals(setOf("4pda.ru", "habr.com"), setOf("4pda.ru", "habr.com").filter { it in RegionalRouting.proxied(on) }.toSet())
+        for (d in listOf("example", "shop.example.com", "ipify.org", "ifconfig.me", "checkip.amazonaws.com")) assertTrue(d in direct, d)
+        assertEquals(setOf("wiki.example.org", "forum.example.net"), setOf("wiki.example.org", "forum.example.net").filter { it in RegionalRouting.proxied(on) }.toSet())
         assertEquals(direct.size, direct.distinct().size)
         assertTrue(direct.none { it.startsWith("domain:") || it.isBlank() })
     }
@@ -93,15 +98,15 @@ class RegionalRoutingTest {
             val routing = c["routing"]!!.jsonObject
             assertEquals("IPIfNonMatch", routing["domainStrategy"]!!.jsonPrimitive.content)
             val rules = routing.arr("rules")
-            val forced = rules.indexOfFirst { r -> "domain:4pda.ru" in (r["domain"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()) }
-            val direct = rules.indexOfFirst { r -> "domain:ru" in (r["domain"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()) }
-            val geo = rules.indexOfFirst { r -> r["ip"]?.jsonArray?.any { it.jsonPrimitive.content == "geoip:ru" } == true }
+            val forced = rules.indexOfFirst { r -> "domain:wiki.example.org" in (r["domain"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()) }
+            val direct = rules.indexOfFirst { r -> "domain:example" in (r["domain"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()) }
+            val geo = rules.indexOfFirst { r -> r["ip"]?.jsonArray?.any { it.jsonPrimitive.content == "geoip:zz" } == true }
             val private = rules.indexOfFirst { r -> r["ip"]?.jsonArray?.any { it.jsonPrimitive.content == "10.0.0.0/8" } == true }
             assertTrue(private in 0 until forced, "private networks first")
             assertTrue(forced in 0 until direct && direct < geo, "forced, direct, geo")
             assertEquals("direct", rules[direct]["outboundTag"]!!.jsonPrimitive.content)
             assertEquals("direct", rules[geo]["outboundTag"]!!.jsonPrimitive.content)
-            assertTrue("domain:habr.com" in rules[forced].strs("domain"))
+            assertTrue("domain:forum.example.net" in rules[forced].strs("domain"))
             assertTrue("domain:ipify.org" in rules[direct].strs("domain"))
             // The forced rule goes to the tunnel: the balancer in "Auto", the one outbound elsewhere.
             val balanced = c["balancers"] != null || routing["balancers"] != null
@@ -125,17 +130,17 @@ class RegionalRoutingTest {
     @Test fun `sing-box and Clash profiles get the domain rules, Clash the geo rule too`() {
         val box = Json.parseToJsonElement(VlessSubscription.singBox(locations(), Lang.DEFAULT, on)).jsonObject
         val rules = box["route"]!!.jsonObject.arr("rules")
-        val forced = rules.indexOfFirst { it["domain_suffix"]?.jsonArray?.any { d -> d.jsonPrimitive.content == "4pda.ru" } == true }
-        val direct = rules.indexOfFirst { it["domain_suffix"]?.jsonArray?.any { d -> d.jsonPrimitive.content == "ru" } == true }
+        val forced = rules.indexOfFirst { it["domain_suffix"]?.jsonArray?.any { d -> d.jsonPrimitive.content == "wiki.example.org" } == true }
+        val direct = rules.indexOfFirst { it["domain_suffix"]?.jsonArray?.any { d -> d.jsonPrimitive.content == "example" } == true }
         assertTrue(forced in 0 until direct)
         assertEquals("Boop VPN", rules[forced]["outbound"]!!.jsonPrimitive.content)
         assertEquals("direct", rules[direct]["outbound"]!!.jsonPrimitive.content)
         assertEquals("Boop VPN", box["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
 
         val clash = VlessSubscription.clash(locations(), Lang.DEFAULT, on).lines()
-        val iForced = clash.indexOf("  - \"DOMAIN-SUFFIX,4pda.ru,Boop VPN\"")
-        val iDirect = clash.indexOf("  - \"DOMAIN-SUFFIX,ru,DIRECT\"")
-        val iGeo = clash.indexOf("  - \"GEOIP,RU,DIRECT,no-resolve\"")
+        val iForced = clash.indexOf("  - \"DOMAIN-SUFFIX,wiki.example.org,Boop VPN\"")
+        val iDirect = clash.indexOf("  - \"DOMAIN-SUFFIX,example,DIRECT\"")
+        val iGeo = clash.indexOf("  - \"GEOIP,ZZ,DIRECT,no-resolve\"")
         val iMatch = clash.indexOf("  - \"MATCH,Boop VPN\"")
         assertTrue(iForced > 0 && iForced < iDirect && iDirect < iGeo && iGeo < iMatch, "$iForced $iDirect $iGeo $iMatch")
     }
@@ -143,9 +148,9 @@ class RegionalRoutingTest {
     @Test fun `Happ and v2RayTun headers carry the regional rules`() {
         val happ = Json.parseToJsonElement(String(Base64.getDecoder().decode(VlessSubscription.happRouting(on)!!.removePrefix("happ://routing/onadd/")))).jsonObject
         assertEquals("IPIfNonMatch", happ["DomainStrategy"]!!.jsonPrimitive.content)
-        assertTrue("domain:ru" in happ.strs("DirectSites"))
-        assertTrue("geoip:ru" in happ.strs("DirectIp") && "10.0.0.0/8" in happ.strs("DirectIp"))
-        assertTrue("domain:4pda.ru" in happ.strs("ProxySites"))
+        assertTrue("domain:example" in happ.strs("DirectSites"))
+        assertTrue("geoip:zz" in happ.strs("DirectIp") && "10.0.0.0/8" in happ.strs("DirectIp"))
+        assertTrue("domain:wiki.example.org" in happ.strs("ProxySites"))
         assertEquals("1.1.1.1", happ["DnsHosts"]!!.jsonObject["cloudflare-dns.com"]!!.jsonPrimitive.content)
         assertEquals("8.8.8.8", happ["DnsHosts"]!!.jsonObject["dns.google"]!!.jsonPrimitive.content)
         val off = Json.parseToJsonElement(String(Base64.getDecoder().decode(VlessSubscription.happRouting(SubscriptionOptions())!!.removePrefix("happ://routing/onadd/")))).jsonObject
@@ -155,7 +160,7 @@ class RegionalRoutingTest {
         val tun = Json.parseToJsonElement(String(Base64.getDecoder().decode(VlessSubscription.v2rayTunRouting(on)!!))).jsonObject
         assertEquals("IPIfNonMatch", tun["domainStrategy"]!!.jsonPrimitive.content)
         val rules = tun.arr("rules")
-        assertTrue(rules.any { "domain:4pda.ru" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it["outboundTag"]!!.jsonPrimitive.content == "proxy" })
+        assertTrue(rules.any { "domain:wiki.example.org" in (it["domain"]?.jsonArray?.map { d -> d.jsonPrimitive.content } ?: emptyList()) && it["outboundTag"]!!.jsonPrimitive.content == "proxy" })
         assertTrue(rules.indexOfFirst { it["__name__"]?.jsonPrimitive?.content == "Tunnel" } < rules.indexOfFirst { it["__name__"]?.jsonPrimitive?.content == "Regional" })
         // The regional rules alone justify the header even without the QUIC block; without both there is none, as before.
         assertNotNull(VlessSubscription.v2rayTunRouting(on.copy(blockQuic = false)))
@@ -186,8 +191,8 @@ class RegionalRoutingTest {
             val domestic = servers[0].jsonObject
             assertEquals("https://8.8.8.8/dns-query", domestic["address"]!!.jsonPrimitive.content)
             val names = domestic.strs("domains")
-            assertTrue("domain:ru" in names && "domain:sberbank.com" in names && "domain:ipify.org" in names, names.toString())
-            assertTrue(names.none { "4pda" in it || "habr.com" in it })
+            assertTrue("domain:example" in names && "domain:shop.example.com" in names && "domain:ipify.org" in names, names.toString())
+            assertTrue(names.none { "wiki.example.org" in it || "forum.example.net" in it })
             assertEquals("https://1.1.1.1/dns-query", servers[1].jsonPrimitive.content)
 
             val rules = c["routing"]!!.jsonObject.arr("rules")

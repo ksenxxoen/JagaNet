@@ -155,7 +155,7 @@ class KeysAndSalesTest {
             runCatching { c.verifyEmail(dev.jaganet.api.EmailVerifyReq("x@example.com", "123456", DeviceInfo("p", Platform.IOS))) }.exceptionOrNull()!!.message
         assertEquals("Срок действия кода истёк, запросите новый", msg(ru))
         assertEquals("Der Code ist abgelaufen, fordere einen neuen an", msg(de))
-        // Prices follow the language: rubles for Russian, euros for German.
+        // Prices follow the configured currency for the language.
         assertEquals(listOf("RUB" to 250_000L), ru.plans().tariffs.filter { it.name == YEAR }.map { it.currency to it.priceMinor })
         assertEquals(listOf("EUR" to 4_800L), de.plans().tariffs.filter { it.name == YEAR }.map { it.currency to it.priceMinor })
     }

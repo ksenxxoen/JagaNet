@@ -14,14 +14,16 @@ data class Plans(
     val freeSpeedMbps: Int = 0,
     /** Days of Free after signing up, then the user is asked to buy; 0 = for ever. */
     val freeDays: Int = 0,
-    /** Prices ("RUB", "EUR") of the two tariffs made on first start; after that tariffs live in the database. */
+    /** Prices of the two tariffs made on first start; after that tariffs live in the database. */
     val prices: Map<String, Price>,
+    /** Currency shown for each interface language (`CURRENCY_RU` / `CURRENCY_DE` / `CURRENCY_EN`). */
+    val currencies: Map<Lang, String> = mapOf(Lang.RU to "RUB", Lang.DE to "EUR", Lang.EN to "EUR"),
 ) {
-    /** Russian pays in rubles, German and English in euros. */
-    fun currencyFor(lang: Lang): String = if (lang == Lang.RU) "RUB" else "EUR"
+    /** Currency of [lang], from env/settings; falls back to the English default. */
+    fun currencyFor(lang: Lang): String = currencies[lang] ?: currencies[Lang.EN] ?: "EUR"
 }
 
-/** Prices in minor units (kopecks, cents). */
+/** Prices in minor units. */
 data class Price(val monthlyMinor: Long, val yearlyMinor: Long)
 
 data class Config(
@@ -77,6 +79,8 @@ data class Config(
     val supportEmail: String? = null,
     /** "Invite a friend" rewards (issue #40): REFERRAL_* variables, then the admin panel. */
     val referralRewards: RewardRules = RewardRules(),
+    /** LEGAL_DOCS_DIR: directory of published legal PDFs/DOCX served at /docs; null = not served. */
+    val legalDocsDir: String? = null,
 ) {
     companion object {
         fun load(env: Map<String, String> = System.getenv()): Config {
@@ -108,10 +112,14 @@ data class Config(
                     proDeviceLimit = num("PRO_DEVICE_LIMIT", 5).toInt(),
                     freeSpeedMbps = num("FREE_SPEED_MBPS", 0).toInt(),
                     freeDays = num("FREE_DAYS", 0).toInt(),
-                    // Minor units: 29900 = 299 ₽, 499 = 4,99 €.
                     prices = mapOf(
                         "RUB" to Price(num("PRICE_RUB_MONTHLY", 29_900), num("PRICE_RUB_YEARLY", 249_000)),
                         "EUR" to Price(num("PRICE_EUR_MONTHLY", 499), num("PRICE_EUR_YEARLY", 3_999)),
+                    ),
+                    currencies = mapOf(
+                        Lang.RU to (env["CURRENCY_RU"]?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "RUB"),
+                        Lang.DE to (env["CURRENCY_DE"]?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "EUR"),
+                        Lang.EN to (env["CURRENCY_EN"]?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "EUR"),
                     ),
                 ),
                 signupProDays = num("SIGNUP_PRO_DAYS", 0).toInt().coerceAtLeast(0),
@@ -161,13 +169,14 @@ data class Config(
                     monthlyTrafficLimitBytes = env["HOST_TRAFFIC_LIMIT_GB"]?.takeIf { it.isNotBlank() }?.toLong()?.times(1_000_000_000),
                     wanInterface = env["WAN_INTERFACE"]?.takeIf { it.isNotBlank() },
                     pingTargets = (env["PING_TARGETS"] ?: "1.1.1.1,8.8.8.8").split(',').map { it.trim() }.filter { it.isNotEmpty() },
-                    blocklistRknUrl = env["BLOCKLIST_RKN_URL"] ?: "https://antifilter.network/download/ipsum.lst",
-                    rknSubnetWarnPrefix = env["RKN_SUBNET_WARN_PREFIX"]?.trim()?.toIntOrNull()?.coerceIn(0, 32) ?: 32,
+                    blocklistPrimaryUrl = env["BLOCKLIST_PRIMARY_URL"]?.trim().orEmpty(),
+                    blocklistSubnetWarnPrefix = env["BLOCKLIST_SUBNET_WARN_PREFIX"]?.trim()?.toIntOrNull()?.coerceIn(0, 32) ?: 32,
                     alertRemindHours = env["ALERT_REMIND_HOURS"]?.trim()?.toLongOrNull()?.coerceAtLeast(1) ?: 24,
-                    blocklistCdnUrl = env["BLOCKLIST_CDN_URL"] ?: "https://raw.githubusercontent.com/123jjck/cdn-ip-ranges/refs/heads/main/all/all.csv",
+                    blocklistSecondaryUrl = env["BLOCKLIST_SECONDARY_URL"]?.trim().orEmpty(),
                 ),
                 trafficClassesFile = env["TRAFFIC_CLASSES_FILE"]?.takeIf { it.isNotBlank() } ?: "/run/boop/traffic.json",
                 speedLimitsFile = env["SPEED_LIMITS_FILE"]?.takeIf { it.isNotBlank() },
+                legalDocsDir = env["LEGAL_DOCS_DIR"]?.trim()?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -211,12 +220,12 @@ data class MonitorConfig(
     /** Internet interface; default: the one with the default route. */
     val wanInterface: String? = null,
     val pingTargets: List<String> = listOf("1.1.1.1", "8.8.8.8"),
-    /** Subnets on the Roskomnadzor block list (antifilter.network, as cheburcheck.ru uses); empty = off. */
-    val blocklistRknUrl: String = "",
-    /** Hosting and CDN ranges throttled in Russia (123jjck/cdn-ip-ranges, as cheburcheck.ru uses); empty = off. */
-    val blocklistCdnUrl: String = "",
-    /** IPv4 registry subnets with a prefix shorter than this are only a warning (the address itself is not listed); 32 = only an exact match is an alarm. */
-    val rknSubnetWarnPrefix: Int = 32,
+    /** Primary external block-list URL (`BLOCKLIST_PRIMARY_URL`); empty = off. */
+    val blocklistPrimaryUrl: String = "",
+    /** Secondary provider-range list URL (`BLOCKLIST_SECONDARY_URL`); empty = off. */
+    val blocklistSecondaryUrl: String = "",
+    /** IPv4 subnets with a prefix shorter than this are only a warning (the address itself is not listed); 32 = only an exact match is an alarm. */
+    val blocklistSubnetWarnPrefix: Int = 32,
     /** How often a still-open critical problem is repeated, in hours. */
     val alertRemindHours: Long = 24,
 )

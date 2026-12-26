@@ -63,7 +63,7 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
             }
         }
         if (ctx.cfg.monitor.enabled) launch {
-            // Russian block lists (cheburcheck.ru's sources): every 12 hours, sooner after a failed download.
+            // External block lists: every 12 hours, sooner after a failed download.
             while (true) {
                 val ok = runCatching { services.blocklists.refresh() }.getOrDefault(false)
                 delay(if (ok) 12 * 3_600_000L else 600_000L)

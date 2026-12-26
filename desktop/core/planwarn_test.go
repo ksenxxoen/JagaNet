@@ -40,7 +40,7 @@ func TestPlanWarning(t *testing.T) {
 		{"midnight: after", at("2027-03-15 00:00:00"), at("2027-03-15 00:00:01"), WarnToday, 0},
 		{"midnight: ends exactly at the next midnight, so today is the last day", at("2027-03-14 12:00:00"), at("2027-03-15 00:00:00"), WarnToday, 0},
 		{"midnight: ends at midnight in three days", at("2027-03-14 12:00:00"), at("2027-03-18 00:00:00"), WarnSoon, 3},
-		// The panel sends UTC; the day is the computer's: 22:30 UTC is already the 15th in Moscow.
+		// The panel sends UTC; the day is the computer's: 22:30 UTC is already the 15th in UTC+3.
 		{"local day, not UTC", at("2027-03-14 20:00:00"), time.Date(2027, 3, 14, 22, 30, 0, 0, time.UTC), WarnSoon, 1},
 		{"local day, not UTC: same day", at("2027-03-14 20:00:00"), time.Date(2027, 3, 14, 20, 30, 0, 0, time.UTC), WarnToday, 0},
 	} {

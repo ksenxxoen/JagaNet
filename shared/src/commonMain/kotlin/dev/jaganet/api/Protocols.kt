@@ -55,10 +55,11 @@ object WireGuard {
 }
 
 /**
- * AmneziaWG (https://github.com/amnezia-vpn/amneziawg-go): WireGuard with DPI
- * obfuscation — junk packets, padded messages, custom headers, signature packets
- * and (AWG 3+) header protection. Same keys and handshake as WireGuard, so the
- * device sends the same ClientParams.
+ * AmneziaWG (https://github.com/amnezia-vpn/amneziawg-go): WireGuard with traffic
+ * protection — junk packets, padded messages, custom headers, signature packets
+ * and (AWG 3+) header protection — for commercial VPN reliability and network
+ * compatibility. Same keys and handshake as WireGuard, so the device sends the
+ * same ClientParams.
  */
 object AmneziaWG {
     /**
@@ -117,22 +118,24 @@ object AmneziaWG {
 }
 
 /**
- * VLESS+Reality on [Xray-core](https://github.com/XTLS/Xray-core). The device has no key of its
- * own: the server makes a UUID v4 per device (the Xray user id, and its `email` on the node), so
- * `clientParams` is an empty object. A node offers one or more transports (Vision on TCP 443,
- * XHTTP on 8443, …); the app tries [ServerParams.variants] in order and keeps the first that
- * connects. The node's Reality private key never leaves the node: the panel keeps only the
- * public key and the short ids. Format and examples: docs/ARCHITECTURE.md, "VLESS+Reality".
+ * VLESS+Reality on [Xray-core](https://github.com/XTLS/Xray-core). Proxy traffic is encapsulated
+ * inside standard HTTPS (Reality on TCP, or XHTTP) for commercial VPN reliability, network
+ * compatibility and corporate tunnels. The device has no key of its own: the server makes a
+ * UUID v4 per device (the Xray user id, and its `email` on the node), so `clientParams` is an
+ * empty object. A node offers one or more transports (Vision on TCP 443, XHTTP on 8443, …);
+ * the app tries [ServerParams.variants] in order and keeps the first that connects. The node's
+ * Reality private key never leaves the node: the panel keeps only the public key and the short
+ * ids. Format and examples: docs/ARCHITECTURE.md, "VLESS+Reality".
  *
  * `TunnelConfig.params` for `protocol = "vless"`:
  * ```json
  * {
  *   "uuid": "6f1c…",
  *   "variants": [
- *     {"transport": "tcp", "host": "ru1.example.com", "port": 443, "flow": "xtls-rprx-vision",
- *      "security": "reality", "sni": "ru1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox"},
- *     {"transport": "xhttp", "host": "ru1.example.com", "port": 8443, "flow": "",
- *      "security": "reality", "sni": "ru1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox",
+ *     {"transport": "tcp", "host": "entry1.example.com", "port": 443, "flow": "xtls-rprx-vision",
+ *      "security": "reality", "sni": "entry1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox"},
+ *     {"transport": "xhttp", "host": "entry1.example.com", "port": 8443, "flow": "",
+ *      "security": "reality", "sni": "entry1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox",
  *      "path": "/secret", "mode": "auto"}
  *   ]
  * }
