@@ -155,7 +155,14 @@ export const referralStats = (over: Partial<Schema<"ReferralStatsRes">> = {}): S
   sources: [{ key: "direct", count: 7 }],
   channels: [{ key: "website", count: 3 }],
   recent: [
-    { who: "f***@example.com", linkName: "Main link", joinedAt: "2026-11-02T10:00:00Z", channel: "website", status: "active", purchases: 1 },
+    {
+      who: "f***@example.com",
+      linkName: "Main link",
+      joinedAt: "2026-11-02T10:00:00Z",
+      channel: "website",
+      status: "active",
+      purchases: 1,
+    },
   ],
   rewardDays: 0,
   daysEarned: 14,
