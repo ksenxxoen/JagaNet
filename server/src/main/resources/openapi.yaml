@@ -3308,6 +3308,7 @@ components:
       type: object
       properties:
         location: {type: string}
+        hostname: {type: string}
         dueDate: {type: string}
         daysRemaining: {type: integer, format: int32}
         trafficUsedTb: {type: number}
@@ -4511,7 +4512,10 @@ components:
         blocklist: {$ref: '#/components/schemas/TopologyBlocklist'}
         uptime: {type: integer, format: int64}
         hosting: {$ref: '#/components/schemas/HostingInfo'}
-      required: [id, role, name, health]
+        serverIds:
+          type: array
+          items: {type: string}
+      required: [id, role, name, health, serverIds]
       x-kotlin: dev.jaganet.server.services.TopologyNode
     TopologyRes:
       type: object

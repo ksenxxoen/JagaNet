@@ -35,6 +35,7 @@ import java.time.temporal.ChronoUnit
 @Serializable
 data class HostingInfo(
     val location: String? = null,
+    val hostname: String? = null,
     val dueDate: String? = null,
     val daysRemaining: Int? = null,
     val trafficUsedTb: Double? = null,
@@ -221,8 +222,10 @@ class HostkeyClient(
                 billing?.str("suspend_reason_server"),
                 data.str("suspend_reason_server"),
             ).firstOrNull { !it.isNullOrBlank() }
+            val hostName = data.str("hostname") ?: data.str("name") ?: show.str("hostname")
             return HostingInfo(
                 location = loc,
+                hostname = hostName,
                 dueDate = due,
                 daysRemaining = days,
                 trafficUsedTb = usedTb,

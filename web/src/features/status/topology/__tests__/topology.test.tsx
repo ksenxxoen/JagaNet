@@ -25,7 +25,7 @@ export const graph = (): Schema<"TopologyRes"> => ({
   hostkeyConfigured: true,
   inactive: [{ id: "off-1", name: "Spare", reason: "maintenance" }],
   nodes: [
-    { id: "clients", role: "clients", name: "Clients", health: "ok", online: 4 },
+    { id: "clients", role: "clients", name: "Clients", health: "ok", online: 4, serverIds: [] },
     {
       id: "b1",
       role: "balancer",
@@ -37,6 +37,7 @@ export const graph = (): Schema<"TopologyRes"> => ({
       txMbps: 10,
       healthyExits: 1,
       uptime: 63576,
+      serverIds: ["b1"],
     },
     {
       id: "x1",
@@ -49,6 +50,7 @@ export const graph = (): Schema<"TopologyRes"> => ({
       rxMbps: 18,
       txMbps: 9,
       hosting: { location: "Region A", trafficUsedTb: 0, trafficLimitTb: 3, overQuota: false, dueDate: "2027-01-26", daysRemaining: 31 },
+      serverIds: [],
     },
   ],
   edges: [
@@ -62,7 +64,7 @@ export const graph = (): Schema<"TopologyRes"> => ({
 
 describe("topology layout", () => {
   it("centers the clients card and draws a cubic curve", () => {
-    const nodes = [...graph().nodes, { id: "x2", role: "exit" as const, name: "Exit 2", health: "ok" }];
+    const nodes = [...graph().nodes, { id: "x2", role: "exit" as const, name: "Exit 2", health: "ok", serverIds: [] }];
     const layout = place(nodes);
     const clients = layout.pos.get("clients")!;
     const first = layout.pos.get("x1")!;

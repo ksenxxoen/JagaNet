@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -200,15 +201,34 @@ class Control(
     /** Users with a tunnel or replica seen on [server] in the last few minutes. */
     private fun activeOn(sql: Sql, server: String, now: Instant): Set<String> {
         val since = now.minus(ONLINE)
+        val ids = siblingServers(sql, server)
+        val marks = ids.joinToString(",") { "?" }
         return sql.query(
             """SELECT DISTINCT d.user_id AS id FROM devices d
                  JOIN tunnels t ON t.device_id = d.id
                 WHERE d.removed_at IS NULL AND (
-                  (t.server_id = ? AND t.last_seen_at > ?)
-                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = t.device_id AND r.server_id = ? AND r.last_seen_at > ?)
+                  (t.server_id IN ($marks) AND t.last_seen_at > ?)
+                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = t.device_id AND r.server_id IN ($marks) AND r.last_seen_at > ?)
                 )""",
-            server, since, server, since,
+            *(ids + since + ids + since).toTypedArray(),
         ).map { it.str("id") }.toSet()
+    }
+
+    /** Entry profiles on one physical host count as one balancer, so a user filter covers every profile. */
+    private fun siblingServers(sql: Sql, server: String): List<String> {
+        val rows = sql.query("SELECT id, cascade_role, protocols, endpoint_host FROM servers")
+        val host = rows.firstOrNull { it.str("id") == server }?.let { hostKey(it) } ?: return listOf(server)
+        val role = rows.first { it.str("id") == server }.strOrNull("cascade_role")
+        if (role != CASCADE_ENTRY || host.isBlank()) return listOf(server)
+        return rows.filter { it.strOrNull("cascade_role") == CASCADE_ENTRY && hostKey(it) == host }.map { it.str("id") }.ifEmpty { listOf(server) }
+    }
+
+    private fun hostKey(r: Row): String {
+        val vless = r.json("protocols")["vless"] as? JsonObject
+        val host = (vless?.get("host") as? JsonPrimitive)?.contentOrNull
+            ?: r.strOrNull("endpoint_host")
+            ?: ""
+        return host.substringBefore(':').lowercase()
     }
 
     private fun userRow(sql: Sql, id: String, matched: String?, threshold: Int, now: Instant): CtlUserRow? {

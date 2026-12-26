@@ -22,7 +22,7 @@ const topology = {
   now: "2026-11-09T12:00:00Z",
   entry: { connectedClients: 0 },
   hostkeyConfigured: false,
-  nodes: [{ id: "clients", role: "clients", name: "Clients", health: "ok", online: 0 }],
+  nodes: [{ id: "clients", role: "clients", name: "Clients", health: "ok", online: 0, serverIds: [] }],
   edges: [],
   incidents: [],
   inactive: [],

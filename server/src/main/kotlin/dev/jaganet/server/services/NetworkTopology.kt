@@ -51,6 +51,8 @@ data class TopologyNode(
     val blocklist: TopologyBlocklist? = null,
     val uptime: Long? = null,
     val hosting: HostingInfo? = null,
+    /** Profile ids behind a grouped balancer. Empty for clients and exits. */
+    val serverIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -113,7 +115,7 @@ class NetworkTopology(
         val reports = ctx.db.run { sql -> sql.query("SELECT id, report FROM servers").associate { it.str("id") to storedReport(it) } }
         val protocols = ctx.db.run { sql -> sql.query("SELECT id, protocols FROM servers").associate { it.str("id") to it.json("protocols") } }
         val sshHosts = sshHosts()
-        val hops = latestExitHops(now)
+        val samples = latencyWindow(now)
         val connected = ctx.db.run { sql ->
             sql.one(
                 "SELECT count(DISTINCT d.user_id)::int AS n FROM devices d JOIN tunnels t ON t.device_id = d.id WHERE t.last_seen_at > ?",
@@ -126,69 +128,237 @@ class NetworkTopology(
             val extra = sshHosts[n.id]?.let { host -> if (looksLikeIp(host)) listOf(host) else resolve(host) }.orEmpty()
             n.id to (ipsOf(n) + ipsFrom(protocols[n.id]) + extra).distinct()
         }
-        val routed = routedExitIds(list, reports, hops, ipsById, balancerOn)
+        val entryRows = list.filter { balancerOn && it.cascadeRole == CASCADE_ENTRY && it.active && !it.maintenance && it.status != NodeStatus.MAINTENANCE }
+        val groups = entryRows.groupBy { hostOf(it) }.values.toList()
+        val groupOf = groups.flatMap { g -> g.map { it.id to g } }.toMap()
+        val liveTargets = liveExitTargets(samples, groupOf.keys)
+        val selected = entryRows.flatMap { reports[it.id]?.balancer?.selected.orEmpty() }
+        val routed = routedServerIds(list, liveTargets, ipsById) + list.filter { n -> selected.any { tokenMatches(it, n, ipsById[n.id].orEmpty()) } }.map { it.id }
         val inactive = list.mapNotNull { n ->
             val reason = inactiveReason(n, byId[n.id]) ?: return@mapNotNull null
-            if (reason == "stale" && n.id in routed) null
+            if (reason == "stale" && (n.id in routed || n.cascadeRole == CASCADE_ENTRY && groupOf[n.id]?.any { it.id in routed || inactiveReason(it, byId[it.id]) == null } == true)) null
             else TopologyInactive(n.id, n.displayName ?: n.name, reason)
         }
         val live = list.filter { n -> inactive.none { it.id == n.id } }
         val pings = pingAll(live)
-        val balancers = live.filter { balancerOn && it.cascadeRole == CASCADE_ENTRY }
-        val exits = live.filter { n -> balancers.none { it.id == n.id } }
-        val healthyExitIds = exits.filter { byId[it.id]?.health == "ok" }.map { it.id }.toSet()
+        val groupsLive = groups.map { g -> g.filter { n -> live.any { it.id == n.id } } }.filter { it.isNotEmpty() }
 
         val nodesOut = mutableListOf<TopologyNode>()
         nodesOut += TopologyNode(id = CLIENTS, role = "clients", name = "Clients", health = "ok", online = connected)
 
-        for (n in balancers) {
-            val s = byId[n.id]
-            val rep = reports[n.id]
-            nodesOut += nodeOf(n, s, rep, pings[n.id], role = "balancer", healthyExits = healthyExitIds.size, hosting = null, block = null)
-        }
-        for (n in exits) {
-            val s = byId[n.id]
-            val rep = reports[n.id]
-            val ips = ipsById[n.id].orEmpty()
-            val host = ips.firstNotNullOfOrNull { hosting[it] }
-            val block = blockOf(ips)
-            val hop = hopPingTo(n, hops, ips)
-            nodesOut += nodeOf(n, s, rep, hop ?: pings[n.id] ?: rep?.system?.pingMs, role = "exit", healthyExits = null, hosting = host, block = block)
-                .copy(location = host?.location?.takeIf { it.isNotBlank() } ?: n.city.takeIf { it.isNotBlank() })
+        val balancerNodes = groupsLive.map { g -> balancerNode(g, byId, reports, samples, pings) }
+        val nameCount = balancerNodes.groupingBy { it.name }.eachCount()
+        for ((g, node) in groupsLive.zip(balancerNodes)) {
+            val label = if ((nameCount[node.name] ?: 0) > 1) "${node.name} (${firstLabel(hostOf(g.first()))})" else node.name
+            nodesOut += node.copy(name = label)
         }
 
-        val traffic = nodesOut.associate { it.id to ((it.rxMbps ?: 0.0) + (it.txMbps ?: 0.0)) }
-        val edges = mutableListOf<TopologyEdge>()
-        val firstHop = if (balancers.isNotEmpty()) balancers.map { it.id } else exits.map { it.id }
-        val firstTotal = firstHop.sumOf { traffic[it] ?: 0.0 }
-        for (id in firstHop) {
-            val share = if (firstTotal > 0) (traffic[id] ?: 0.0) / firstTotal else if (firstHop.isNotEmpty()) 1.0 / firstHop.size else null
-            edges += TopologyEdge(CLIENTS, id, pingMs = nodesOut.first { it.id == id }.pingMs, trafficShare = share)
+        val exitNodes = linkedMapOf<String, TopologyNode>()
+        val exitIps = mutableMapOf<String, List<String>>()
+        for (target in liveTargets) {
+            val matched = matchServer(target.target, list, ipsById)
+            if (matched != null && inactiveReason(matched, byId[matched.id]) in setOf("disabled", "maintenance", "waiting", "off")) continue
+            val ips = (matched?.let { ipsById[it.id] }.orEmpty() + listOfNotNull(dashedIp(target.target))).distinct()
+            val host = ips.firstNotNullOfOrNull { hosting[it] }
+            val id = matched?.id ?: "exit-${dashedIp(target.target) ?: target.target}"
+            if (id in exitNodes) continue
+            val ping = target.ms
+            val base = if (matched != null) {
+                nodeOf(matched, byId[matched.id], reports[matched.id], ping, role = "exit", healthyExits = null, hosting = host, block = blockOf(ips))
+            } else {
+                TopologyNode(id = id, role = "exit", name = exitTitle(host, target.target), health = "ok", pingMs = ping, hosting = host)
+            }
+            exitNodes[id] = base.copy(
+                name = matched?.let { it.displayName ?: it.name } ?: exitTitle(host, target.target),
+                location = host?.location?.takeIf { it.isNotBlank() } ?: matched?.city?.takeIf { it.isNotBlank() },
+                pingMs = ping ?: base.pingMs,
+                hosting = host ?: base.hosting,
+            )
+            exitIps[id] = ips
         }
-        if (balancers.isNotEmpty()) {
-            val exitTotal = exits.sumOf { traffic[it.id] ?: 0.0 }
-            for (b in balancers) {
-                val tokens = selectedTokens(b.id, reports[b.id], byId[b.id], hops)
-                val matched = if (tokens.isEmpty()) exits else exits.filter { x -> tokens.any { tokenMatches(it, x, ipsById[x.id].orEmpty()) } }
-                val targets = matched.ifEmpty { exits }
-                for (x in targets) {
-                    val hop = hops.firstOrNull { it.nodeId == b.id && tokenMatches(it.target, x, ipsById[x.id].orEmpty()) }?.ms
-                        ?: hopPing(nodesOut.first { it.id == b.id }.pingMs, nodesOut.first { it.id == x.id }.pingMs)
-                    val share = if (exitTotal > 0) (traffic[x.id] ?: 0.0) / exitTotal else if (targets.isNotEmpty()) 1.0 / targets.size else null
-                    edges += TopologyEdge(b.id, x.id, pingMs = hop, trafficShare = share)
-                }
+        if (groupsLive.isEmpty()) {
+            for (n in live.filter { it.cascadeRole != CASCADE_ENTRY || !balancerOn }) {
+                if (n.cascadeRole == CASCADE_ENTRY) continue
+                val ips = ipsById[n.id].orEmpty()
+                val host = ips.firstNotNullOfOrNull { hosting[it] }
+                val traffic = ((byId[n.id]?.rxBps ?: n.rxBps ?: 0) + (byId[n.id]?.txBps ?: n.txBps ?: 0)) > 0
+                val users = (byId[n.id]?.online ?: n.online) > 0
+                if (!traffic && !users && n.state != NodeState.ONLINE) continue
+                exitNodes[n.id] = nodeOf(n, byId[n.id], reports[n.id], pings[n.id] ?: reports[n.id]?.system?.pingMs, "exit", null, host, blockOf(ips))
+                    .copy(location = host?.location?.takeIf { it.isNotBlank() } ?: n.city.takeIf { it.isNotBlank() })
+            }
+        } else {
+            for (n in live.filter { it.cascadeRole == CASCADE_EXIT || (it.cascadeRole != CASCADE_ENTRY && it.id !in exitNodes) }) {
+                val targeted = n.id in routed
+                val users = (byId[n.id]?.online ?: n.online) > 0
+                val traffic = ((byId[n.id]?.rxBps ?: n.rxBps ?: 0) + (byId[n.id]?.txBps ?: n.txBps ?: 0)) > 0
+                if (!targeted && !users && !traffic) continue
+                if (n.id in exitNodes) continue
+                val ips = ipsById[n.id].orEmpty()
+                val host = ips.firstNotNullOfOrNull { hosting[it] }
+                exitNodes[n.id] = nodeOf(n, byId[n.id], reports[n.id], null, "exit", null, host, blockOf(ips))
+                    .copy(location = host?.location?.takeIf { it.isNotBlank() } ?: n.city.takeIf { it.isNotBlank() })
+            }
+        }
+        nodesOut += exitNodes.values
+        val healthy = exitNodes.values.count { it.health == "ok" }
+        for (i in nodesOut.indices) {
+            if (nodesOut[i].role == "balancer") nodesOut[i] = nodesOut[i].copy(healthyExits = healthy)
+        }
+
+        val edges = mutableListOf<TopologyEdge>()
+        val first = nodesOut.filter { it.role == if (groupsLive.isNotEmpty()) "balancer" else "exit" }
+        val firstSamples = first.associate { n -> n.id to clientSamples(n, samples) }
+        val firstTotal = firstSamples.values.sum()
+        for (n in first) {
+            val share = if (firstTotal > 0) (firstSamples[n.id] ?: 0).toDouble() / firstTotal else if (first.isNotEmpty()) 1.0 / first.size else null
+            edges += TopologyEdge(CLIENTS, n.id, pingMs = n.pingMs, trafficShare = share)
+        }
+        for (b in nodesOut.filter { it.role == "balancer" }) {
+            val routes = routesOf(b, samples, exitNodes, exitIps, list, ipsById, reports)
+            val total = routes.sumOf { it.samples }
+            for (r in routes) {
+                val share = if (total > 0) r.samples.toDouble() / total else if (routes.isNotEmpty()) 1.0 / routes.size else null
+                edges += TopologyEdge(b.id, r.exitId, pingMs = r.ms, trafficShare = share)
             }
         }
 
+        val incidentNodes = live + entryRows
         return TopologyRes(
             now = now.toString(),
             entry = TopologyEntry(connected),
             nodes = nodesOut,
             edges = edges,
-            incidents = incidents(now, live, edges),
+            incidents = incidents(now, incidentNodes, edges).map { inc ->
+                val grouped = inc.nodeId?.let { groupOf[it]?.let { g -> balancerId(g, byId) } }
+                if (grouped != null) inc.copy(nodeId = grouped) else inc
+            },
             hostkeyConfigured = hostkey.enabled,
             inactive = inactive,
         )
+    }
+
+    private data class SampleAgg(val nodeId: String, val leg: String, val target: String, val p50: Double?, val probe: Double?, val retrans: Double?, val samples: Int) {
+        val ms: Double? get() = p50 ?: probe
+    }
+
+    private data class Route(val exitId: String, val ms: Double?, val samples: Int)
+
+    private suspend fun latencyWindow(now: Instant): List<SampleAgg> = ctx.db.run { sql ->
+        sql.query(
+            """SELECT node_id, leg, target, avg(p50_ms) AS p50, avg(probe_rtt_ms) AS probe, avg(retrans_pct) AS retrans, coalesce(sum(sample_count),0)::int AS samples
+               FROM node_latency_samples WHERE ts >= ? GROUP BY node_id, leg, target""",
+            now.minus(Duration.ofMinutes(15)),
+        ).map { r ->
+            SampleAgg(
+                r.str("node_id"), r.str("leg"), r.str("target"),
+                (r["p50"] as Number?)?.toDouble(), (r["probe"] as Number?)?.toDouble(), (r["retrans"] as Number?)?.toDouble(),
+                r.int("samples"),
+            )
+        }
+    }
+
+    private fun liveExitTargets(samples: List<SampleAgg>, entryIds: Set<String>): List<SampleAgg> {
+        val live = samples.filter { it.leg == "entry_to_exit" && it.nodeId in entryIds && it.samples > 0 && it.ms != null }
+        val real = live.filterNot { it.target.lowercase().endsWith("-cdn") }
+        return if (real.isNotEmpty()) real else live.filter { it.samples >= 100 }
+    }
+
+    private fun routedServerIds(list: List<AdminNode>, targets: List<SampleAgg>, ipsById: Map<String, List<String>>): Set<String> =
+        targets.mapNotNull { matchServer(it.target, list, ipsById)?.id }.toSet()
+
+    private fun balancerNode(
+        group: List<AdminNode>,
+        byId: Map<String, OverviewServer>,
+        reports: Map<String, StoredReport?>,
+        samples: List<SampleAgg>,
+        pings: Map<String, Double?>,
+    ): TopologyNode {
+        val primary = group.maxBy { byId[it.id]?.lastReportAt ?: it.lastReportAt ?: "" }
+        val ids = group.map { it.id }
+        val client = samples.filter { it.nodeId in ids && it.leg == "client_to_entry" }
+        val ping = client.mapNotNull { it.p50 }.averageOrNull() ?: pings[primary.id] ?: reports[primary.id]?.system?.pingMs
+        val loss = client.mapNotNull { it.retrans }.averageOrNull() ?: reports[primary.id]?.system?.packetLoss
+        val online = group.sumOf { byId[it.id]?.online ?: it.online }
+        val health = group.map { byId[it.id]?.health }.let { hs -> if (hs.any { it == "down" }) "danger" else if (hs.any { it == "warn" || it == "off" }) "warn" else "ok" }
+        return nodeOf(primary, byId[primary.id], reports[primary.id], ping, "balancer", null, null, null).copy(
+            id = primary.id,
+            online = online,
+            pingMs = ping,
+            packetLoss = loss,
+            health = health,
+            serverIds = ids,
+        )
+    }
+
+    private fun balancerId(group: List<AdminNode>, byId: Map<String, OverviewServer>): String =
+        group.maxBy { byId[it.id]?.lastReportAt ?: it.lastReportAt ?: "" }.id
+
+    private fun clientSamples(node: TopologyNode, samples: List<SampleAgg>): Int {
+        val ids = node.serverIds.ifEmpty { listOf(node.id) }.toSet()
+        return samples.filter { it.nodeId in ids && it.leg == "client_to_entry" }.sumOf { it.samples }
+    }
+
+    private fun routesOf(
+        balancer: TopologyNode,
+        samples: List<SampleAgg>,
+        exits: Map<String, TopologyNode>,
+        exitIps: Map<String, List<String>>,
+        list: List<AdminNode>,
+        ipsById: Map<String, List<String>>,
+        reports: Map<String, StoredReport?>,
+    ): List<Route> {
+        val ids = balancer.serverIds.ifEmpty { listOf(balancer.id) }.toSet()
+        val rows = liveExitTargets(samples.filter { it.nodeId in ids }, ids)
+        if (rows.isEmpty()) {
+            val tokens = ids.flatMap { id -> reports[id]?.balancer?.selected.orEmpty() }
+            return exits.keys.mapNotNull { exitId ->
+                val server = list.firstOrNull { it.id == exitId } ?: return@mapNotNull null
+                if (tokens.isEmpty() || tokens.any { tokenMatches(it, server, ipsById[server.id].orEmpty()) }) Route(exitId, null, 1) else null
+            }
+        }
+        val grouped = rows.groupBy { row ->
+            val server = matchServer(row.target, list, ipsById)
+            server?.id ?: exits.entries.firstOrNull { (id, _) ->
+                val ip = dashedIp(row.target)
+                ip != null && ip in exitIps[id].orEmpty()
+            }?.key ?: "exit-${dashedIp(row.target) ?: row.target}"
+        }
+        return grouped.mapNotNull { (exitId, part) ->
+            if (exitId !in exits) return@mapNotNull null
+            val weight = part.sumOf { it.samples }.coerceAtLeast(1)
+            val ms = part.mapNotNull { it.ms }.let { vals -> if (vals.isEmpty()) null else vals.average() }
+            Route(exitId, ms, weight)
+        }
+    }
+
+    private fun matchServer(target: String, list: List<AdminNode>, ipsById: Map<String, List<String>>): AdminNode? {
+        val raw = target.trim().lowercase()
+        val bare = raw.removePrefix(XrayBalancer.PREFIX)
+        val ip = dashedIp(target)
+        return list.firstOrNull { n ->
+            if (!n.active || n.maintenance || n.status == NodeStatus.MAINTENANCE) return@firstOrNull false
+            val ips = ipsById[n.id].orEmpty()
+            tokenMatches(target, n, ips) ||
+                (ip != null && ip in ips) ||
+                (n.id.length >= 3 && (bare.contains(n.id.lowercase()) || raw.contains(n.id.lowercase()))) ||
+                suffixMatch(bare, n)
+        }
+    }
+
+    private fun suffixMatch(bare: String, n: AdminNode): Boolean {
+        val suffix = bare.substringAfterLast('-').substringAfterLast('.')
+        if (suffix.length != 2) return false
+        if (n.countryCode.equals(suffix, ignoreCase = true)) return true
+        val host = hostOf(n)
+        return host.startsWith("$suffix.") || host.startsWith(suffix)
+    }
+
+    private fun exitTitle(host: HostingInfo?, target: String): String {
+        host?.hostname?.takeIf { it.isNotBlank() }?.let { return it }
+        val short = target.substringAfterLast('-').take(12)
+        val loc = host?.location?.takeIf { it.isNotBlank() }
+        return if (loc != null) "$loc $short" else target.removePrefix(XrayBalancer.PREFIX)
     }
 
     private suspend fun sshHosts(): Map<String, String> = ctx.db.run { sql ->
@@ -362,6 +532,23 @@ class NetworkTopology(
 
     companion object {
         const val CLIENTS = "clients"
+        private val DASHED_IP = Regex("""(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})""")
+
+        internal fun dashedIp(target: String): String? {
+            val m = DASHED_IP.find(target) ?: return null
+            val parts = m.groupValues.drop(1).map { it.toInt() }
+            if (parts.any { it !in 0..255 }) return null
+            return parts.joinToString(".")
+        }
+
+        internal fun hostOf(n: AdminNode): String {
+            val raw = n.vless?.host ?: n.hostname ?: n.endpoint?.substringBeforeLast(':') ?: n.publicIp ?: n.id
+            return raw.substringBefore(':').removePrefix("[").removeSuffix("]").lowercase()
+        }
+
+        internal fun firstLabel(host: String) = host.substringBefore('.').ifBlank { host }
+
+        private fun List<Double>.averageOrNull() = if (isEmpty()) null else average()
 
         internal fun hopPing(from: Double?, to: Double?): Double? = when {
             from != null && to != null -> (to - from).coerceAtLeast(0.0)

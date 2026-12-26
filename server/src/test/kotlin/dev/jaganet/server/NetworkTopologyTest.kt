@@ -136,6 +136,86 @@ class NetworkTopologyTest {
         assertTrue(g.edges.any { it.from == entry && it.to == exit })
     }
 
+    @Test fun `entry profiles on one host become one balancer`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        val ids = mutableListOf<String>()
+        for (port in listOf(443, 8443, 2083)) {
+            val res = services.nodes.create(
+                NodeReq("entry-$port", "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = "entry", displayName = "Entry host",
+                    vless = Vless.NodeSettings(host = "entry.example.test", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "entry.example.test", transports = listOf(Vless.Transport("tcp", port)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq("203.0.113.10", protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.2, rxBytes = 3_000_000, txBytes = 1_000_000, uptime = 40, agent = "5")))
+            ids += res.node.id
+        }
+        val g = topology(owner.session.token)
+        val balancers = g.nodes.filter { it.role == "balancer" }
+        assertEquals(1, balancers.size)
+        assertEquals(ids.toSet(), balancers.single().serverIds.toSet())
+        assertEquals(1, g.edges.count { it.from == "clients" })
+    }
+
+    @Test fun `latency samples set hop pings and sample shares`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, host: String): Pair<String, String> {
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "5")))
+            return res.node.id to token
+        }
+        val (entry, _) = vless("entry-c", "entry", "203.0.113.12", "entry-c.example.test")
+        val (exitA, _) = vless("exit-c", "exit", "203.0.113.50", "exit-c.example.test")
+        val (exitB, _) = vless("exit-d", "exit", "203.0.113.51", "exit-d.example.test")
+        ctx.db.run {
+            it.exec("""INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count, retrans_pct) VALUES (?,?,?,?,?,?,?)""",
+                entry, clock, "client_to_entry", "", 24.0, 10, 1.5)
+            it.exec("""INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", XrayBalancer.PREFIX + exitA, 40.0, 30)
+            it.exec("""INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", XrayBalancer.PREFIX + exitB, 55.0, 10)
+        }
+        val g = topology(owner.session.token)
+        val balancer = g.nodes.single { it.role == "balancer" }
+        assertEquals(24.0, balancer.pingMs)
+        assertEquals(1.5, balancer.packetLoss)
+        assertEquals(24.0, g.edges.single { it.from == "clients" && it.to == balancer.id }.pingMs)
+        val hopA = g.edges.single { it.from == balancer.id && it.to == exitA }
+        val hopB = g.edges.single { it.from == balancer.id && it.to == exitB }
+        assertEquals(40.0, hopA.pingMs)
+        assertEquals(55.0, hopB.pingMs)
+        assertEquals(0.75, hopA.trafficShare!!, 0.001)
+        assertEquals(0.25, hopB.trafficShare!!, 0.001)
+    }
+
+    @Test fun `a dashed address target matches hoster inventory without a servers row`() = harness(mapOf("VLESS_BALANCER" to "1", "HOSTKEY_API_KEY" to "k")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        val res = services.nodes.create(
+            NodeReq("entry-d", "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = "entry",
+                vless = Vless.NodeSettings(host = "entry-d.example.test", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "entry-d.example.test", transports = listOf(Vless.Transport("tcp", 443)))),
+        )
+        val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+        services.nodes.register(token, NodeRegisterReq("203.0.113.13", protocol = "vless"))
+        services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "5")))
+        ctx.db.run {
+            it.exec("""INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                res.node.id, clock, "entry_to_exit", "boop-exit-203-0-113-77", 33.0, 12)
+        }
+        // The panel has no hoster key in this harness path unless the service client is replaced; the synthesized exit still appears.
+        val g = topology(owner.session.token)
+        val exit = g.nodes.single { it.role == "exit" }
+        assertEquals(33.0, exit.pingMs)
+        assertTrue(g.edges.any { it.from == g.nodes.single { n -> n.role == "balancer" }.id && it.to == exit.id })
+        assertEquals("203.0.113.77", NetworkTopology.dashedIp("boop-exit-203-0-113-77"))
+    }
+
     @Test fun `users list filters by the node they are on now`() = harness {
         val owner = signIn("owner@test.dev")
         val user = signIn("on-node@example.com")

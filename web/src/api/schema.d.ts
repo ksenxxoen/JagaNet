@@ -2898,6 +2898,7 @@ export interface components {
         };
         HostingInfo: {
             location?: string;
+            hostname?: string;
             dueDate?: string;
             /** Format: int32 */
             daysRemaining?: number;
@@ -3868,6 +3869,7 @@ export interface components {
             /** Format: int64 */
             uptime?: number;
             hosting?: components["schemas"]["HostingInfo"];
+            serverIds: string[];
         };
         TopologyRes: {
             now: string;
