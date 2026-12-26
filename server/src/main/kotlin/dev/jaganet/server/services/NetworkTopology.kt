@@ -264,17 +264,24 @@ class NetworkTopology(
 
         val stickyView = sticky?.topology(lang)
         if (stickyView != null && stickyView.enabled) {
-            for (i in nodesOut.indices) {
-                val node = nodesOut[i]
-                if (node.role != "exit") continue
-                val rows = stickyView.exits.filter { stickyMatches(node, it) }
-                if (rows.isEmpty()) continue
-                val health = when {
-                    rows.any { it.health == "dead" } -> "dead"
-                    rows.any { it.health == "draining" } -> "draining"
-                    else -> "healthy"
+            ctx.db.run { sql ->
+                for (i in nodesOut.indices) {
+                    val node = nodesOut[i]
+                    if (node.role != "exit") continue
+                    val ref = ExitPresence.resolve(sql, node.id)
+                    val rows = stickyView.exits.filter { row ->
+                        stickyMatches(node, row) ||
+                            row.outboundTag in ref.tags ||
+                            (ref.serverId != null && row.exitId == ref.serverId)
+                    }
+                    if (rows.isEmpty()) continue
+                    val health = when {
+                        rows.any { it.health == "dead" } -> "dead"
+                        rows.any { it.health == "draining" } -> "draining"
+                        else -> "healthy"
+                    }
+                    nodesOut[i] = node.copy(stickyAssigned = rows.sumOf { it.assigned }, stickyHealth = health)
                 }
-                nodesOut[i] = node.copy(stickyAssigned = rows.sumOf { it.assigned }, stickyHealth = health)
             }
         }
 
@@ -755,14 +762,7 @@ class NetworkTopology(
             }
             return parts
         }
-        private val DASHED_IP = Regex("""(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})""")
-
-        internal fun dashedIp(target: String): String? {
-            val m = DASHED_IP.find(target) ?: return null
-            val parts = m.groupValues.drop(1).map { it.toInt() }
-            if (parts.any { it !in 0..255 }) return null
-            return parts.joinToString(".")
-        }
+        internal fun dashedIp(target: String): String? = ExitPresence.canonicalIp(target)
 
         internal fun hostOf(n: AdminNode): String {
             val raw = n.vless?.host ?: n.hostname ?: n.endpoint?.substringBeforeLast(':') ?: n.publicIp ?: n.id
@@ -779,13 +779,16 @@ class NetworkTopology(
         }
 
         internal fun stickyMatches(node: TopologyNode, row: TopologyStickyExit): Boolean {
-            if (node.id == row.exitId || node.id == row.outboundTag) return true
+            if (node.id.equals(row.exitId, true) || node.id.equals(row.outboundTag, true)) return true
+            if (!row.exitId.isBlank() && node.filterServerId.equals(row.exitId, true)) return true
             val tag = row.outboundTag.lowercase()
             val bare = tag.removePrefix(XrayBalancer.PREFIX)
-            if (node.id.equals(bare, true) || node.id.equals("exit-$bare", true)) return true
-            val dashed = dashedIp(row.outboundTag) ?: dashedIp(node.id)
-            if (dashed != null && (node.id.contains(dashed) || tag.contains(dashed) || tag.contains(dashed.replace('.', '-')))) return true
-            return node.name.equals(row.outboundTag, true) || node.filterServerId == row.exitId
+            val nodeBare = node.id.lowercase().removePrefix("exit-").removePrefix(XrayBalancer.PREFIX)
+            if (node.id.equals(bare, true) || node.id.equals("exit-$bare", true) || nodeBare == bare) return true
+            val nodeIp = ExitPresence.canonicalIp(node.id)
+            val rowIp = ExitPresence.canonicalIp(row.outboundTag) ?: ExitPresence.canonicalIp(row.exitId)
+            if (nodeIp != null && rowIp != null && nodeIp == rowIp) return true
+            return node.name.equals(row.outboundTag, true)
         }
 
         internal fun tokenMatches(token: String, exit: AdminNode, ips: Collection<String>): Boolean {

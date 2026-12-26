@@ -16,6 +16,7 @@ import dev.jaganet.server.services.NodeReportReq
 import dev.jaganet.server.services.NodeSystem
 import dev.jaganet.server.services.XrayBalancer
 import dev.jaganet.server.services.TopologyRes
+import dev.jaganet.server.services.TopologyStickyExit
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -419,5 +420,162 @@ class NetworkTopologyTest {
         val short = g.nodes.first { it.role == "exit" && it.id != exitA && it.id != exitB }
         assertEquals(short.online, listed("boop-exit-pool-a").total)
         assertEquals(listed(exitB).total, listed(g.nodes.single { it.id == exitB }.id).total)
+    }
+
+    @Test fun `dotted synthetic exit ids match dashed assignment tags`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun entry(): Pair<String, String> {
+            val res = services.nodes.create(
+                NodeReq("entry-dot", "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = "entry",
+                    vless = Vless.NodeSettings(host = "entry-dot.example.test", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "entry-dot.example.test", transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq("203.0.113.31", protocol = "vless"))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = entry()
+        repeat(3) { signIn("dot$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf("boop-exit-198-51-100-25", "boop-exit-198-51-100-26")
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                latency = NodeLatencyReport(
+                    legs = tags.map { NodeLatencyLeg("entry_to_exit", it, p50Ms = 30.0, sampleCount = 8) },
+                    host = NodeLatencyHost(balancerExits = tags.associateWith { 80_000L }),
+                ),
+            ),
+        )
+        services.sticky.tick()
+        ctx.db.run {
+            it.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            it.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id=?", clock, entry)
+        }
+        val g = topology(owner.session.token)
+        val dotted = g.nodes.single { it.id == "exit-198.51.100.25" }
+        val listed = Protocols.json.decodeFromString(
+            CtlUsersRes.serializer(),
+            b.createClient {}.get("/v1/admin/users?server=exit-198.51.100.25") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
+        )
+        assertTrue((dotted.online ?: 0) > 0)
+        assertEquals(dotted.online, listed.total)
+        val assigned = ctx.db.run { it.one("SELECT count(*)::int AS n FROM user_exit_assignments WHERE exit_outbound_tag=?", tags[0])!!.int("n") }
+        assertEquals(assigned, dotted.stickyAssigned)
+        assertTrue(NetworkTopology.stickyMatches(dotted, TopologyStickyExit(entry, tags[0], tags[0], assigned, "healthy")))
+        assertTrue(!NetworkTopology.stickyMatches(dotted, TopologyStickyExit(entry, tags[1], tags[1], 9, "healthy")))
+    }
+
+    @Test fun `short outbound tags linked by latency host match the exit server id`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, host: String): Pair<String, String> {
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-short", "entry", "203.0.113.32", "entry-short.example.test")
+        val (exitId, exitToken) = vless("exit-short", "exit", "203.0.113.10", "exit-short.example.test")
+        val (exitB, tokenB) = vless("exit-short-b", "exit", "203.0.113.11", "exit-short-b.example.test")
+        repeat(3) { signIn("short$it@example.com") }
+        services.vlessKeys.sync()
+        val tags = listOf("boop-exit-alpha", "boop-exit-203-0-113-11")
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                latency = NodeLatencyReport(
+                    legs = listOf(
+                        NodeLatencyLeg("entry_to_exit", "203.0.113.10", p50Ms = 28.0, sampleCount = 8),
+                        NodeLatencyLeg("entry_to_exit", tags[1], p50Ms = 29.0, sampleCount = 8),
+                    ),
+                    host = NodeLatencyHost(balancerExits = tags.associateWith { 70_000L }),
+                ),
+            ),
+        )
+        services.nodes.report(exitToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.nodes.report(tokenB, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.sticky.tick()
+        ctx.db.run {
+            it.exec("UPDATE user_exit_assignments SET exit_outbound_tag=?, exit_server_id=NULL WHERE exit_outbound_tag IN (?, ?)", "boop-exit-alpha", "boop-exit-alpha", XrayBalancer.PREFIX + exitId)
+            it.exec("UPDATE exit_balancer_state SET exit_outbound_tag=?, exit_server_id=NULL WHERE exit_outbound_tag IN (?, ?)", "boop-exit-alpha", "boop-exit-alpha", XrayBalancer.PREFIX + exitId)
+            it.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            it.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id=?", clock, entry)
+        }
+        val g = topology(owner.session.token)
+        val card = g.nodes.single { it.id == exitId }
+        val listed = Protocols.json.decodeFromString(
+            CtlUsersRes.serializer(),
+            b.createClient {}.get("/v1/admin/users?server=$exitId") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
+        )
+        assertTrue((card.online ?: 0) > 0)
+        assertEquals(card.online, listed.total)
+        val assigned = ctx.db.run { it.one("SELECT count(*)::int AS n FROM user_exit_assignments WHERE exit_outbound_tag='boop-exit-alpha'")!!.int("n") }
+        assertEquals(assigned, card.stickyAssigned)
+    }
+
+    @Test fun `each exit card keeps its own sticky assignment count`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): String {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id
+        }
+        val entry = vless("entry-count", "entry", "203.0.113.33")
+        val exits = listOf(
+            vless("exit-count-a", "exit", "203.0.113.41") to 90,
+            vless("exit-count-b", "exit", "203.0.113.42") to 75,
+            vless("exit-count-c", "exit", "203.0.113.43") to 85,
+        )
+        val tags = exits.map { XrayBalancer.PREFIX + it.first }
+        ctx.db.run { sql ->
+            sql.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", tags[0], 30.0, 8,
+            )
+            sql.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", tags[1], 31.0, 8,
+            )
+            sql.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count) VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", tags[2], 32.0, 8,
+            )
+            exits.forEachIndexed { i, (id, n) ->
+                sql.exec(
+                    "INSERT INTO exit_balancer_state (entry_server_id, exit_server_id, exit_outbound_tag, health, degrade_ticks, recover_ticks, updated_at) VALUES (?,?,?,?,0,0,?)",
+                    entry, id, tags[i], "healthy", clock,
+                )
+                repeat(n) { u ->
+                    sql.exec(
+                        "INSERT INTO user_exit_assignments (entry_server_id, user_uuid, exit_server_id, exit_outbound_tag, assigned_at, last_moved_at, move_reason) VALUES (?,?,?,?,?,?,?)",
+                        entry, "00000000-0000-4000-8000-%012d".format(i * 1000 + u), id, tags[i], clock, clock, "initial",
+                    )
+                }
+            }
+        }
+        val g = topology(owner.session.token)
+        for ((id, n) in exits) {
+            val card = g.nodes.single { it.id == id }
+            assertEquals(n, card.stickyAssigned, id)
+            assertTrue(card.stickyAssigned != 250)
+        }
     }
 }

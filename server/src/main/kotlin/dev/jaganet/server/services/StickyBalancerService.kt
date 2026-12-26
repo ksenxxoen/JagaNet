@@ -238,7 +238,7 @@ class StickyBalancerService(private val ctx: Ctx) {
     }
 
     private fun snapshotOf(sql: Sql, entry: Row, tag: String, servers: List<Row>, now: Instant, assigned: Int): ExitSnapshot {
-        val matched = matchServer(tag, servers)
+        val matched = matchServer(tag, servers) ?: ExitPresence.serverIdForTag(sql, tag)?.let { id -> servers.firstOrNull { it.str("id") == id } }
         val hop = latestHop(sql, entry.str("id"), tag)
         val serverReport = matched?.let { storedReport(it) }
         val metrics = matched?.let { sql.one("SELECT cpu, rx_bps, tx_bps FROM node_metrics WHERE server_id=? ORDER BY ts DESC LIMIT 1", it.str("id")) }
@@ -432,8 +432,12 @@ class StickyBalancerService(private val ctx: Ctx) {
                 val host = (vless?.get("host") as? JsonPrimitive)?.contentOrNull?.lowercase()
                 val endpointHost = row.strOrNull("endpoint_host")?.lowercase()
                 val publicIp = (vless?.get("publicIp") as? JsonPrimitive)?.contentOrNull?.lowercase()
+                val tagIp = ExitPresence.canonicalIp(tag)
                 listOfNotNull(host, endpointHost, publicIp).any { h ->
-                    h.isNotEmpty() && (bare == h || raw.contains(h) || bare.contains(h.replace('.', '-')))
+                    h.isNotEmpty() && (
+                        bare == h || raw.contains(h) || bare.contains(h.replace('.', '-')) ||
+                            (tagIp != null && ExitPresence.canonicalIp(h) == tagIp)
+                        )
                 }
             }
         }

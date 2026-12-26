@@ -64,6 +64,7 @@ class HostkeyClient(
     private val mutex = Mutex()
     @Volatile private var cachedAt: Instant? = null
     @Volatile private var cached: Map<String, HostingInfo> = emptyMap()
+    @Volatile private var seenAt: Map<String, Instant> = emptyMap()
     @Volatile private var token: String? = null
     @Volatile private var tokenUntil: Instant? = null
 
@@ -77,14 +78,40 @@ class HostkeyClient(
         cachedAt?.let { if (Duration.between(it, now) < ttl) return cached }
         return mutex.withLock {
             cachedAt?.let { if (Duration.between(it, ctx.now()) < ttl) return cached }
-            val next = runCatching { load() }.getOrElse {
+            val loaded = runCatching { load() }
+            val nowDone = ctx.now()
+            val next = loaded.getOrElse {
                 log.warn("hoster inventory unavailable: {}", it.message)
                 cached
             }
-            cached = next
-            cachedAt = ctx.now()
-            next
+            val merged = if (loaded.isFailure || (next.isEmpty() && cached.isNotEmpty())) {
+                cached
+            } else {
+                mergeInventory(cached, seenAt, next, nowDone)
+            }
+            cached = merged
+            seenAt = seenAt.filterKeys { it in merged } + next.keys.associateWith { nowDone }
+            cachedAt = nowDone
+            merged
         }
+    }
+
+    private fun mergeInventory(
+        previous: Map<String, HostingInfo>,
+        seen: Map<String, Instant>,
+        fresh: Map<String, HostingInfo>,
+        now: Instant,
+    ): Map<String, HostingInfo> {
+        if (previous.isEmpty()) return fresh
+        val out = linkedMapOf<String, HostingInfo>()
+        out.putAll(fresh)
+        val keepUntil = now.minus(RETAIN_MISSING)
+        for ((ip, info) in previous) {
+            if (ip in out) continue
+            val at = seen[ip] ?: continue
+            if (!at.isBefore(keepUntil)) out[ip] = info
+        }
+        return out
     }
 
     private suspend fun load(): Map<String, HostingInfo> {
@@ -132,6 +159,7 @@ class HostkeyClient(
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val RETAIN_MISSING: Duration = Duration.ofHours(1)
         private val http by lazy { HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NORMAL).build() }
 
         suspend fun defaultPost(base: String, path: String, form: Map<String, String>): JsonObject = withContext(Dispatchers.IO) {

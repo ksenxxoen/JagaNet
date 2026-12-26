@@ -122,4 +122,35 @@ class HostkeyClientTest {
         client.byIp()
         assertEquals(n, calls, "the second read stays in memory")
     }
+
+    @Test fun `a partial hoster refresh keeps previously known servers`() = harness(mapOf("HOSTKEY_API_KEY" to "k", "HOSTKEY_CACHE_SECONDS" to "60")) {
+        var listBody = """{"servers":[7,8]}"""
+        val client = HostkeyClient(ctx) { _, form ->
+            when (form["action"]) {
+                "login" -> obj("""{"result":{"token":"t","token_expire":2000000000}}""")
+                "update_servers" -> obj("""{"result":"OK"}""")
+                "list" -> obj(listBody)
+                "show" -> {
+                    val id = form["id"]
+                    val ip = if (id == "8") "203.0.113.18" else "203.0.113.17"
+                    obj("""{"server_data":{"status":"rent","limit_traffic":3,"hostname":"exit-$id","due_date":"2027-01-26","days_left":10,"trafficPeriodOut":0},"location":{"dc_location":"DC1"},"IP":[{"IP":"$ip"}]}""")
+                }
+                "get_billing_data" -> obj("""{"billing_status":"Active","billing_cycle":"Monthly","billing_reccuring":"9","currencysuffix":"EUR","next_due_date":"2027-01-26","days_left":10}""")
+                "get_client" -> obj("""{"credit":"1.00"}""")
+                else -> JsonObject(emptyMap())
+            }
+        }
+        val first = client.byIp()
+        assertEquals(3.0, first.getValue("203.0.113.17").trafficLimitTb)
+        assertEquals(3.0, first.getValue("203.0.113.18").trafficLimitTb)
+        clock = clock.plusSeconds(61)
+        listBody = """{"servers":[7]}"""
+        val partial = client.byIp()
+        assertEquals(3.0, partial.getValue("203.0.113.17").trafficLimitTb)
+        assertEquals(3.0, partial.getValue("203.0.113.18").trafficLimitTb)
+        clock = clock.plusSeconds(61 * 60)
+        val expired = client.byIp()
+        assertEquals(3.0, expired.getValue("203.0.113.17").trafficLimitTb)
+        assertTrue("203.0.113.18" !in expired)
+    }
 }
