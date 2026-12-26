@@ -6,6 +6,11 @@ import { get } from "@/api/typed";
 /** Asks again every 15 seconds while the page is shown, as statusTimer did. */
 export const STATUS_REFRESH_MS = 15_000;
 
+export const topologyQuery = queryOptions({
+  queryKey: keys.admin.topology(),
+  queryFn: () => get("/admin/topology"),
+});
+
 export const overviewQuery = (range: "1h" | "24h" | "7d" | "30d", open: string[]) => {
   const ids = [...open].sort().join(",");
   return queryOptions({

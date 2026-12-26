@@ -111,7 +111,7 @@ Telegram search is by numeric id. API (owner only, 403 for others): `GET /v1/adm
   413 above; 5 per device per hour, 429 above), `GET /v1/admin/diagnostics?user=` and
   `GET /v1/admin/diagnostics/{id}` (owner only). Kept 30 days (hourly cleanup). Table `diagnostics`
   (migration V16).
-- **Network topology**: `#/admin?tab=topology` draws clients, cascade entries and exit nodes from `GET /v1/admin/topology` (owner only). Compact boxes show live users, ping and speed; exit nodes also show the hoster location and monthly quota when `HOSTKEY_API_KEY` is set. A click opens the details; **User list** opens `#/admin?tab=users&server=<id>` with only the users currently active on that node. The hoster client is optional: without the key, or when the hoster is unreachable, the graph still loads. Answers are kept in memory for `HOSTKEY_CACHE_SECONDS` (60 to 120, default 90).
+- **Network topology**: `#/status` draws clients, cascade entries and exit nodes from `GET /v1/admin/topology` (owner only). Only active servers that are reporting appear on the graph; disabled, maintenance and silent servers stay in a collapsed list. Compact boxes show live users, ping and speed; exit nodes also show the hoster location and monthly outgoing quota when `HOSTKEY_API_KEY` is set. A click opens the details; **User list** opens `#/admin?tab=users&server=<id>` with only the users currently active on that node. The hoster client is optional: without the key, or when the hoster is unreachable, the graph still loads. Answers are kept in memory for `HOSTKEY_CACHE_SECONDS` (60 to 120, default 90). The older server table stays under **Show server list**.
 - **Nodes** (status and notes, issue #10): each node's edit form has **In the apps**: a status
   (`ok`; `degraded`: works with problems, the apps pick it last; `blocked`: blocked by some
   networks, "Fastest" skips it but a country picked by hand still connects; `maintenance`: the
@@ -162,11 +162,11 @@ Every minute, kept 30 days, page `#/status`:
 - **Services**: VPN interface (devices, online now), database, website over HTTPS, certificate, Telegram bot.
 - **Resources**: CPU, memory, disk.
 
-The page `#/status` ("Состояние серверов", issue #115) makes one request every 15 seconds,
-`GET /v1/admin/servers/overview?range=1h|24h|7d|30d&open=<server ids>` (owner only). The main screen is
-one list: a summary line ("Всего N · работает X · проблем Y · не отвечают Z"), a filter (all, problems,
-not responding, off) and a search by name, then one row per server, problems first, the main server's
-own row (its site, database, bot…) among them. A row has the name (`display_name`, the technical id in
+The page `#/status` ("Состояние серверов", issue #115) shows the live network topology first, then a
+collapsed server list. The list still uses `GET /v1/admin/servers/overview?range=1h|24h|7d|30d&open=<server ids>`
+every 15 seconds (owner only): a summary line, a filter (all, problems, not responding, off) and a search
+by name, then one row per server, problems first, the main server's own row (its site, database, bot…)
+among them. A row has the name (`display_name`, the technical id in
 small type, the role: entry, exit, hidden from subscription), one **State** column with the status in
 words (`Работает`, `Проблема`, `Не отвечает`, `Отключён (обслуживание)`) and a short reason ("нет отчёта
 12 мин", "CPU 95%"), the last report, online users / connections, CPU, memory, disk and traffic for a

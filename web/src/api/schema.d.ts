@@ -392,7 +392,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Live network topology for the admin panel
+         * Live network topology for the server status page
          * @description Owner only: 401 without a session, 403 for other users.
          */
         get: operations["getAdminTopology"];
@@ -3827,6 +3827,11 @@ export interface components {
             /** Format: int32 */
             connectedClients: number;
         };
+        TopologyInactive: {
+            id: string;
+            name: string;
+            reason: string;
+        };
         TopologyIncident: {
             id: string;
             ts: string;
@@ -3871,6 +3876,7 @@ export interface components {
             edges: components["schemas"]["TopologyEdge"][];
             incidents: components["schemas"]["TopologyIncident"][];
             hostkeyConfigured: boolean;
+            inactive: components["schemas"]["TopologyInactive"][];
         };
         TopReferrer: {
             email: string;

@@ -11,11 +11,6 @@ export const usersQuery = (q: string, page = 1, server = "") =>
     queryFn: () => get("/admin/users", { query: { ...(q ? { q } : {}), ...(page > 1 ? { page } : {}), ...(server ? { server } : {}) } }),
   });
 
-export const topologyQuery = queryOptions({
-  queryKey: keys.admin.topology(),
-  queryFn: () => get("/admin/topology"),
-});
-
 export const userQuery = (id: string) =>
   queryOptions({ queryKey: keys.admin.user(id), queryFn: () => get("/admin/users/{id}", { params: { id } }) });
 

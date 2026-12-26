@@ -1,6 +1,8 @@
 package dev.jaganet.server.services
 
 import dev.jaganet.api.AdminNode
+import dev.jaganet.api.NodeState
+import dev.jaganet.api.NodeStatus
 import dev.jaganet.server.Ctx
 import dev.jaganet.server.Mode
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +70,14 @@ data class TopologyIncident(
 )
 
 @Serializable
+data class TopologyInactive(
+    val id: String,
+    val name: String,
+    /** disabled, maintenance, waiting or stale */
+    val reason: String,
+)
+
+@Serializable
 data class TopologyRes(
     val now: String,
     val entry: TopologyEntry,
@@ -75,6 +85,7 @@ data class TopologyRes(
     val edges: List<TopologyEdge>,
     val incidents: List<TopologyIncident>,
     val hostkeyConfigured: Boolean = false,
+    val inactive: List<TopologyInactive> = emptyList(),
 )
 
 /**
@@ -101,11 +112,13 @@ class NetworkTopology(
                 now.minus(Duration.ofMinutes(3)),
             )!!.int("n")
         }
-        val pings = pingAll(list)
         val byId = ov.servers.associateBy { it.id }
+        val inactive = list.mapNotNull { n -> inactiveReason(n, byId[n.id])?.let { TopologyInactive(n.id, n.displayName ?: n.name, it) } }
+        val live = list.filter { n -> inactive.none { it.id == n.id } }
+        val pings = pingAll(live)
         val balancerOn = ctx.cfg.vlessBalancer
-        val balancers = list.filter { balancerOn && it.cascadeRole == CASCADE_ENTRY }
-        val exits = list.filter { n -> balancers.none { it.id == n.id } }
+        val balancers = live.filter { balancerOn && it.cascadeRole == CASCADE_ENTRY }
+        val exits = live.filter { n -> balancers.none { it.id == n.id } }
         val healthyExitIds = exits.filter { byId[it.id]?.health == "ok" }.map { it.id }.toSet()
 
         val nodesOut = mutableListOf<TopologyNode>()
@@ -152,9 +165,20 @@ class NetworkTopology(
             entry = TopologyEntry(connected),
             nodes = nodesOut,
             edges = edges,
-            incidents = incidents(now, list, edges),
+            incidents = incidents(now, live, edges),
             hostkeyConfigured = hostkey.enabled,
+            inactive = inactive,
         )
+    }
+
+    /** Why a server stays off the live graph. Null means it is drawn. */
+    internal fun inactiveReason(n: AdminNode, s: OverviewServer?): String? = when {
+        !n.active || n.state == NodeState.DISABLED -> "disabled"
+        n.maintenance || n.status == NodeStatus.MAINTENANCE -> "maintenance"
+        n.state == NodeState.WAITING -> "waiting"
+        s?.health == "off" -> "off"
+        n.remote && (n.state == NodeState.OFFLINE || s?.health == "down") -> "stale"
+        else -> null
     }
 
     private fun nodeOf(

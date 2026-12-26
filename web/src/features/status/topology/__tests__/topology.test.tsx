@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSession } from "@/store/session";
 import { mockApi, resetApi } from "@/test/api";
-import { ownerMe, renderApp, siteInfo } from "@/test/app";
+import { ownerMe, renderApp, serversOverview, siteInfo } from "@/test/app";
 import type { Schema } from "@/api/typed";
+import { bezier, place } from "../model";
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -18,10 +19,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const graph = (): Schema<"TopologyRes"> => ({
+export const graph = (): Schema<"TopologyRes"> => ({
   now: "2026-12-26T12:00:00Z",
   entry: { connectedClients: 4 },
   hostkeyConfigured: true,
+  inactive: [{ id: "off-1", name: "Spare", reason: "maintenance" }],
   nodes: [
     { id: "clients", role: "clients", name: "Clients", health: "ok", online: 4 },
     { id: "b1", role: "balancer", name: "Entry 1", health: "ok", online: 4, pingMs: 12, rxMbps: 20, txMbps: 10, healthyExits: 1 },
@@ -47,21 +49,38 @@ const graph = (): Schema<"TopologyRes"> => ({
   ],
 });
 
-describe("#/admin?tab=topology", () => {
+describe("topology layout", () => {
+  it("centers the clients card and draws a cubic curve", () => {
+    const nodes = [...graph().nodes, { id: "x2", role: "exit" as const, name: "Exit 2", health: "ok" }];
+    const layout = place(nodes);
+    const clients = layout.pos.get("clients")!;
+    const first = layout.pos.get("x1")!;
+    const second = layout.pos.get("x2")!;
+    expect(clients.y).toBeGreaterThan(first.y);
+    expect(clients.y).toBeLessThan(second.y);
+    expect(layout.colX.balancers - (layout.colX.clients + 236)).toBeGreaterThanOrEqual(140);
+    expect(layout.colX.exits - (layout.colX.balancers + 236)).toBeGreaterThanOrEqual(140);
+    expect(bezier(10, 20, 80, 60).d).toContain("C ");
+  });
+});
+
+describe("#/status topology", () => {
   it("draws the three columns, opens node details and filters users by node", async () => {
     const user = userEvent.setup();
     const reqs = mockApi({
       "GET /site": siteInfo(),
       "GET /me": ownerMe(),
       "GET /admin/topology": graph(),
+      "GET /admin/servers/overview": serversOverview(),
       "GET /admin/users": { users: [], sharingThreshold: 5, telegramUsernames: false, total: 0, page: 1, pageSize: 50, offset: 0 },
     });
-    const { router } = renderApp("/admin?tab=topology");
+    const { router } = renderApp("/status");
     expect(await screen.findByText("1. ENTRY POINT")).toBeInTheDocument();
     expect(screen.getByText("2. BALANCERS")).toBeInTheDocument();
     expect(screen.getByText("3. EXIT NODES")).toBeInTheDocument();
     expect(screen.getByText("Clients")).toBeInTheDocument();
-    expect(screen.getByText("DC1")).toBeInTheDocument();
+    expect(screen.getByText("Exit server, DC1")).toBeInTheDocument();
+    expect(screen.getByText("12 ms, 100%")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Exit 1" }));
     expect(await screen.findByText("Users online")).toBeInTheDocument();
     expect(screen.getByText("Hosting (Hostkey)")).toBeInTheDocument();
@@ -70,13 +89,19 @@ describe("#/admin?tab=topology", () => {
     await waitFor(() => expect(reqs.some((r) => r.url === "/admin/users" && r.query.server === "x1")).toBe(true));
   });
 
-  it("an incident opens the matching node", async () => {
+  it("an edge shows the full route ping and an incident opens the matching node", async () => {
     const user = userEvent.setup();
-    mockApi({ "GET /site": siteInfo(), "GET /me": ownerMe(), "GET /admin/topology": graph() });
-    renderApp("/admin?tab=topology");
+    mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/topology": graph(),
+      "GET /admin/servers/overview": serversOverview(),
+    });
+    renderApp("/status");
     await screen.findByText("1. ENTRY POINT");
-    await user.click(screen.getByRole("button", { name: /2026-12-26T11:00:00Z/ }));
+    await user.click(screen.getByText("16 ms, 100%"));
+    expect(await screen.findByText("Full route ping Clients -> Exit 1: 28 ms")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "11:00 Exit 1" })[1]);
     expect(await screen.findByText("Ping to the node")).toBeInTheDocument();
-    expect(screen.getByText("Hosting (Hostkey)")).toBeInTheDocument();
   });
 });

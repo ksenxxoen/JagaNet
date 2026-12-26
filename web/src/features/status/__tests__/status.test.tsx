@@ -18,8 +18,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const owner = { "GET /site": siteInfo(), "GET /me": ownerMe() } as const;
+const topology = {
+  now: "2026-11-09T12:00:00Z",
+  entry: { connectedClients: 0 },
+  hostkeyConfigured: false,
+  nodes: [{ id: "clients", role: "clients", name: "Clients", health: "ok", online: 0 }],
+  edges: [],
+  incidents: [],
+  inactive: [],
+};
+const owner = { "GET /site": siteInfo(), "GET /me": ownerMe(), "GET /admin/topology": topology } as const;
 const overviews = (reqs: MockRequest[]) => reqs.filter((r) => r.url === "/admin/servers/overview");
+const openList = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(await screen.findByRole("button", { name: "Show server list" }));
+};
 
 const data = (open: string) =>
   serversOverview({
@@ -87,8 +99,10 @@ const data = (open: string) =>
 
 describe("#/status", () => {
   it("shows the summary and the problems first, remembers the range", async () => {
+    const user = userEvent.setup();
     const reqs = mockApi({ ...owner, "GET /admin/servers/overview": (r) => data(String(r.query.open ?? "")) });
     renderApp("/status?range=7d");
+    await openList(user);
     expect(await screen.findByText("Total 3, working 2, problems 1, not responding 0")).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "Servers" });
     const rows = within(table).getAllByRole("row").slice(1);
@@ -103,8 +117,10 @@ describe("#/status", () => {
 
   it("the saved range is used without ?range=", async () => {
     localStorage.setItem("monRange", "1h");
+    const user = userEvent.setup();
     const reqs = mockApi({ ...owner, "GET /admin/servers/overview": data("") });
     renderApp("/status");
+    await openList(user);
     await screen.findByRole("table", { name: "Servers" });
     expect(overviews(reqs)[0].query).toEqual({ range: "1h" });
   });
@@ -113,6 +129,7 @@ describe("#/status", () => {
     const user = userEvent.setup();
     mockApi({ ...owner, "GET /admin/servers/overview": data("") });
     renderApp("/status");
+    await openList(user);
     const table = await screen.findByRole("table", { name: "Servers" });
     await user.click(screen.getByRole("button", { name: "Problems" }));
     expect(within(table).getAllByRole("row")).toHaveLength(2);
@@ -133,6 +150,7 @@ describe("#/status", () => {
       "PUT /admin/nodes/{id}/maintenance": adminNode({ id: "nl-1", maintenance: true }),
     });
     renderApp("/status");
+    await openList(user);
     const table = await screen.findByRole("table", { name: "Servers" });
     const row = within(table).getByText("Netherlands 1").closest("tr")!;
     expect(row).toHaveAttribute("aria-expanded", "false");
@@ -165,6 +183,7 @@ describe("#/status", () => {
     const user = userEvent.setup();
     mockApi({ ...owner, "GET /admin/servers/overview": data("") });
     renderApp("/status");
+    await openList(user);
     const table = await screen.findByRole("table", { name: "Servers" });
     await user.click(within(table).getByText("Main server"));
     const card = await screen.findByRole("region", { name: "Main server" });
@@ -189,6 +208,7 @@ describe("#/status", () => {
       "POST /admin/monitor/test": { ok: true },
     });
     renderApp("/status");
+    await openList(user);
     const events = (await screen.findByRole("heading", { name: "Alerts and events" })).closest("section")!;
     expect(within(events).getAllByRole("listitem")).toHaveLength(8);
     expect(within(events).getByText("ongoing")).toBeInTheDocument();
@@ -205,8 +225,10 @@ describe("#/status", () => {
 
   it("refreshes every 15 seconds while the tab is shown, not while it is hidden", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup();
     const reqs = mockApi({ ...owner, "GET /admin/servers/overview": data("") });
     renderApp("/status");
+    await openList(user);
     await screen.findByRole("table", { name: "Servers" });
     expect(overviews(reqs)).toHaveLength(1);
     await act(() => vi.advanceTimersByTimeAsync(15_500));

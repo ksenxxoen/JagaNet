@@ -186,7 +186,10 @@ class HostkeyClient(
             val due = billing?.str("next_due_date") ?: data.str("due_date")
             val days = billing?.int("days_left") ?: data.int("days_left") ?: daysUntil(due, now)
             val limitRaw = data.dbl("limit_traffic") ?: 0.0
-            val usedRaw = (data.dbl("trafficPeriodIn") ?: 0.0) + (data.dbl("trafficPeriodOut") ?: 0.0)
+            // The monthly quota is billed on outgoing traffic. Incoming plus outgoing doubles the figure.
+            val usedRaw = data.dbl("trafficPeriodOutBilling")?.takeIf { it > 0.0 }
+                ?: data.dbl("trafficPeriodOut")
+                ?: 0.0
             val limitTb = asTb(limitRaw, limitRaw)
             val usedTb = asTb(usedRaw, limitRaw)
             val reset = data.str("datePeriod")?.take(10) ?: due

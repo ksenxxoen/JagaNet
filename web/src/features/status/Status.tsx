@@ -1,10 +1,8 @@
 /**
- * #/status (#115): the owner's server status. One request every 15 seconds
- * while the page is shown (stopped on a hidden tab and when the page is left). On top the summary
- * "Total N, working X, problems Y, not responding Z"; then one row a server, problems first, with
- * the filter and the search by name; a click (or Enter) on a row opens its card with the full
- * diagnosis. The range (?range=, remembered as monRange) is the span of the charts and sparklines.
- * Under the list: the monitor's alerts and who gets the notifications.
+ * #/status (#115): the owner's server status. The live network topology and the 24 hour incident
+ * timeline are the main view. The older server list, charts and alerts sit in a collapsed section
+ * below, with the range (?range=, remembered as monRange) for those charts. Both requests refresh
+ * every 15 seconds while the page is shown.
  */
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -20,6 +18,7 @@ import { usePersistedSearch } from "@/hooks/usePersistedSearch";
 import { useVisible } from "@/hooks/useVisible";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/cn";
+import TopologyBoard from "./topology/Topology";
 import { ServerCard } from "./ServerCard";
 import {
   ago,
@@ -46,6 +45,7 @@ export function Status() {
   const [query] = usePersistedSearch("q", null, "");
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<string[]>([]);
+  const [listOpen, setListOpen] = useState(false);
   const visible = useVisible();
   const q = useQuery({
     ...overviewQuery(range as Range, open),
@@ -61,14 +61,27 @@ export function Status() {
 
   return (
     <Page>
-      <PageHeader title={t("Server status")} actions={<PeriodPicker options={ranges()} value={range} onChange={(k) => setRange(k)} />} />
-      {q.isError && !d ? (
-        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
-      ) : !d ? (
-        <Spinner />
-      ) : (
-        <Body d={d} now={now} filter={filter} setFilter={setFilter} query={query} open={open} toggle={toggle} />
-      )}
+      <PageHeader title={t("Server status")} />
+      <TopologyBoard />
+      <div className="mt-8">
+        <Button variant="secondary" onClick={() => setListOpen((v) => !v)}>
+          {listOpen ? t("Hide server list") : t("Show server list")}
+        </Button>
+      </div>
+      {listOpen ? (
+        <>
+          <div className="mt-4">
+            <PeriodPicker options={ranges()} value={range} onChange={(k) => setRange(k)} />
+          </div>
+          {q.isError && !d ? (
+            <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+          ) : !d ? (
+            <Spinner />
+          ) : (
+            <Body d={d} now={now} filter={filter} setFilter={setFilter} query={query} open={open} toggle={toggle} />
+          )}
+        </>
+      ) : null}
     </Page>
   );
 }

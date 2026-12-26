@@ -6,7 +6,6 @@ export const ADMIN_TABS = [
   { key: "money", label: "Finance" },
   { key: "plans", label: "Plans" },
   { key: "nodes", label: "Nodes" },
-  { key: "topology", label: "Network topology" },
   { key: "failures", label: "Connection failures" },
   { key: "reports", label: "Problem reports" },
   { key: "testers", label: "Test accounts" },

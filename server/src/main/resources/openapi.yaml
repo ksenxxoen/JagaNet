@@ -439,7 +439,7 @@ paths:
   /v1/admin/topology:
     get:
       tags: [owner]
-      summary: Live network topology for the admin panel
+      summary: Live network topology for the server status page
       operationId: getAdminTopology
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
@@ -4468,6 +4468,14 @@ components:
         connectedClients: {type: integer, format: int32}
       required: [connectedClients]
       x-kotlin: dev.jaganet.server.services.TopologyEntry
+    TopologyInactive:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        reason: {type: string}
+      required: [id, name, reason]
+      x-kotlin: dev.jaganet.server.services.TopologyInactive
     TopologyIncident:
       type: object
       properties:
@@ -4520,7 +4528,10 @@ components:
           type: array
           items: {$ref: '#/components/schemas/TopologyIncident'}
         hostkeyConfigured: {type: boolean}
-      required: [now, entry, nodes, edges, incidents, hostkeyConfigured]
+        inactive:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyInactive'}
+      required: [now, entry, nodes, edges, incidents, hostkeyConfigured, inactive]
       x-kotlin: dev.jaganet.server.services.TopologyRes
     TopReferrer:
       type: object

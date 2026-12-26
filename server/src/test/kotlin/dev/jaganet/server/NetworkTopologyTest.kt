@@ -52,6 +52,28 @@ class NetworkTopologyTest {
         assertEquals(90L, exit.uptime)
         assertTrue(g.incidents.size >= 0)
         assertEquals(false, g.hostkeyConfigured)
+        assertTrue(g.inactive.none { it.id == created.node.id })
+    }
+
+    @Test fun `disabled, maintenance and silent nodes stay off the live graph`() = harness {
+        val owner = signIn("owner@test.dev")
+        val off = services.nodes.create(NodeReq("Off node", "City", "NL", maxPeers = 50))
+        services.nodes.update(off.node.id, NodeReq("Off node", "City", "NL", maxPeers = 50, active = false))
+        val spare = services.nodes.create(NodeReq("Spare node", "City", "NL", maxPeers = 50))
+        services.nodes.setMaintenance(spare.node.id, true)
+        val silent = services.nodes.create(NodeReq("Silent node", "City", "NL", maxPeers = 50))
+        val token = silent.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+        services.nodes.register(token, NodeRegisterReq("203.0.113.42", 51821, "amneziawg"))
+        ctx.db.run { it.exec("UPDATE servers SET last_report_at=? WHERE id=?", clock.minusSeconds(3600), silent.node.id) }
+        val g = topology(owner.session.token)
+        val ids = g.nodes.map { it.id }.toSet()
+        assertTrue(off.node.id !in ids)
+        assertTrue(spare.node.id !in ids)
+        assertTrue(silent.node.id !in ids)
+        assertEquals("disabled", g.inactive.single { it.id == off.node.id }.reason)
+        assertEquals("maintenance", g.inactive.single { it.id == spare.node.id }.reason)
+        assertEquals("stale", g.inactive.single { it.id == silent.node.id }.reason)
+        assertTrue(g.edges.none { it.to in setOf(off.node.id, spare.node.id, silent.node.id) })
     }
 
     @Test fun `users list filters by the node they are on now`() = harness {
