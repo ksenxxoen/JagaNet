@@ -78,7 +78,7 @@ keep working, their devices just show no IP. Telegram usernames: the search and 
 `users.telegram_username` (or `tg_username`) column if one exists (issue #38 adds it); without it,
 Telegram search is by numeric id. API (owner only, 403 for others): `GET /v1/admin/control/dashboard`,
 `GET|PUT /v1/admin/control/settings` `{sharingThreshold}`, `GET /v1/admin/control/audit?user=`,
-`GET /v1/admin/users?q=`, `GET /v1/admin/users/{id}`, `POST /v1/admin/users/{id}/extend|grant`
+`GET /v1/admin/users?q=&server=`, `GET /v1/admin/users/{id}`, `POST /v1/admin/users/{id}/extend|grant`
 `{days, tariffId?, comment?}`, `POST …/plan` `{tariffId}`, `POST …/block` `{reason}`,
 `POST …/unblock`, `PUT …/note` `{note}`, `POST …/devices/{device}/reissue`,
 `DELETE …/devices/{device}`, `GET /v1/admin/payments?from=&to=&status=&q=`,
@@ -111,6 +111,7 @@ Telegram search is by numeric id. API (owner only, 403 for others): `GET /v1/adm
   413 above; 5 per device per hour, 429 above), `GET /v1/admin/diagnostics?user=` and
   `GET /v1/admin/diagnostics/{id}` (owner only). Kept 30 days (hourly cleanup). Table `diagnostics`
   (migration V16).
+- **Network topology**: `#/admin?tab=topology` draws clients, cascade entries and exit nodes from `GET /v1/admin/topology` (owner only). Compact boxes show live users, ping and speed; exit nodes also show the hoster location and monthly quota when `HOSTKEY_API_KEY` is set. A click opens the details; **User list** opens `#/admin?tab=users&server=<id>` with only the users currently active on that node. The hoster client is optional: without the key, or when the hoster is unreachable, the graph still loads. Answers are kept in memory for `HOSTKEY_CACHE_SECONDS` (60 to 120, default 90).
 - **Nodes** (status and notes, issue #10): each node's edit form has **In the apps**: a status
   (`ok`; `degraded`: works with problems, the apps pick it last; `blocked`: blocked by some
   networks, "Fastest" skips it but a country picked by hand still connects; `maintenance`: the

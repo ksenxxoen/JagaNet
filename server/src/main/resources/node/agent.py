@@ -34,12 +34,14 @@ and the agent stays idle.
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 AGENT_VERSION = "4"
@@ -553,15 +555,63 @@ def cpu_times():
     with open("/proc/stat") as f:
         v = [int(x) for x in f.readline().split()[1:]]
     idle = v[3] + (v[4] if len(v) > 4 else 0)
-    return sum(v), idle
+    steal = v[7] if len(v) > 7 else 0
+    return sum(v), idle, steal
+
+
+def tcp_retrans():
+    """Cumulative TCP RetransSegs from /proc/net/snmp, or None when the file is missing."""
+    try:
+        headers = values = None
+        with open("/proc/net/snmp") as f:
+            for line in f:
+                if line.startswith("Tcp:"):
+                    parts = line.split()
+                    if headers is None:
+                        headers = parts
+                    else:
+                        values = parts
+                        break
+        if not headers or not values or "RetransSegs" not in headers:
+            return None
+        return int(values[headers.index("RetransSegs")])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def panel_ping():
+    """TCP connect time to the panel host, and loss over three tries. ICMP is not required."""
+    host = urllib.parse.urlparse(URL).hostname
+    if not host:
+        return None, None
+    port = urllib.parse.urlparse(URL).port or (443 if URL.startswith("https://") else 80)
+    times = []
+    lost = 0
+    for _ in range(3):
+        t0 = time.time()
+        try:
+            sock = socket.create_connection((host, port), timeout=1.5)
+            sock.close()
+            times.append((time.time() - t0) * 1000.0)
+        except OSError:
+            lost += 1
+    ping = (sum(times) / len(times)) if times else None
+    return ping, (lost * 100.0 / 3.0)
 
 
 def system(prev):
-    total, idle = cpu_times()
+    total, idle, steal_ticks = cpu_times()
     cpu = 0.0
+    steal = None
+    retrans = tcp_retrans()
+    retrans_delta = None
     if prev:
         dt, di = total - prev[0], idle - prev[1]
         cpu = max(0.0, min(1.0, 1 - di / dt)) if dt > 0 else 0.0
+        if dt > 0:
+            steal = max(0.0, min(1.0, (steal_ticks - prev[2]) / dt))
+        if retrans is not None and prev[3] is not None and retrans >= prev[3]:
+            retrans_delta = retrans - prev[3]
     mem = {}
     with open("/proc/meminfo") as f:
         for line in f:
@@ -582,10 +632,19 @@ def system(prev):
         disk_free, disk_total = st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
     except OSError:
         disk_free = disk_total = 0
+    ping, loss = panel_ping()
     info = {"cpu": cpu, "memUsed": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), "memTotal": mem.get("MemTotal", 0),
             "rxBytes": rx, "txBytes": tx, "uptime": uptime,
             "diskFree": disk_free, "diskTotal": disk_total}
-    return info, (total, idle)
+    if steal is not None:
+        info["steal"] = steal
+    if loss is not None:
+        info["packetLoss"] = loss
+    if retrans_delta is not None:
+        info["tcpRetrans"] = retrans_delta
+    if ping is not None:
+        info["pingMs"] = ping
+    return info, (total, idle, steal_ticks, retrans)
 
 
 def classes():

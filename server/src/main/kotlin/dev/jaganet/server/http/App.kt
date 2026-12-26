@@ -148,6 +148,10 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     )
     /** The owner's status page in one answer (GET /admin/servers/overview). */
     val serversOverview = dev.jaganet.server.services.ServersOverview(ctx, nodes, monitor)
+    /** Optional hosting inventory for the topology view. Unset key = empty answers. */
+    val hostkey = dev.jaganet.server.services.HostkeyClient(ctx)
+    /** Live network graph for the admin topology view. */
+    val topology = dev.jaganet.server.services.NetworkTopology(ctx, nodes, serversOverview, hostkey, blocklists)
 }
 
 @Serializable

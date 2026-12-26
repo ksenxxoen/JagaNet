@@ -66,6 +66,7 @@ describe("#/admin tabs", () => {
       "Finance",
       "Plans",
       "Nodes",
+      "Network topology",
       "Connection failures",
       "Problem reports",
       "Test accounts",

@@ -19,6 +19,7 @@ const PANES: Record<AdminTab, React.ComponentType> = {
   money: lazy(() => import("./money/Money")),
   plans: lazy(() => import("./plans/Plans")),
   nodes: lazy(() => import("./nodes/Nodes")),
+  topology: lazy(() => import("./topology/Topology")),
   failures: lazy(() => import("./failures/Failures")),
   reports: lazy(() => import("./reports/Reports")),
   testers: lazy(() => import("./testers/Testers")),

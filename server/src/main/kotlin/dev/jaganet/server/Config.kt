@@ -77,6 +77,12 @@ data class Config(
     val supportEmail: String? = null,
     /** "Invite a friend" rewards (issue #40): REFERRAL_* variables, then the admin panel. */
     val referralRewards: RewardRules = RewardRules(),
+    /** HOSTKEY_API_KEY: optional hosting inventory for the topology view. Unset = skip the hoster. */
+    val hostkeyApiKey: String? = null,
+    /** HOSTKEY_API_URL: InvAPI base, default the public InvAPI host. */
+    val hostkeyApiUrl: String = "https://invapi.hostkey.com",
+    /** HOSTKEY_CACHE_SECONDS: in-memory TTL for hoster answers, 60 to 120. */
+    val hostkeyCacheSeconds: Int = 90,
 ) {
     companion object {
         fun load(env: Map<String, String> = System.getenv()): Config {
@@ -129,6 +135,9 @@ data class Config(
                     inviteeDays = num("REFERRAL_INVITEE_DAYS", 0).toInt().coerceIn(0, 3650),
                     monthlyCap = num("REFERRAL_MONTHLY_CAP", 10).toInt().coerceIn(0, 10_000),
                 ),
+                hostkeyApiKey = env["HOSTKEY_API_KEY"]?.trim()?.takeIf { it.isNotBlank() },
+                hostkeyApiUrl = env["HOSTKEY_API_URL"]?.trim()?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: "https://invapi.hostkey.com",
+                hostkeyCacheSeconds = num("HOSTKEY_CACHE_SECONDS", 90).toInt().coerceIn(60, 120),
                 // Platega only with its merchant id and secret; without them selling stays off (never a fallback to test).
                 paymentProvider = when {
                     provider == dev.jaganet.server.services.PlategaProvider.ID -> provider.takeIf { platega != null }

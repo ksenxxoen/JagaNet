@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -445,3 +446,13 @@ class IpBlocksTest(unittest.TestCase):
                 mock.patch.object(self.agent.IP_BLOCKS, "apply") as apply:
             self.agent.sync_once(None)
         apply.assert_called_once_with("enforce", ["203.0.113.8"])
+
+    def test_system_includes_steal_retrans_and_ping_when_available(self):
+        with mock.patch.object(self.agent, "panel_ping", return_value=(12.5, 0.0)):
+            info, prev = self.agent.system(None)
+            self.assertEqual(4, len(prev))
+            time.sleep(0.05)
+            info2, _ = self.agent.system(prev)
+        self.assertIn("steal", info2)
+        self.assertEqual(12.5, info2["pingMs"])
+        self.assertEqual(0.0, info2["packetLoss"])

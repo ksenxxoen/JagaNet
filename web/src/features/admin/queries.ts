@@ -5,11 +5,16 @@ import { get } from "@/api/typed";
 
 export const dashboardQuery = queryOptions({ queryKey: keys.admin.dashboard(), queryFn: () => get("/admin/control/dashboard") });
 
-export const usersQuery = (q: string, page = 1) =>
+export const usersQuery = (q: string, page = 1, server = "") =>
   queryOptions({
-    queryKey: keys.admin.users(q, page),
-    queryFn: () => get("/admin/users", { query: { ...(q ? { q } : {}), ...(page > 1 ? { page } : {}) } }),
+    queryKey: keys.admin.users(q, page, server),
+    queryFn: () => get("/admin/users", { query: { ...(q ? { q } : {}), ...(page > 1 ? { page } : {}), ...(server ? { server } : {}) } }),
   });
+
+export const topologyQuery = queryOptions({
+  queryKey: keys.admin.topology(),
+  queryFn: () => get("/admin/topology"),
+});
 
 export const userQuery = (id: string) =>
   queryOptions({ queryKey: keys.admin.user(id), queryFn: () => get("/admin/users/{id}", { params: { id } }) });

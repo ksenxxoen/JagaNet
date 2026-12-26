@@ -88,7 +88,7 @@ export function issueText(i: Schema<"OverviewIssue">, now: number): string {
     case "blocked":
       return t("Blocked in some networks");
     case "vpn":
-      return t(i.message || "The VPN interface doesn't answer", a);
+      return t(i.message || "{server}: VPN interface {proto} on {iface} does not answer ({error})", a);
     case "check":
       return `${checkName(a.key ?? "")}: ${t(i.message ?? "", a)}`;
     default:

@@ -145,6 +145,14 @@ data class NodeSystem(
     val classes: String? = null,
     /** The agent's version (issue #39: "2" sends client addresses); older agents leave it out. */
     val agent: String? = null,
+    /** CPU steal, 0..1; older agents leave it out. */
+    val steal: Double? = null,
+    /** Packet loss to the panel, percent; older agents leave it out. */
+    val packetLoss: Double? = null,
+    /** TCP retransmitted segments since the previous report; older agents leave it out. */
+    val tcpRetrans: Long? = null,
+    /** Round trip to the panel, milliseconds; older agents leave it out. */
+    val pingMs: Double? = null,
 )
 
 /**

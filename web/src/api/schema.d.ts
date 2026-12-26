@@ -384,6 +384,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/topology": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live network topology for the admin panel
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminTopology"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/servers/overview": {
         parameters: {
             query?: never;
@@ -2836,6 +2856,25 @@ export interface components {
             mode: string;
             protocols: string[];
         };
+        HostingInfo: {
+            location?: string;
+            dueDate?: string;
+            /** Format: int32 */
+            daysRemaining?: number;
+            trafficUsedTb?: number;
+            trafficLimitTb?: number;
+            trafficReset?: string;
+            overQuota: boolean;
+            /** Format: int32 */
+            portMbps?: number;
+            shaperActive?: boolean;
+            rentalStatus?: string;
+            suspendReason?: string;
+            monthlyTariff?: string;
+            hourlyRate?: string;
+            credit?: string;
+            billingCycle?: string;
+        };
         /** @enum {string} */
         InstallState: "running" | "done" | "failed";
         InviteRes: {
@@ -3132,6 +3171,11 @@ export interface components {
             diskTotal?: number;
             classes?: string | null;
             agent?: string | null;
+            steal?: number | null;
+            packetLoss?: number | null;
+            /** Format: int64 */
+            tcpRetrans?: number | null;
+            pingMs?: number | null;
         };
         NoticeSettings: {
             text?: string | null;
@@ -3624,6 +3668,65 @@ export interface components {
         };
         TestEmailReq: {
             to: string;
+        };
+        TopologyBlocklist: {
+            status: string;
+            listed: boolean;
+        };
+        TopologyEdge: {
+            from: string;
+            to: string;
+            pingMs?: number;
+            trafficShare?: number;
+        };
+        TopologyEntry: {
+            /** Format: int32 */
+            connectedClients: number;
+        };
+        TopologyIncident: {
+            id: string;
+            ts: string;
+            level: string;
+            kind: string;
+            message: string;
+            nodeId?: string;
+            edgeFrom?: string;
+            edgeTo?: string;
+        };
+        TopologyNode: {
+            id: string;
+            role: string;
+            name: string;
+            health: string;
+            location?: string;
+            /** Format: int32 */
+            online?: number;
+            pingMs?: number;
+            rxMbps?: number;
+            txMbps?: number;
+            cpu?: number;
+            steal?: number;
+            /** Format: int64 */
+            memUsed?: number;
+            /** Format: int64 */
+            memTotal?: number;
+            packetLoss?: number;
+            /** Format: int64 */
+            tcpRetrans?: number;
+            /** Format: int32 */
+            healthyExits?: number;
+            blocklist?: components["schemas"]["TopologyBlocklist"];
+            /** Format: int64 */
+            uptime?: number;
+            hosting?: components["schemas"]["HostingInfo"];
+        };
+        TopologyRes: {
+            now: string;
+            entry: components["schemas"]["TopologyEntry"];
+            nodes: components["schemas"]["TopologyNode"][];
+            edges: components["schemas"]["TopologyEdge"][];
+            incidents: components["schemas"]["TopologyIncident"][];
+            hostkeyConfigured: boolean;
         };
         TopReferrer: {
             email: string;
@@ -4342,6 +4445,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MonitorRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminTopology: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyRes"];
                 };
             };
             default: components["responses"]["Error"];
@@ -5533,6 +5657,8 @@ export interface operations {
                 offset?: number;
                 /** @description Page size (1–100, default 50). */
                 limit?: number;
+                /** @description Node id. When set, only users currently active on that node. */
+                server?: string;
             };
             header?: never;
             path?: never;

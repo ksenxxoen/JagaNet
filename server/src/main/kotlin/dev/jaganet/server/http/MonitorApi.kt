@@ -20,6 +20,11 @@ fun Route.monitorApi(s: Services) {
         val open = call.request.queryParameters["open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(50).toSet()
         call.respond(s.serversOverview.get(call.request.queryParameters["range"], open, call.apiLang()))
     }
+    // Live graph for the admin topology view: clients, balancers, exits, hop edges, 24h incidents.
+    get("/admin/topology") {
+        if (call.principal(s).user.role != Role.OWNER) throw forbidden()
+        call.respond(s.topology.get(call.apiLang()))
+    }
     post("/admin/monitor/test") {
         if (call.principal(s).user.role != Role.OWNER) throw forbidden()
         s.monitor.testAlert()
