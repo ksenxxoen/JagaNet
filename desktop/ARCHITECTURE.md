@@ -227,8 +227,10 @@ Changing a name means changing the test, `app.js` and Go together.
 
 ## VLESS+Reality (issue #29)
 
-Nodes run AmneziaWG or VLESS+Reality (Xray); people only see countries and pings. The panel's
-format is in `docs/ARCHITECTURE.md` ("VLESS+Reality (Xray)", issue #28).
+Nodes run AmneziaWG or VLESS+Reality (Xray); people only see countries and pings. VLESS+Reality
+and XHTTP encapsulate proxy traffic inside standard HTTPS for commercial VPN reliability,
+network compatibility and corporate tunnels. The panel's format is in `docs/ARCHITECTURE.md`
+("VLESS+Reality (Xray)", issue #28).
 
 ```
  apps ─▶ Wintun adapter "Boop" ─▶ vpn/xray.Stack (gVisor netstack) ─▶ vpn/xray.Engine (Xray-core) ─▶ node

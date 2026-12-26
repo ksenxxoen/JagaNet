@@ -10,7 +10,7 @@ A VPN app for iPhone and Android with one shared backend, written in Kotlin end 
 | `androidApp/` | Android shell + tunnel backends | AGP 9, AmneziaWG / WireGuard |
 | `iosApp/` | iOS shell + Packet Tunnel extension | SwiftUI host, NetworkExtension, amneziawg-apple |
 
-Default protocol: **AmneziaWG** (WireGuard with packet obfuscation). Protocols are plug-ins, see
+Default protocol: **AmneziaWG** (WireGuard with traffic protection). Protocols are plug-ins, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#protocols).
 
 ## Try it

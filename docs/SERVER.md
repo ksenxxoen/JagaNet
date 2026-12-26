@@ -105,8 +105,10 @@ An old panel ignores what a new agent adds, so the order of updating does not ma
 
 ## VLESS nodes (Xray, VLESS+Reality)
 
-A VLESS node runs Xray-core (26.x or newer) set up by you; the main server never sees its
-Reality private key. The agent only adds and removes users through Xray's API, never restarts
+A VLESS node runs Xray-core (26.x or newer) set up by you. Reality and XHTTP encapsulate proxy
+traffic inside standard HTTPS for commercial VPN reliability, network compatibility and
+corporate tunnels. The main server never sees its Reality private key. The agent only adds and
+removes users through Xray's API, never restarts
 Xray and never edits its config. For the panel and the apps the node is the address the apps
 connect to: in a cascade (entry entry1 → exit exit1) that is the entry, and the exit is the entry's
 own business. Parameter format for the apps: docs/ARCHITECTURE.md, "VLESS+Reality".
@@ -279,7 +281,7 @@ over https and put that base URL in `VLESS_SUB_GEO_URL_HOME` or `VLESS_SUB_GEO_U
 Run only one writer per directory: either the panel's refresh or this timer, not both.
 The CIDR URL is read by the script only; the panel only watches the file.
 
-**XHTTP tuning per node (JAG-7).** A node's XHTTP transport may carry `xhttp` (client-side tuning), set
+**XHTTP tuning per node (JAG-7).** XHTTP carries proxy traffic inside standard HTTPS for commercial VPN reliability, network compatibility and corporate tunnels. A node's XHTTP transport may carry `xhttp` (client-side tuning), set
 through the admin API (`PUT /admin/nodes/{id}`, `vless.transports[].xhttp`; the form has no field and
 keeps it on edit). Unset = nothing is added, clients keep their defaults. Values are numbers or
 `from-to` ranges as Xray reads them:
@@ -383,10 +385,10 @@ if set) and the apps' list names it "Авто".
 ## AmneziaWG 3.1
 
 Servers run AmneziaWG 3.1, the profile the AmneziaVPN app installs on its own servers: the first
-packet of each handshake looks like a DNS answer (I1), message headers are encrypted
-(HeaderProtectionKey), packets get random trailers and padding, and the UDP port is random.
-AmneziaWG 1.0 profiles (junk sizes and headers only, port 51821) are recognized by some mobile
-networks: the first handshake gets through, then the connection is cut.
+packet of each handshake uses a DNS-shaped signature (I1) for network compatibility, message
+headers are encrypted (HeaderProtectionKey), packets get random trailers and padding, and the
+UDP port is random. AmneziaWG 1.0 profiles (junk sizes and headers only, port 51821) are less
+compatible on some mobile networks: the first handshake gets through, then the connection is cut.
 
 - The installer builds the current `amneziawg-tools` and `amneziawg-go` from source (the PPA
   kernel module lags behind and is switched off) and records the versions in

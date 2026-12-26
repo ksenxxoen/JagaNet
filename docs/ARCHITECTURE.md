@@ -58,12 +58,12 @@ the device can run. Users can pin one in Settings › Protocol.
 
 ### AmneziaWG (default)
 
-[AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) is WireGuard with packet obfuscation:
-junk packets before handshakes (Jc/Jmin/Jmax), padded messages
-(S1–S4), randomised message headers (H1–H4), custom signature packets (I1–I5) and, from AWG 3,
-header protection. Keys and handshake are WireGuard's, so the device sends the same
-`clientParams`. `params.obfuscation` carries the node's values as awg-quick keys, passed through
-verbatim so new AWG versions need no app release.
+[AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) is WireGuard with traffic protection
+for commercial VPN reliability and network compatibility: junk packets before handshakes
+(Jc/Jmin/Jmax), padded messages (S1–S4), randomised message headers (H1–H4), custom signature
+packets (I1–I5) and, from AWG 3, header protection. Keys and handshake are WireGuard's, so the
+device sends the same `clientParams`. `params.obfuscation` carries the node's values as awg-quick
+keys, passed through verbatim so new AWG versions need no app release.
 
 - Server-side keys (S1–S4, H1–H4, HeaderProtectionKey) must equal the node's interface config.
   `./gradlew :server:awgParams` generates a valid profile.
@@ -76,7 +76,9 @@ verbatim so new AWG versions need no app release.
 ### VLESS+Reality (Xray)
 
 A second protocol on an equal footing with AmneziaWG: each node runs exactly one of them (nl1
-AmneziaWG, entry1 VLESS…). People only see countries and pings; the protocol is for the app.
+AmneziaWG, entry1 VLESS…). VLESS+Reality and XHTTP encapsulate proxy traffic inside standard
+HTTPS for commercial VPN reliability, network compatibility and corporate tunnels. People only
+see countries and pings; the protocol is for the app.
 Shapes: `Vless` in `shared/.../Protocols.kt`; driver `server/.../protocols/VlessDriver.kt`; node
 side: the agent in VLESS mode (docs/SERVER.md, "VLESS nodes"). Windows app: Xray-core in the
 process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
