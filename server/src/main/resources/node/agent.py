@@ -30,19 +30,28 @@ the agent drops those source IPs on the Xray inbound ports only, in a dedicated 
 (BOOP-IP-LIMIT). It never edits Xray's config, never restarts Xray, and does not touch other
 chains (docker, nginx, AmneziaWG). Observe and off flush that chain. Older panels omit the fields
 and the agent stays idle.
+
+Version 5 (latency): a background thread samples local kernel and socket metrics every few
+seconds (LATENCY_INTERVAL, default 10) and the minute report carries an optional `latency` block.
+Sampling uses `ss -tin`, /proc counters, `tc -s qdisc` and at most one TCP-connect probe per
+configured target per interval. Missing tools or files leave that part empty; the rest of the
+report is unchanged. Older panels ignore the extra block.
 """
 import json
+import math
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-AGENT_VERSION = "4"
+AGENT_VERSION = "5"
 USER_AGENT = "BoopNodeAgent/" + AGENT_VERSION
 
 
@@ -517,6 +526,652 @@ class IpBlocks:
 IP_BLOCKS = IpBlocks()
 
 
+# ---------- latency sampling (version 5) ----------
+
+def _env_num(name, default, cast=float):
+    try:
+        return cast(ENV.get(name, str(default)) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+LATENCY_INTERVAL = max(5, int(_env_num("LATENCY_INTERVAL", 10, int)))
+LATENCY_PROBE_TIMEOUT = max(0.2, float(_env_num("LATENCY_PROBE_TIMEOUT", 2.0)))
+LATENCY_HIGH_RTT_MS = 300.0
+_RTT = re.compile(r"\brtt:([0-9]+(?:\.[0-9]+)?)/")
+_PEER_SHARE_MIN = 0.01
+
+
+def percentile(values, p):
+    """Nearest-rank percentile of a non-empty list; None when there is nothing to rank."""
+    if not values:
+        return None
+    xs = sorted(values)
+    if len(xs) == 1:
+        return float(xs[0])
+    k = (len(xs) - 1) * (p / 100.0)
+    lo, hi = int(math.floor(k)), int(math.ceil(k))
+    if lo == hi:
+        return float(xs[lo])
+    return float(xs[lo] + (xs[hi] - xs[lo]) * (k - lo))
+
+
+def rtt_summary(values):
+    """p50 / p90 / p99 / max, sample count and how many samples sit above 300 ms."""
+    if not values:
+        return {"p50Ms": None, "p90Ms": None, "p99Ms": None, "maxMs": None, "sampleCount": 0, "highRttCount": 0}
+    return {
+        "p50Ms": round(percentile(values, 50), 2),
+        "p90Ms": round(percentile(values, 90), 2),
+        "p99Ms": round(percentile(values, 99), 2),
+        "maxMs": round(max(values), 2),
+        "sampleCount": len(values),
+        "highRttCount": sum(1 for v in values if v > LATENCY_HIGH_RTT_MS),
+    }
+
+
+def split_host_port(addr):
+    """`1.2.3.4:443`, `[2001:db8::1]:443` or `*:443` -> (host, port) or None."""
+    s = (addr or "").strip()
+    if not s or s.endswith(":*"):
+        return None
+    if s.startswith("["):
+        host, _, rest = s[1:].partition("]")
+        if not rest.startswith(":"):
+            return None
+        try:
+            return host, int(rest[1:])
+        except ValueError:
+            return None
+    if s.count(":") == 1:
+        host, _, port = s.partition(":")
+        try:
+            return host, int(port)
+        except ValueError:
+            return None
+    if s.count(":") > 1:
+        host, _, port = s.rpartition(":")
+        try:
+            return host, int(port)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_ss_tin(text):
+    """Sockets from `ss -tin`: [{state, local, peer, rttMs}]. The info line after a socket holds rtt:X/Y."""
+    sockets, current = [], None
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        if not line:
+            continue
+        if line[0] in " \t":
+            if current is not None:
+                m = _RTT.search(line)
+                if m:
+                    current["rttMs"] = float(m.group(1))
+            continue
+        parts = line.split()
+        if not parts or parts[0] in ("State", "Netid", "Recv-Q"):
+            current = None
+            continue
+        # `ss -tin` columns: State Recv-Q Send-Q Local Peer, or Netid State ...
+        if parts[0] in ("tcp", "tcp6", "udp", "u_str"):
+            if len(parts) < 6:
+                current = None
+                continue
+            state, local, peer = parts[1], parts[4], parts[5]
+        else:
+            if len(parts) < 5:
+                current = None
+                continue
+            state, local, peer = parts[0], parts[3], parts[4]
+        current = {"state": state, "local": split_host_port(local), "peer": split_host_port(peer), "rttMs": None}
+        sockets.append(current)
+    return sockets
+
+
+def parse_snmp_tcp(text):
+    """TcpRetransSegs and TcpOutSegs from /proc/net/snmp; missing keys stay out."""
+    header = values = None
+    for line in (text or "").splitlines():
+        if line.startswith("Tcp:"):
+            cols = line.split()
+            if header is None:
+                header = cols[1:]
+            else:
+                values = cols[1:]
+    if not header or not values or len(header) != len(values):
+        return {}
+    row = dict(zip(header, values))
+    out = {}
+    for key in ("RetransSegs", "OutSegs", "InSegs"):
+        if key in row:
+            try:
+                out[key] = int(row[key])
+            except ValueError:
+                pass
+    return out
+
+
+def parse_netstat_tcp(text):
+    """TCPTimeouts and TCPLostRetransmit from /proc/net/netstat."""
+    header = values = None
+    for line in (text or "").splitlines():
+        if line.startswith("TcpExt:"):
+            cols = line.split()
+            if header is None:
+                header = cols[1:]
+            else:
+                values = cols[1:]
+    if not header or not values or len(header) != len(values):
+        return {}
+    row = dict(zip(header, values))
+    out = {}
+    for key in ("TCPTimeouts", "TCPLostRetransmit"):
+        if key in row:
+            try:
+                out[key] = int(row[key])
+            except ValueError:
+                pass
+    return out
+
+
+def parse_proc_stat(text):
+    """CPU jiffies from the first `cpu` line of /proc/stat: user, nice, system, idle, iowait, irq, softirq, steal."""
+    for line in (text or "").splitlines():
+        if line.startswith("cpu "):
+            parts = line.split()
+            nums = []
+            for x in parts[1:9]:
+                try:
+                    nums.append(int(x))
+                except ValueError:
+                    nums.append(0)
+            while len(nums) < 8:
+                nums.append(0)
+            names = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+            return dict(zip(names, nums))
+    return {}
+
+
+def parse_tc_qdisc(text):
+    """Sum of dropped, overlimits and backlog packets from `tc -s qdisc`."""
+    drops = overlimits = backlog = 0
+    found = False
+    for line in (text or "").splitlines():
+        m = re.search(r"dropped\s+(\d+).*overlimits\s+(\d+)", line)
+        if m:
+            drops += int(m.group(1))
+            overlimits += int(m.group(2))
+            found = True
+        m = re.search(r"backlog\s+\S+\s+(\d+)p", line)
+        if m:
+            backlog += int(m.group(1))
+            found = True
+    return {"drops": drops, "overlimits": overlimits, "backlog": backlog} if found else {}
+
+
+def parse_softnet(text):
+    """Sum of dropped and squeezed columns of /proc/net/softnet_stat (hex)."""
+    dropped = squeezed = 0
+    any_line = False
+    for line in (text or "").splitlines():
+        cols = line.split()
+        if len(cols) < 3:
+            continue
+        try:
+            dropped += int(cols[1], 16)
+            squeezed += int(cols[2], 16)
+            any_line = True
+        except ValueError:
+            continue
+    return {"dropped": dropped, "squeezed": squeezed} if any_line else {}
+
+
+def parse_loadavg(text):
+    try:
+        return float((text or "").split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def parse_iface_counters(text, iface):
+    """rx/tx bytes, drops and errors of one interface from /proc/net/dev."""
+    if not iface:
+        return {}
+    for line in (text or "").splitlines()[2:]:
+        if ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        if name.strip() != iface:
+            continue
+        d = rest.split()
+        if len(d) < 12:
+            return {}
+        return {"rxBytes": int(d[0]), "rxErrs": int(d[2]), "rxDrop": int(d[3]),
+                "txBytes": int(d[8]), "txErrs": int(d[10]), "txDrop": int(d[11])}
+    return {}
+
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def run_cmd(args, timeout=4):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout
+
+
+def csv_items(value):
+    return [x.strip() for x in (value or "").split(",") if x.strip()]
+
+
+def parse_target(item):
+    """`host:port` or `[v6]:port`; default port 443."""
+    s = (item or "").strip()
+    if not s:
+        return None
+    parsed = split_host_port(s if (s.startswith("[") or s.count(":") == 1 or (s.count(":") > 1 and s.rpartition(":")[2].isdigit())) else s + ":443")
+    if parsed:
+        return parsed
+    return s, 443
+
+
+def inbound_ports():
+    env_ports = []
+    for item in csv_items(ENV.get("LATENCY_INBOUND_PORTS", "")):
+        try:
+            p = int(item)
+        except ValueError:
+            continue
+        if 1 <= p <= 65535:
+            env_ports.append(p)
+    if env_ports:
+        return sorted(set(env_ports))
+    if VLESS:
+        return xray_tcp_ports()
+    return []
+
+
+def exit_targets():
+    """Configured relay / exit targets as (label, host, port)."""
+    found = []
+    for item in csv_items(ENV.get("LATENCY_EXIT_TARGETS", "")):
+        parsed = parse_target(item)
+        if parsed:
+            found.append((item, parsed[0], parsed[1]))
+    if found:
+        return found
+    path = XRAY_CONFIG if VLESS else ""
+    if not path:
+        return []
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    for ob in doc.get("outbounds") or []:
+        tag = str(ob.get("tag") or "")
+        settings = ob.get("settings") or {}
+        vnext = settings.get("vnext") or settings.get("servers") or []
+        if isinstance(vnext, dict):
+            vnext = [vnext]
+        for dest in vnext:
+            host = dest.get("address") or dest.get("host")
+            port = dest.get("port")
+            if host and isinstance(port, int) and 1 <= port <= 65535:
+                label = tag or ("%s:%s" % (host, port))
+                found.append((label, host, port))
+    # Unique by host:port, keep first label.
+    seen, out = set(), []
+    for label, host, port in found:
+        key = (host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((label, host, port))
+    return out
+
+
+def internet_targets():
+    items = csv_items(ENV.get("LATENCY_INTERNET_TARGETS", "1.1.1.1:443,8.8.8.8:443"))
+    out = []
+    for item in items[:2]:
+        parsed = parse_target(item)
+        if parsed:
+            out.append((item, parsed[0], parsed[1]))
+    return out
+
+
+def tcp_connect_rtt(host, port, timeout=None):
+    """One TCP handshake; milliseconds, or None on failure. Closes at once."""
+    timeout = LATENCY_PROBE_TIMEOUT if timeout is None else timeout
+    t0 = time.monotonic()
+    sock = None
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=timeout)
+        return (time.monotonic() - t0) * 1000.0
+    except OSError:
+        return None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def cpu_share(prev, now, key):
+    if not prev or not now:
+        return None
+    total_now, total_prev = sum(now.values()), sum(prev.values())
+    dt = total_now - total_prev
+    if dt <= 0:
+        return None
+    return max(0.0, min(100.0, 100.0 * (now.get(key, 0) - prev.get(key, 0)) / dt))
+
+
+def nproc():
+    try:
+        n = os.cpu_count() or 1
+    except Exception:
+        n = 1
+    return max(1, n)
+
+
+def proxy_uptime():
+    """Seconds the local proxy process has been running, or None."""
+    names = ("xray",) if VLESS else (TOOL, "amneziawg-go", "wireguard-go")
+    proc = "/proc"
+    try:
+        pids = os.listdir(proc)
+    except OSError:
+        return None
+    best = None
+    for pid in pids:
+        if not pid.isdigit():
+            continue
+        comm = read_text(os.path.join(proc, pid, "comm"))
+        if not comm or comm.strip() not in names:
+            continue
+        stat = read_text(os.path.join(proc, pid, "stat"))
+        up = read_text("/proc/uptime")
+        if not stat or not up:
+            continue
+        try:
+            start_ticks = int(stat.rsplit(")", 1)[1].split()[19])
+            hz = os.sysconf("SC_CLK_TCK")
+            host = float(up.split()[0])
+            started = host - (start_ticks / float(hz))
+            if started >= 0 and (best is None or started < best):
+                best = started
+        except (ValueError, IndexError, OSError):
+            continue
+    return int(best) if best is not None else None
+
+
+def outbound_byte_deltas(prev):
+    """Per-tag outbound bytes from Xray stats, and the new cumulative map."""
+    if not VLESS:
+        return {}, prev or {}
+    try:
+        out = xray("statsquery", "-pattern", "outbound>>>").strip()
+        doc = json.loads(out) if out else {}
+    except (XrayError, ValueError):
+        return {}, prev or {}
+    stats = doc.get("stat", [])
+    if isinstance(stats, dict):
+        stats = [stats]
+    now = {}
+    for s in stats:
+        parts = str(s.get("name", "")).split(">>>")
+        if len(parts) != 4 or parts[0] != "outbound" or parts[2] != "traffic":
+            continue
+        tag = parts[1]
+        now.setdefault(tag, 0)
+        now[tag] += int(s.get("value", 0) or 0)
+    deltas = {}
+    if prev:
+        for tag, val in now.items():
+            before = prev.get(tag)
+            deltas[tag] = val - before if before is not None and val >= before else val
+    return deltas, now
+
+
+def top_peer_share(peers):
+    """Largest peer's share of bytes in this report, using the existing peer identifier."""
+    totals = []
+    for p in peers or []:
+        ident = p.get("publicKey")
+        if not ident:
+            continue
+        totals.append((ident, int(p.get("rx") or 0) + int(p.get("tx") or 0)))
+    grand = sum(v for _, v in totals)
+    if grand <= 0 or not totals:
+        return None
+    ident, val = max(totals, key=lambda x: x[1])
+    share = val / float(grand)
+    if share < _PEER_SHARE_MIN:
+        return None
+    return {"id": ident, "share": round(share, 4)}
+
+
+class LatencySampler:
+    """Collects lightweight samples and folds them into one block per minute report."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.legs = {}  # (leg, target) -> list of rtt samples in the current window
+        self.syn_sent = {}
+        self.probe_fail = {}
+        self.probe_ok = {}
+        self.prev_tcp = None
+        self.prev_ext = None
+        self.prev_cpu = None
+        self.prev_iface = None
+        self.prev_soft = None
+        self.prev_qdisc = None
+        self.prev_out = {}
+        self.window = self._empty_window()
+        self.last_host_uptime = None
+        self.last_proxy_uptime = None
+
+    def _empty_window(self):
+        return {
+            "retransPct": None, "tcpTimeouts": 0, "tcpLostRetransmit": 0,
+            "bpsRx": None, "bpsTx": None, "ifaceDrops": 0, "ifaceErrors": 0,
+            "qdiscDrops": 0, "qdiscBacklog": 0, "qdiscOverlimits": 0,
+            "cpuStealPct": None, "cpuSoftirqPct": None, "cpuIowaitPct": None,
+            "loadPerCore": None, "softnetDropped": 0, "softnetSqueezed": 0,
+            "samples": 0,
+        }
+
+    def sample(self):
+        ss_text = run_cmd(["ss", "-tin"])
+        sockets = parse_ss_tin(ss_text) if ss_text else []
+        ports = set(inbound_ports())
+        exits = exit_targets()
+        exit_keys = {(h, p) for _, h, p in exits}
+        client_rtts, exit_rtts = [], {label: [] for label, _, _ in exits}
+        syn = {label: 0 for label, _, _ in exits}
+        for s in sockets:
+            local, peer, state, rtt = s.get("local"), s.get("peer"), s.get("state"), s.get("rttMs")
+            if local and local[0] not in ("*", "0.0.0.0", "::") and local[1] in ports and state == "ESTAB" and rtt is not None:
+                client_rtts.append(rtt)
+            if peer and peer[0] not in ("*",) and (peer[0], peer[1]) in exit_keys:
+                label = next(lb for lb, h, p in exits if (h, p) == (peer[0], peer[1]))
+                if state == "SYN-SENT":
+                    syn[label] = syn.get(label, 0) + 1
+                elif state == "ESTAB" and rtt is not None:
+                    exit_rtts.setdefault(label, []).append(rtt)
+
+        probes_exit = {}
+        for label, host, port in exits:
+            rtt = tcp_connect_rtt(host, port)
+            probes_exit[label] = rtt
+        probes_inet = {}
+        for label, host, port in internet_targets():
+            probes_inet[label] = tcp_connect_rtt(host, port)
+
+        snmp = parse_snmp_tcp(read_text("/proc/net/snmp") or "")
+        ext = parse_netstat_tcp(read_text("/proc/net/netstat") or "")
+        cpu = parse_proc_stat(read_text("/proc/stat") or "")
+        load = parse_loadavg(read_text("/proc/loadavg") or "")
+        iface = parse_iface_counters(read_text("/proc/net/dev") or "", WAN_IF)
+        soft = parse_softnet(read_text("/proc/net/softnet_stat") or "")
+        qdisc_text = run_cmd(["tc", "-s", "qdisc", "show", "dev", WAN_IF]) if WAN_IF else None
+        qdisc = parse_tc_qdisc(qdisc_text) if qdisc_text else {}
+        out_delta, out_now = outbound_byte_deltas(self.prev_out)
+        host_up = None
+        up_text = read_text("/proc/uptime")
+        if up_text:
+            try:
+                host_up = int(float(up_text.split()[0]))
+            except (ValueError, IndexError):
+                host_up = None
+        prox_up = proxy_uptime()
+
+        with self.lock:
+            if client_rtts:
+                self.legs.setdefault(("client_to_entry", ""), []).extend(client_rtts)
+            for label, rtts in exit_rtts.items():
+                if rtts:
+                    self.legs.setdefault(("entry_to_exit", label), []).extend(rtts)
+                self.syn_sent[("entry_to_exit", label)] = self.syn_sent.get(("entry_to_exit", label), 0) + syn.get(label, 0)
+            for label, rtt in probes_exit.items():
+                key = ("entry_to_exit", label)
+                if rtt is None:
+                    self.probe_fail[key] = self.probe_fail.get(key, 0) + 1
+                else:
+                    self.probe_ok.setdefault(key, []).append(rtt)
+                    self.legs.setdefault(key, []).append(rtt)
+            inet_rtts = []
+            inet_fail = 0
+            for label, rtt in probes_inet.items():
+                if rtt is None:
+                    inet_fail += 1
+                else:
+                    inet_rtts.append(rtt)
+            if inet_rtts:
+                self.legs.setdefault(("exit_to_internet", ""), []).extend(inet_rtts)
+            if inet_fail:
+                self.probe_fail[("exit_to_internet", "")] = self.probe_fail.get(("exit_to_internet", ""), 0) + inet_fail
+            if inet_rtts:
+                self.probe_ok.setdefault(("exit_to_internet", ""), []).extend(inet_rtts)
+
+            w = self.window
+            w["samples"] += 1
+            if self.prev_tcp and snmp:
+                d_out = snmp.get("OutSegs", 0) - self.prev_tcp.get("OutSegs", 0)
+                d_re = snmp.get("RetransSegs", 0) - self.prev_tcp.get("RetransSegs", 0)
+                if d_out < 0:
+                    d_out, d_re = snmp.get("OutSegs", 0), snmp.get("RetransSegs", 0)
+                if d_out > 0:
+                    w["retransPct"] = max(0.0, 100.0 * max(0, d_re) / d_out)
+            if self.prev_ext and ext:
+                dt = ext.get("TCPTimeouts", 0) - self.prev_ext.get("TCPTimeouts", 0)
+                dl = ext.get("TCPLostRetransmit", 0) - self.prev_ext.get("TCPLostRetransmit", 0)
+                w["tcpTimeouts"] += dt if dt >= 0 else ext.get("TCPTimeouts", 0)
+                w["tcpLostRetransmit"] += dl if dl >= 0 else ext.get("TCPLostRetransmit", 0)
+            steal = cpu_share(self.prev_cpu, cpu, "steal")
+            softirq = cpu_share(self.prev_cpu, cpu, "softirq")
+            iowait = cpu_share(self.prev_cpu, cpu, "iowait")
+            if steal is not None:
+                w["cpuStealPct"] = steal
+            if softirq is not None:
+                w["cpuSoftirqPct"] = softirq
+            if iowait is not None:
+                w["cpuIowaitPct"] = iowait
+            if load is not None:
+                w["loadPerCore"] = load / float(nproc())
+            if self.prev_iface and iface:
+                def delta(a, b):
+                    return a - b if a >= b else a
+                secs = float(LATENCY_INTERVAL)
+                w["bpsRx"] = int(delta(iface.get("rxBytes", 0), self.prev_iface.get("rxBytes", 0)) * 8 / secs)
+                w["bpsTx"] = int(delta(iface.get("txBytes", 0), self.prev_iface.get("txBytes", 0)) * 8 / secs)
+                w["ifaceDrops"] += delta(iface.get("rxDrop", 0) + iface.get("txDrop", 0),
+                                         self.prev_iface.get("rxDrop", 0) + self.prev_iface.get("txDrop", 0))
+                w["ifaceErrors"] += delta(iface.get("rxErrs", 0) + iface.get("txErrs", 0),
+                                          self.prev_iface.get("rxErrs", 0) + self.prev_iface.get("txErrs", 0))
+            if self.prev_soft and soft:
+                dd = soft.get("dropped", 0) - self.prev_soft.get("dropped", 0)
+                ds = soft.get("squeezed", 0) - self.prev_soft.get("squeezed", 0)
+                w["softnetDropped"] += dd if dd >= 0 else soft.get("dropped", 0)
+                w["softnetSqueezed"] += ds if ds >= 0 else soft.get("squeezed", 0)
+            if qdisc:
+                if self.prev_qdisc:
+                    dd = qdisc.get("drops", 0) - self.prev_qdisc.get("drops", 0)
+                    w["qdiscDrops"] += dd if dd >= 0 else qdisc.get("drops", 0)
+                w["qdiscBacklog"] = qdisc.get("backlog", 0)
+                w["qdiscOverlimits"] = qdisc.get("overlimits", 0)
+            if out_delta:
+                w.setdefault("balancerExits", {})
+                for tag, val in out_delta.items():
+                    w["balancerExits"][tag] = w["balancerExits"].get(tag, 0) + val
+            self.prev_tcp = snmp or self.prev_tcp
+            self.prev_ext = ext or self.prev_ext
+            self.prev_cpu = cpu or self.prev_cpu
+            self.prev_iface = iface or self.prev_iface
+            self.prev_soft = soft or self.prev_soft
+            self.prev_qdisc = qdisc or self.prev_qdisc
+            self.prev_out = out_now or self.prev_out
+            self.last_host_uptime = host_up
+            self.last_proxy_uptime = prox_up
+
+    def snapshot(self, peers=None):
+        """The minute's aggregate, then a fresh window. None when nothing was sampled."""
+        with self.lock:
+            if self.window["samples"] <= 0 and not self.legs:
+                return None
+            legs = []
+            keys = set(self.legs) | set(self.probe_fail) | set(self.syn_sent) | set(self.probe_ok)
+            for leg, target in sorted(keys):
+                summary = rtt_summary(self.legs.get((leg, target), []))
+                probes = self.probe_ok.get((leg, target), [])
+                row = {"leg": leg, "target": target, **summary,
+                       "probeRttMs": round(percentile(probes, 50), 2) if probes else None,
+                       "probeFailCount": int(self.probe_fail.get((leg, target), 0)),
+                       "synSent": int(self.syn_sent.get((leg, target), 0))}
+                legs.append(row)
+            host = dict(self.window)
+            host.pop("samples", None)
+            block = {
+                "legs": legs,
+                "host": host,
+                "uptime": self.last_host_uptime,
+                "proxyUptime": self.last_proxy_uptime,
+            }
+            top = top_peer_share(peers)
+            if top:
+                block["topPeer"] = top
+            self.legs, self.syn_sent, self.probe_fail, self.probe_ok = {}, {}, {}, {}
+            self.window = self._empty_window()
+            return block
+
+
+LATENCY = LatencySampler()
+
+
+def latency_loop():
+    while True:
+        try:
+            LATENCY.sample()
+        except Exception as e:
+            log("latency: %s" % e)
+        time.sleep(LATENCY_INTERVAL)
+
+
 # ---------- both ----------
 
 def sync_once(version):
@@ -553,15 +1208,63 @@ def cpu_times():
     with open("/proc/stat") as f:
         v = [int(x) for x in f.readline().split()[1:]]
     idle = v[3] + (v[4] if len(v) > 4 else 0)
-    return sum(v), idle
+    steal = v[7] if len(v) > 7 else 0
+    return sum(v), idle, steal
+
+
+def tcp_retrans():
+    """Cumulative TCP RetransSegs from /proc/net/snmp, or None when the file is missing."""
+    try:
+        headers = values = None
+        with open("/proc/net/snmp") as f:
+            for line in f:
+                if line.startswith("Tcp:"):
+                    parts = line.split()
+                    if headers is None:
+                        headers = parts
+                    else:
+                        values = parts
+                        break
+        if not headers or not values or "RetransSegs" not in headers:
+            return None
+        return int(values[headers.index("RetransSegs")])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def panel_ping():
+    """TCP connect time to the panel host, and loss over three tries. ICMP is not required."""
+    host = urllib.parse.urlparse(URL).hostname
+    if not host:
+        return None, None
+    port = urllib.parse.urlparse(URL).port or (443 if URL.startswith("https://") else 80)
+    times = []
+    lost = 0
+    for _ in range(3):
+        t0 = time.time()
+        try:
+            sock = socket.create_connection((host, port), timeout=1.5)
+            sock.close()
+            times.append((time.time() - t0) * 1000.0)
+        except OSError:
+            lost += 1
+    ping = (sum(times) / len(times)) if times else None
+    return ping, (lost * 100.0 / 3.0)
 
 
 def system(prev):
-    total, idle = cpu_times()
+    total, idle, steal_ticks = cpu_times()
     cpu = 0.0
+    steal = None
+    retrans = tcp_retrans()
+    retrans_delta = None
     if prev:
         dt, di = total - prev[0], idle - prev[1]
         cpu = max(0.0, min(1.0, 1 - di / dt)) if dt > 0 else 0.0
+        if dt > 0:
+            steal = max(0.0, min(1.0, (steal_ticks - prev[2]) / dt))
+        if retrans is not None and prev[3] is not None and retrans >= prev[3]:
+            retrans_delta = retrans - prev[3]
     mem = {}
     with open("/proc/meminfo") as f:
         for line in f:
@@ -582,10 +1285,19 @@ def system(prev):
         disk_free, disk_total = st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize
     except OSError:
         disk_free = disk_total = 0
+    ping, loss = panel_ping()
     info = {"cpu": cpu, "memUsed": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), "memTotal": mem.get("MemTotal", 0),
             "rxBytes": rx, "txBytes": tx, "uptime": uptime,
             "diskFree": disk_free, "diskTotal": disk_total}
-    return info, (total, idle)
+    if steal is not None:
+        info["steal"] = steal
+    if loss is not None:
+        info["packetLoss"] = loss
+    if retrans_delta is not None:
+        info["tcpRetrans"] = retrans_delta
+    if ping is not None:
+        info["pingMs"] = ping
+    return info, (total, idle, steal_ticks, retrans)
 
 
 def classes():
@@ -619,6 +1331,9 @@ def report_once(prev):
     balancer = BALANCER.fetch() if VLESS else None
     if balancer:
         body["balancer"] = balancer
+    latency = LATENCY.snapshot(peers)
+    if latency:
+        body["latency"] = latency
     api("POST", "/v1/node/report", body, timeout=30)
     return prev
 
@@ -636,6 +1351,7 @@ def report_loop():
 if __name__ == "__main__":
     where = "Xray API %s, inbounds %s" % (XRAY_API, XRAY_INBOUNDS) if VLESS else IFACE
     log("Boop node agent: %s on %s, main server %s" % (PROTOCOL, where, URL))
+    threading.Thread(target=latency_loop, daemon=True).start()
     threading.Thread(target=report_loop, daemon=True).start()
     try:
         sync_loop()

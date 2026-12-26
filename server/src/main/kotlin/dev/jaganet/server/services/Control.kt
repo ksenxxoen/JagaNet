@@ -130,8 +130,9 @@ class Control(
      * token (or the whole link), client IP, or the admin's note. Empty: every user, newest first,
      * one page at a time ([page] / [offset] / [limit]).
      */
-    suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null): CtlUsersRes = ctx.db.run { sql ->
+    suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null, server: String? = null): CtlUsersRes = ctx.db.run { sql ->
         val q = query?.trim().orEmpty().take(200)
+        val node = server?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
         val (pageNo, pageSize, off) = ctlUsersPage(page, offset, limit)
         val threshold = settings(sql).sharingThreshold
         val uname = usernameColumn(sql)
@@ -139,9 +140,17 @@ class Control(
         val ids: List<String>
         val kinds: Map<String, String?>
         val total: Int
+        val onNode: Set<String>? = node?.let { activeOn(sql, it, now) }
         if (q.isEmpty()) {
-            total = sql.one("SELECT count(*)::int AS n FROM users")!!.int("n")
-            ids = sql.query("SELECT id FROM users ORDER BY created_at DESC, id LIMIT ? OFFSET ?", pageSize, off).map { it.str("id") }
+            if (onNode != null) {
+                val ordered = if (onNode.isEmpty()) emptyList()
+                else sql.query("SELECT id FROM users ORDER BY created_at DESC, id").map { it.str("id") }.filter { it in onNode }
+                total = ordered.size
+                ids = ordered.drop(off).take(pageSize)
+            } else {
+                total = sql.one("SELECT count(*)::int AS n FROM users")!!.int("n")
+                ids = sql.query("SELECT id FROM users ORDER BY created_at DESC, id LIMIT ? OFFSET ?", pageSize, off).map { it.str("id") }
+            }
             kinds = emptyMap()
         } else {
             val found = linkedMapOf<String, String?>()
@@ -171,7 +180,7 @@ class Control(
             }
             add("email", "SELECT id FROM users WHERE email ILIKE ? ORDER BY created_at DESC, id", like(q))
             add("note", "SELECT id FROM users WHERE note ILIKE ? ORDER BY created_at DESC, id", like(q))
-            val all = found.entries.toList()
+            val all = found.entries.filter { onNode == null || it.key in onNode }
             total = all.size
             val slice = all.drop(off).take(pageSize)
             ids = slice.map { it.key }
@@ -186,6 +195,20 @@ class Control(
             pageSize = pageSize,
             offset = off,
         )
+    }
+
+    /** Users with a tunnel or replica seen on [server] in the last few minutes. */
+    private fun activeOn(sql: Sql, server: String, now: Instant): Set<String> {
+        val since = now.minus(ONLINE)
+        return sql.query(
+            """SELECT DISTINCT d.user_id AS id FROM devices d
+                 JOIN tunnels t ON t.device_id = d.id
+                WHERE d.removed_at IS NULL AND (
+                  (t.server_id = ? AND t.last_seen_at > ?)
+                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = t.device_id AND r.server_id = ? AND r.last_seen_at > ?)
+                )""",
+            server, since, server, since,
+        ).map { it.str("id") }.toSet()
     }
 
     private fun userRow(sql: Sql, id: String, matched: String?, threshold: Int, now: Instant): CtlUserRow? {

@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -266,7 +267,7 @@ class VlessAgentTest(unittest.TestCase):
     def test_report_says_the_agent_version(self):
         with mock.patch.object(self.agent, "system", return_value=({"cpu": 0.1}, (1, 1))), mock.patch.object(self.agent, "api") as api:
             self.agent.report_once(None)
-        self.assertEqual("4", api.call_args[0][2]["system"]["agent"])
+        self.assertEqual("5", api.call_args[0][2]["system"]["agent"])
         self.assertNotIn("balancer", api.call_args[0][2], "no balancer named: nothing about it in the report")
         self.assertFalse(any(c[0] == "bi" for c in self.xray.calls))
 
@@ -312,7 +313,7 @@ class VlessAgentTest(unittest.TestCase):
             self.assertEqual({"ok": True}, self.agent.api("GET", "/v1/node/peers"))
         req = seen["req"]
         self.assertEqual("https://panel.example.com/v1/node/peers", req.full_url)
-        self.assertEqual("BoopNodeAgent/4", req.get_header("User-agent"))
+        self.assertEqual("BoopNodeAgent/5", req.get_header("User-agent"))
         self.assertEqual("Bearer " + "t" * 30, req.get_header("Authorization"))
 
 
@@ -352,7 +353,7 @@ class AwgAgentTest(unittest.TestCase):
         self.assertEqual("amneziawg", body["protocol"])
         self.assertEqual([{"publicKey": "KEY1=", "rx": 10, "tx": 20, "lastHandshake": 1700000000, "torrentRx": 0, "torrentTx": 0,
                            "endpoint": "1.2.3.4"}], body["peers"])
-        self.assertEqual("4", body["system"]["agent"])
+        self.assertEqual("5", body["system"]["agent"])
         self.assertNotIn("balancer", body)
 
     def test_endpoint_ip(self):
@@ -445,3 +446,13 @@ class IpBlocksTest(unittest.TestCase):
                 mock.patch.object(self.agent.IP_BLOCKS, "apply") as apply:
             self.agent.sync_once(None)
         apply.assert_called_once_with("enforce", ["203.0.113.8"])
+
+    def test_system_includes_steal_retrans_and_ping_when_available(self):
+        with mock.patch.object(self.agent, "panel_ping", return_value=(12.5, 0.0)):
+            info, prev = self.agent.system(None)
+            self.assertEqual(4, len(prev))
+            time.sleep(0.05)
+            info2, _ = self.agent.system(prev)
+        self.assertIn("steal", info2)
+        self.assertEqual(12.5, info2["pingMs"])
+        self.assertEqual(0.0, info2["packetLoss"])

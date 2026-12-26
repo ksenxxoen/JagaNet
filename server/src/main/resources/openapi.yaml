@@ -436,6 +436,19 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/MonitorRes'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/topology:
+    get:
+      tags: [owner]
+      summary: Live network topology for the server status page
+      operationId: getAdminTopology
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopologyRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/servers/overview:
     get:
       tags: [owner]
@@ -457,6 +470,48 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ServersOverviewRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/nodes/{id}/latency:
+    get:
+      tags: [owner]
+      summary: Per-node latency time series
+      operationId: getAdminNodesByIdLatency
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: range
+        in: query
+        schema: {type: string, enum: [1h, 6h, 24h, 7d, 30d], default: 24h}
+        description: Anything else is 24h.
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LatencySeriesRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/latency/incidents:
+    get:
+      tags: [owner]
+      summary: Open and recent latency incidents
+      operationId: getAdminLatencyIncidents
+      parameters:
+      - name: nodeId
+        in: query
+        schema: {type: string}
+      - name: status
+        in: query
+        schema: {type: string, enum: [open, resolved]}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LatencyIncidentsRes'}
         default: {$ref: '#/components/responses/Error'}
   /v1/admin/monitor/test:
     post:
@@ -1349,6 +1404,10 @@ paths:
         in: query
         schema: {type: integer, format: int32, default: 50, minimum: 1, maximum: 100}
         description: Page size (1–100, default 50).
+      - name: server
+        in: query
+        schema: {type: string}
+        description: Node id. When set, only users currently active on that node.
       description: 'Owner only: 401 without a session, 403 for other users. Search covers every user; the answer is one page plus total.'
       responses:
         '200':
@@ -3245,6 +3304,26 @@ components:
           items: {type: string}
       required: [ok, mode, protocols]
       x-kotlin: dev.jaganet.server.http.HealthRes
+    HostingInfo:
+      type: object
+      properties:
+        location: {type: string}
+        dueDate: {type: string}
+        daysRemaining: {type: integer, format: int32}
+        trafficUsedTb: {type: number}
+        trafficLimitTb: {type: number}
+        trafficReset: {type: string}
+        overQuota: {type: boolean}
+        portMbps: {type: integer, format: int32}
+        shaperActive: {type: boolean}
+        rentalStatus: {type: string}
+        suspendReason: {type: string}
+        monthlyTariff: {type: string}
+        hourlyRate: {type: string}
+        credit: {type: string}
+        billingCycle: {type: string}
+      required: [overQuota]
+      x-kotlin: dev.jaganet.server.services.HostingInfo
     InstallState: {type: string, enum: [running, done, failed], x-kotlin: dev.jaganet.api.InstallState}
     InviteRes:
       type: object
@@ -3300,6 +3379,61 @@ components:
         vless: {$ref: '#/components/schemas/VlessKey'}
       required: [keys]
       x-kotlin: dev.jaganet.api.KeysRes
+    LatencyIncident:
+      type: object
+      properties:
+        id: {type: string}
+        nodeId: {type: string}
+        nodeName: {type: string}
+        leg: {type: string}
+        target: {type: string}
+        status: {type: string}
+        startedAt: {type: string}
+        resolvedAt: {type: string}
+        peakP99Ms: {type: number}
+        peakP90Ms: {type: number}
+        baselineP50Ms: {type: number}
+        causeCode: {type: string}
+        causeConfidence: {type: string}
+        causeSummary: {type: string}
+        evidence: {type: object, additionalProperties: true}
+      required: [id, nodeId, leg, target, status, startedAt, evidence]
+      x-kotlin: dev.jaganet.server.monitor.LatencyIncident
+    LatencyIncidentsRes:
+      type: object
+      properties:
+        incidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
+      required: [incidents]
+      x-kotlin: dev.jaganet.server.monitor.LatencyIncidentsRes
+    LatencyPoint:
+      type: object
+      properties:
+        ts: {type: string}
+        clientP50Ms: {type: number}
+        clientP99Ms: {type: number}
+        entryP50Ms: {type: number}
+        entryP99Ms: {type: number}
+        internetP50Ms: {type: number}
+        internetP99Ms: {type: number}
+        retransPct: {type: number}
+        cpuStealPct: {type: number}
+      required: [ts]
+      x-kotlin: dev.jaganet.server.monitor.LatencyPoint
+    LatencySeriesRes:
+      type: object
+      properties:
+        nodeId: {type: string}
+        range: {type: string}
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyPoint'}
+        incidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
+      required: [nodeId, range, points, incidents]
+      x-kotlin: dev.jaganet.server.monitor.LatencySeriesRes
     LinkLoginReq:
       type: object
       properties:
@@ -3462,6 +3596,66 @@ components:
         command: {type: string}
       required: [node, command]
       x-kotlin: dev.jaganet.api.NodeInstallRes
+    NodeLatencyHost:
+      type: object
+      properties:
+        retransPct: {type: [number, 'null']}
+        tcpTimeouts: {type: integer, format: int32}
+        tcpLostRetransmit: {type: integer, format: int32}
+        bpsRx: {type: [integer, 'null'], format: int64}
+        bpsTx: {type: [integer, 'null'], format: int64}
+        ifaceDrops: {type: integer, format: int64}
+        ifaceErrors: {type: integer, format: int64}
+        qdiscDrops: {type: integer, format: int64}
+        qdiscBacklog: {type: integer, format: int64}
+        qdiscOverlimits: {type: integer, format: int64}
+        cpuStealPct: {type: [number, 'null']}
+        cpuSoftirqPct: {type: [number, 'null']}
+        cpuIowaitPct: {type: [number, 'null']}
+        loadPerCore: {type: [number, 'null']}
+        softnetDropped: {type: integer, format: int64}
+        softnetSqueezed: {type: integer, format: int64}
+        balancerExits:
+          type: object
+          additionalProperties: {type: integer, format: int64}
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyHost
+    NodeLatencyLeg:
+      type: object
+      properties:
+        leg: {type: string}
+        target: {type: string}
+        p50Ms: {type: [number, 'null']}
+        p90Ms: {type: [number, 'null']}
+        p99Ms: {type: [number, 'null']}
+        maxMs: {type: [number, 'null']}
+        sampleCount: {type: integer, format: int32}
+        highRttCount: {type: integer, format: int32}
+        probeRttMs: {type: [number, 'null']}
+        probeFailCount: {type: integer, format: int32}
+        synSent: {type: integer, format: int32}
+      required: [leg]
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyLeg
+    NodeLatencyReport:
+      type: object
+      properties:
+        legs:
+          type: array
+          items: {$ref: '#/components/schemas/NodeLatencyLeg'}
+        host: {$ref: '#/components/schemas/NodeLatencyHost'}
+        uptime: {type: [integer, 'null'], format: int64}
+        proxyUptime: {type: [integer, 'null'], format: int64}
+        topPeer:
+          anyOf:
+          - {$ref: '#/components/schemas/NodeLatencyTopPeer'}
+          - {type: 'null'}
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyReport
+    NodeLatencyTopPeer:
+      type: object
+      properties:
+        id: {type: string}
+        share: {type: number}
+      required: [id, share]
+      x-kotlin: dev.jaganet.server.monitor.NodeLatencyTopPeer
     NodeLimit:
       type: object
       properties:
@@ -3571,6 +3765,10 @@ components:
           anyOf:
           - {$ref: '#/components/schemas/NodeBalancerReport'}
           - {type: 'null'}
+        latency:
+          anyOf:
+          - {$ref: '#/components/schemas/NodeLatencyReport'}
+          - {type: 'null'}
       required: [protocol, peers]
       x-kotlin: dev.jaganet.server.services.NodeReportReq
     NodeReq:
@@ -3624,6 +3822,10 @@ components:
         diskTotal: {type: integer, format: int64}
         classes: {type: [string, 'null']}
         agent: {type: [string, 'null']}
+        steal: {type: [number, 'null']}
+        packetLoss: {type: [number, 'null']}
+        tcpRetrans: {type: [integer, 'null'], format: int64}
+        pingMs: {type: [number, 'null']}
       x-kotlin: dev.jaganet.server.services.NodeSystem
     NoticeSettings:
       type: object
@@ -3775,6 +3977,12 @@ components:
         events:
           type: array
           items: {$ref: '#/components/schemas/OverviewEvent'}
+        latencyHistory:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyPoint'}
+        latencyIncidents:
+          type: array
+          items: {$ref: '#/components/schemas/LatencyIncident'}
       required: [id, name, city, countryCode, protocols, remote, active, state, status, health, issues, peers, maxPeers, online,
         traffic24h, spark, maintenance, inSubscription, sortOrder]
       x-kotlin: dev.jaganet.server.services.OverviewServer
@@ -4238,6 +4446,93 @@ components:
         to: {type: string}
       required: [to]
       x-kotlin: dev.jaganet.api.TestEmailReq
+    TopologyBlocklist:
+      type: object
+      properties:
+        status: {type: string}
+        listed: {type: boolean}
+      required: [status, listed]
+      x-kotlin: dev.jaganet.server.services.TopologyBlocklist
+    TopologyEdge:
+      type: object
+      properties:
+        from: {type: string}
+        to: {type: string}
+        pingMs: {type: number}
+        trafficShare: {type: number}
+      required: [from, to]
+      x-kotlin: dev.jaganet.server.services.TopologyEdge
+    TopologyEntry:
+      type: object
+      properties:
+        connectedClients: {type: integer, format: int32}
+      required: [connectedClients]
+      x-kotlin: dev.jaganet.server.services.TopologyEntry
+    TopologyInactive:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        reason: {type: string}
+      required: [id, name, reason]
+      x-kotlin: dev.jaganet.server.services.TopologyInactive
+    TopologyIncident:
+      type: object
+      properties:
+        id: {type: string}
+        ts: {type: string}
+        level: {type: string}
+        kind: {type: string}
+        message: {type: string}
+        nodeId: {type: string}
+        edgeFrom: {type: string}
+        edgeTo: {type: string}
+      required: [id, ts, level, kind, message]
+      x-kotlin: dev.jaganet.server.services.TopologyIncident
+    TopologyNode:
+      type: object
+      properties:
+        id: {type: string}
+        role: {type: string}
+        name: {type: string}
+        health: {type: string}
+        location: {type: string}
+        online: {type: integer, format: int32}
+        pingMs: {type: number}
+        rxMbps: {type: number}
+        txMbps: {type: number}
+        cpu: {type: number}
+        steal: {type: number}
+        memUsed: {type: integer, format: int64}
+        memTotal: {type: integer, format: int64}
+        packetLoss: {type: number}
+        tcpRetrans: {type: integer, format: int64}
+        healthyExits: {type: integer, format: int32}
+        blocklist: {$ref: '#/components/schemas/TopologyBlocklist'}
+        uptime: {type: integer, format: int64}
+        hosting: {$ref: '#/components/schemas/HostingInfo'}
+      required: [id, role, name, health]
+      x-kotlin: dev.jaganet.server.services.TopologyNode
+    TopologyRes:
+      type: object
+      properties:
+        now: {type: string}
+        entry: {$ref: '#/components/schemas/TopologyEntry'}
+        nodes:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyNode'}
+        edges:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyEdge'}
+        incidents:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyIncident'}
+        hostkeyConfigured: {type: boolean}
+        inactive:
+          type: array
+          items: {$ref: '#/components/schemas/TopologyInactive'}
+      required: [now, entry, nodes, edges, incidents, hostkeyConfigured, inactive]
+      x-kotlin: dev.jaganet.server.services.TopologyRes
     TopReferrer:
       type: object
       properties:

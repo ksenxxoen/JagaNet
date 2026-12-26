@@ -116,16 +116,34 @@ class Monitor(
 
         // ---- VPN
         var vpnError: String? = null
+        var vpnServer = ""
+        var vpnProto = ""
+        var vpnIface = ""
         var peers = 0; var online = 0
         runCatching {
             val servers = ctx.db.run { it.query("SELECT * FROM servers WHERE active") }
             for (s in servers) for (proto in s.json("protocols").keys) {
                 if (ctx.drivers[proto] == null) continue
-                val list = readCounters(ctx, s, proto)
-                peers += list.size
-                online += list.count { c -> c.lastSeenAt?.let { Duration.between(it, now) < Duration.ofMinutes(3) } == true }
+                try {
+                    val list = readCounters(ctx, s, proto)
+                    peers += list.size
+                    online += list.count { c -> c.lastSeenAt?.let { Duration.between(it, now) < Duration.ofMinutes(3) } == true }
+                } catch (e: Exception) {
+                    if (vpnError == null) {
+                        vpnError = (e.message ?: e.javaClass.simpleName).take(120)
+                        vpnServer = s.strOrNull("display_name") ?: s.str("name")
+                        vpnProto = proto
+                        val protoObj = s.json("protocols")[proto] as? kotlinx.serialization.json.JsonObject
+                        vpnIface = (protoObj?.get("interface") as? JsonPrimitive)?.content ?: proto
+                    }
+                }
             }
-        }.onFailure { vpnError = it.message ?: it.javaClass.simpleName }
+        }.onFailure {
+            vpnError = (it.message ?: it.javaClass.simpleName).take(120)
+            if (vpnServer.isBlank()) vpnServer = runCatching { URI(ctx.cfg.publicUrl).host }.getOrNull() ?: "panel"
+            if (vpnProto.isBlank()) vpnProto = "vpn"
+            if (vpnIface.isBlank()) vpnIface = "vpn"
+        }
 
         // ---- other locations: each remote node's agent reports every minute
         val remote = runCatching {
@@ -205,13 +223,21 @@ class Monitor(
             fun mbps(bps: Long) = Format.mbps(bps, L) + " " + I18n.tr(L, "Mbps")
             add(
                 if (vpnError == null) HealthCheck("vpn", CheckLevel.OK, "Running, {peers} devices, {online} online now", mapOf("peers" to "$peers", "online" to "$online"))
-                else HealthCheck("vpn", CheckLevel.CRITICAL, "The VPN interface doesn't answer", mapOf("error" to vpnError!!.take(120))),
+                else HealthCheck(
+                    "vpn", CheckLevel.CRITICAL, "{server}: VPN interface {proto} on {iface} does not answer ({error})",
+                    mapOf(
+                        "server" to vpnServer.ifBlank { runCatching { URI(ctx.cfg.publicUrl).host }.getOrNull() ?: "panel" },
+                        "proto" to vpnProto.ifBlank { "vpn" },
+                        "iface" to vpnIface.ifBlank { "vpn" },
+                        "error" to vpnError!!.take(120),
+                    ),
+                ),
             )
-            add(if (dbOk) HealthCheck("db", CheckLevel.OK, "Working") else HealthCheck("db", CheckLevel.CRITICAL, "The database doesn't answer"))
-            add(if (httpOk) HealthCheck("https", CheckLevel.OK, "Opens") else HealthCheck("https", CheckLevel.CRITICAL, "The website doesn't open"))
+            add(if (dbOk) HealthCheck("db", CheckLevel.OK, "Working") else HealthCheck("db", CheckLevel.CRITICAL, "The database does not answer"))
+            add(if (httpOk) HealthCheck("https", CheckLevel.OK, "Opens") else HealthCheck("https", CheckLevel.CRITICAL, "The website does not answer over HTTPS"))
             if (cert != null) add(
                 if (cert == Long.MIN_VALUE) HealthCheck("cert", CheckLevel.WARNING, "Can't read the certificate")
-                else HealthCheck("cert", when { cert < 3 -> CheckLevel.CRITICAL; cert < 14 -> CheckLevel.WARNING; else -> CheckLevel.OK }, "Valid for {n} more days", mapOf("n" to "$cert")),
+                else HealthCheck("cert", when { cert < 3 -> CheckLevel.CRITICAL; cert < 14 -> CheckLevel.WARNING; else -> CheckLevel.OK }, "Certificate expires in {n} days", mapOf("n" to "$cert")),
             )
             if (botEnabled) add(
                 when {
@@ -226,7 +252,7 @@ class Monitor(
                     )
                 },
             )
-            add(level(cpu, 0.9, 1.01).let { HealthCheck("cpu", it, "Load {p}%", mapOf("p" to pct(cpu))) })
+            add(level(cpu, 0.9, 1.01).let { HealthCheck("cpu", it, "CPU load {p}%", mapOf("p" to pct(cpu))) })
             val memShare = memUsed.toDouble() / memTotal.coerceAtLeast(1)
             add(HealthCheck("memory", level(memShare, 0.9, 0.97), "{used} of {total} used", mapOf("used" to bytes(memUsed), "total" to bytes(memTotal))))
             val diskShare = diskFree.toDouble() / diskTotal.coerceAtLeast(1)
@@ -248,8 +274,11 @@ class Monitor(
                 },
             )
             if (counters != null) add(
-                if (errors + drops > 100) HealthCheck("net_errors", CheckLevel.WARNING, "{errors} errors and {drops} dropped packets in a minute", mapOf("errors" to "$errors", "drops" to "$drops"))
-                else HealthCheck("net_errors", CheckLevel.OK, "No errors"),
+                if (errors + drops > 100) HealthCheck(
+                    "net_errors", CheckLevel.WARNING, "{iface}: {errors} errors and {drops} dropped packets in a minute",
+                    mapOf("iface" to (iface ?: "wan"), "errors" to "$errors", "drops" to "$drops"),
+                )
+                else HealthCheck("net_errors", CheckLevel.OK, "{iface}: no errors", mapOf("iface" to (iface ?: "wan"))),
             )
             if (pings.isNotEmpty()) {
                 val worst = pings.maxBy { it.lossPct }
@@ -265,8 +294,8 @@ class Monitor(
             }
             add(
                 when {
-                    dnsMs == null -> HealthCheck("dns", CheckLevel.CRITICAL, "Names don't resolve")
-                    dnsMs > 1000 -> HealthCheck("dns", CheckLevel.WARNING, "Slow, {ms} ms", mapOf("ms" to "$dnsMs"))
+                    dnsMs == null -> HealthCheck("dns", CheckLevel.CRITICAL, "DNS does not resolve {host}", mapOf("host" to "cloudflare.com"))
+                    dnsMs > 1000 -> HealthCheck("dns", CheckLevel.WARNING, "DNS is slow, {ms} ms", mapOf("ms" to "$dnsMs"))
                     else -> HealthCheck("dns", CheckLevel.OK, "{ms} ms", mapOf("ms" to "$dnsMs"))
                 },
             )
@@ -280,13 +309,13 @@ class Monitor(
                 val subnetOnly = listed.filter { it.second.rknSubnetOnly }
                 add(
                     when {
-                        rkn.isNotEmpty() -> HealthCheck("blocklist", CheckLevel.CRITICAL, "On the Roskomnadzor block list: {nodes}", mapOf("nodes" to who(rkn)))
+                        rkn.isNotEmpty() -> HealthCheck("blocklist", CheckLevel.CRITICAL, "On the address block list: {nodes}", mapOf("nodes" to who(rkn)))
                         subnetOnly.isNotEmpty() -> HealthCheck(
-                            "blocklist", CheckLevel.WARNING, "In a registry subnet, the address itself is not listed: {nodes}",
+                            "blocklist", CheckLevel.WARNING, "In a listed subnet, the address itself is not listed: {nodes}",
                             mapOf("nodes" to subnetOnly.joinToString(", ") { (n, h) -> "$n (${h.ip} in ${h.rknSubnets.joinToString(" ")})" }),
                         )
                         listed.isNotEmpty() -> HealthCheck(
-                            "blocklist", CheckLevel.WARNING, "In ranges throttled in Russia ({providers}): {nodes}",
+                            "blocklist", CheckLevel.WARNING, "In throttled hosting ranges ({providers}): {nodes}",
                             mapOf("nodes" to who(listed), "providers" to listed.flatMap { it.second.providers }.distinct().joinToString(", ")),
                         )
                         else -> HealthCheck("blocklist", CheckLevel.OK, "{n} VPN addresses checked, none on the lists", mapOf("n" to "$addressesChecked"))
@@ -371,7 +400,11 @@ class Monitor(
         }.getOrElse { MonitorAlert("mem-${c.key}", c.key, c.level, c.message, c.args, now.toString()) } ?: return
         memoryAlerts[c.key] = alert
         lastNotified[c.key] = now
-        val head = if (c.level == CheckLevel.CRITICAL) t("Problem") else t("Warning")
+        val head = when {
+            worse != null -> t("Problem worsened")
+            c.level == CheckLevel.CRITICAL -> t("Problem")
+            else -> t("Warning")
+        }
         notify("$head: ${t(NAMES.getValue(c.key))}", body(c, now))
     }
 
@@ -394,13 +427,13 @@ class Monitor(
 
     private fun body(c: HealthCheck, now: Instant): String = buildString {
         appendLine("${t(NAMES.getValue(c.key))}. ${I18n.tr(lang, c.message, *c.args.map { (k, v) -> k to v }.toTypedArray())}")
-        appendLine(t("Server {host}, {time} UTC", "host" to (runCatching { URI(ctx.cfg.publicUrl).host }.getOrNull() ?: "?"), "time" to stamp(now)))
+        appendLine(t("Server {host}, {time}", "host" to (runCatching { URI(ctx.cfg.publicUrl).host }.getOrNull() ?: "?"), "time" to stamp(now)))
         append(t("Server status") + " " + ctx.cfg.publicUrl.trimEnd('/') + "/#/status")
     }
 
     private suspend fun notify(subject: String, text: String) {
         log.warn("alert: $subject | ${text.lines().first()}")
-        for (s in sinks()) runCatching { s.send("[Boop VPN] $subject", text) }.onFailure { log.error("alert delivery failed", it) }
+        for (s in sinks()) runCatching { s.send(subject, text) }.onFailure { log.error("alert delivery failed", it) }
     }
 
     suspend fun testAlert() = notify(t("Test notification"), t("Alerts from your server reach you here.") + "\n" + ctx.cfg.publicUrl.trimEnd('/') + "/#/status")
@@ -466,10 +499,13 @@ class Monitor(
     private fun level(v: Double, warn: Double, crit: Double) = when { v >= crit -> CheckLevel.CRITICAL; v >= warn -> CheckLevel.WARNING; else -> CheckLevel.OK }
     private fun pct(v: Double) = num(v * 100)
     private fun num(v: Double) = if (v >= 10) "${Math.round(v)}" else "${Math.round(v * 10) / 10.0}".removeSuffix(".0")
-    private fun stamp(t: Instant) = t.atZone(ZoneOffset.UTC).let { "%02d.%02d %02d:%02d".format(it.dayOfMonth, it.monthValue, it.hour, it.minute) }
+    private fun stamp(t: Instant) = t.atZone(MSK).let { "%04d-%02d-%02d %02d:%02d MSK".format(it.year, it.monthValue, it.dayOfMonth, it.hour, it.minute) }
     private fun monthStart(t: Instant) = t.atZone(ZoneOffset.UTC).withDayOfMonth(1).toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)
 
     companion object {
+        /** Alert timestamps are shown in UTC+3. */
+        val MSK: ZoneOffset = ZoneOffset.ofHours(3)
+
         fun overall(checks: List<HealthCheck>) = when {
             checks.isEmpty() -> CheckLevel.UNKNOWN
             checks.any { it.level == CheckLevel.CRITICAL } -> CheckLevel.CRITICAL
