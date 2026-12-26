@@ -592,7 +592,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Check an address against Russian block lists
+         * Check an address against the external block lists
          * @description Owner only: 401 without a session, 403 for other users.
          */
         get: operations["getAdminBlocklist"];
@@ -2298,9 +2298,9 @@ export interface components {
         BillingSource: "apple" | "google" | "referral" | "dev" | "web" | "telegram" | "app" | "test";
         BlocklistHit: {
             ip: string;
-            rknSubnets: string[];
+            primarySubnets: string[];
             providers: string[];
-            rknExact: string[];
+            primaryExact: string[];
         };
         BlocklistRes: {
             loaded: boolean;

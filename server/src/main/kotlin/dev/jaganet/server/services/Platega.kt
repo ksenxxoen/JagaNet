@@ -29,8 +29,8 @@ data class PlategaConfig(
     val merchantId: String,
     val secret: String,
     /**
-     * PLATEGA_PAYMENT_METHOD: Platega's numeric method code (2 SBP QR, 11 cards, 12 international cards,
-     * 13 crypto, 14 SberPay…). Null = the buyer picks one of the shop's enabled methods on Platega's page.
+     * PLATEGA_PAYMENT_METHOD: Platega's numeric method code (for example 2, 11, 12, 13, 14).
+     * Null = the buyer picks one of the shop's enabled methods on Platega's page.
      */
     val paymentMethod: Int? = null,
     /** PLATEGA_API_URL, for a sandbox or a new address. */

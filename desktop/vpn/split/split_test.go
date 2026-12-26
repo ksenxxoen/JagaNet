@@ -139,10 +139,10 @@ func TestParseEntry(t *testing.T) {
 		"192.168.1.10":        {Prefix: netip.MustParsePrefix("192.168.1.10/32")},
 		"10.1.2.3/8":          {Prefix: netip.MustParsePrefix("10.0.0.0/8")},
 		"2001:db8::1":         {Prefix: netip.MustParsePrefix("2001:db8::1/128")},
-		"Example.RU":          {Domain: "example.ru"},
-		"domain:sber.ru":      {Domain: "sber.ru"},
-		"*.gosuslugi.ru":      {Domain: "gosuslugi.ru"},
-		"  bank-1.example.ru": {Domain: "bank-1.example.ru"},
+		"Example.COM":          {Domain: "example.com"},
+		"domain:shop.example.com": {Domain: "shop.example.com"},
+		"*.portal.example.com":    {Domain: "portal.example.com"},
+		"  bank-1.example.com":    {Domain: "bank-1.example.com"},
 	}
 	for in, want := range good {
 		got, err := ParseEntry(in)
@@ -150,7 +150,7 @@ func TestParseEntry(t *testing.T) {
 			t.Errorf("%q: got %+v, %v want %+v", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "   ", "0.0.0.0/0", "::/0", "0.0.0.0", "localhost", "a b.ru", "-x.ru", "ex ample.ru", "1.2.3", "http://x.ru", "x.ru/path", strings.Repeat("a", 300) + ".ru", "fe80::1%eth0"} {
+	for _, in := range []string{"", "   ", "0.0.0.0/0", "::/0", "0.0.0.0", "localhost", "a b.com", "-x.com", "ex ample.com", "1.2.3", "http://x.com", "x.com/path", strings.Repeat("a", 300) + ".com", "fe80::1%eth0"} {
 		if e, err := ParseEntry(in); err == nil {
 			t.Errorf("%q must be refused, got %+v", in, e)
 		}
@@ -158,8 +158,8 @@ func TestParseEntry(t *testing.T) {
 }
 
 func TestParseLines(t *testing.T) {
-	custom, domains, err := Parse([]string{"192.168.5.0/24", "", "sber.ru", "192.168.5.0/24", "SBER.ru", "8.8.8.8"})
-	if err != nil || !slices.Equal(custom, []string{"192.168.5.0/24", "8.8.8.8/32"}) || !slices.Equal(domains, []string{"sber.ru"}) {
+	custom, domains, err := Parse([]string{"192.168.5.0/24", "", "shop.example.com", "192.168.5.0/24", "SHOP.example.com", "8.8.8.8"})
+	if err != nil || !slices.Equal(custom, []string{"192.168.5.0/24", "8.8.8.8/32"}) || !slices.Equal(domains, []string{"shop.example.com"}) {
 		t.Errorf("%v %v %v", custom, domains, err)
 	}
 	var many []string
@@ -169,14 +169,14 @@ func TestParseLines(t *testing.T) {
 	if _, _, err := Parse(many); err == nil {
 		t.Error("too many lines accepted")
 	}
-	if _, _, err := Parse([]string{"ok.ru", "bad entry"}); err == nil {
+	if _, _, err := Parse([]string{"ok.example.com", "bad entry"}); err == nil {
 		t.Error("a bad line accepted")
 	}
 }
 
 func TestDefaultsAndMigration(t *testing.T) {
 	d := Default()
-	if !d.LAN || d.RU || len(d.Custom) != 0 {
+	if !d.LAN || d.Home || len(d.Custom) != 0 {
 		t.Errorf("default: %+v", d)
 	}
 	var none *Settings
@@ -205,11 +205,8 @@ func TestPrefixesLAN(t *testing.T) {
 	}
 }
 
-func TestPrefixesRUAndCustom(t *testing.T) {
-	if len(RUPrefixes()) < 1000 || RUDate() == "" {
-		t.Fatalf("the embedded list is empty: %d, %q", len(RUPrefixes()), RUDate())
-	}
-	s := &Settings{RU: true, Custom: []string{"203.0.113.0/24"}, Resolved: []string{"198.51.100.7/32"}}
+func TestPrefixesHomeAndCustom(t *testing.T) {
+	s := &Settings{Home: true, Custom: []string{"203.0.113.0/24"}, Resolved: []string{"198.51.100.7/32"}}
 	ps := s.Prefixes()
 	if !Contains(ps, netip.MustParseAddr("203.0.113.9")) || !Contains(ps, netip.MustParseAddr("198.51.100.7")) {
 		t.Error("custom or resolved missing")
@@ -217,13 +214,13 @@ func TestPrefixesRUAndCustom(t *testing.T) {
 	if Contains(ps, netip.MustParseAddr("192.168.1.1")) {
 		t.Error("LAN is off")
 	}
-	if Contains(ps, netip.MustParseAddr("8.8.8.8")) {
-		t.Error("8.8.8.8 is not Russian")
+	if len(HomePrefixes()) == 0 && Contains(ps, netip.MustParseAddr("8.8.8.8")) {
+		t.Error("8.8.8.8 is not in an empty home list")
 	}
-	// The list is not full of junk: no private or default ranges in it.
-	for _, p := range RUPrefixes() {
+	// A populated overlay list must not contain private or default ranges.
+	for _, p := range HomePrefixes() {
 		if p.Bits() < 8 || p.Addr().IsPrivate() || p.Addr().IsLoopback() {
-			t.Errorf("odd range in the RU list: %v", p)
+			t.Errorf("odd range in the home list: %v", p)
 		}
 	}
 	r, err := Routes(ps)
@@ -236,11 +233,11 @@ func TestPrefixesRUAndCustom(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	if err := (&Settings{LAN: true, Custom: []string{"10.1.0.0/16"}, Domains: []string{"a.ru"}, Resolved: []string{"1.2.3.4/32"}}).Check(); err != nil {
+	if err := (&Settings{LAN: true, Custom: []string{"10.1.0.0/16"}, Domains: []string{"a.example.com"}, Resolved: []string{"1.2.3.4/32"}}).Check(); err != nil {
 		t.Error(err)
 	}
 	for _, s := range []*Settings{
-		{Custom: []string{"a.ru"}},
+		{Custom: []string{"a.example.com"}},
 		{Domains: []string{"1.2.3.4"}},
 		{Custom: []string{"0.0.0.0/0"}},
 		{Resolved: []string{"x"}},

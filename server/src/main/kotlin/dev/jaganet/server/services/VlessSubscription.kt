@@ -45,9 +45,9 @@ data class DohServer(val url: String, val host: String, val port: Int, val path:
  *  - VLESS_SUB_XRAY_JSON=0: Happ and v2RayTun get the base64 links (with their routing header)
  *    instead of full Xray configs, unless [regionalDirect] is on (see below).
  *  - VLESS_SUB_REGIONAL_DIRECT=1 (off unless set): regional direct routing, see [RegionalRouting]:
- *    the home region's sites, banks and IP checkers go direct, a short list is forced through the
- *    tunnel. Happ (1.63.1+) and v2RayTun then get the Xray configs even if VLESS_SUB_XRAY_JSON=0,
- *    so each entry carries the rules inline; the `routing` header stays consistent with them.
+ *    lists come from REGIONAL_ROUTING_FILE (empty / no-op when unset or missing). Happ (1.63.1+)
+ *    and v2RayTun then get the Xray configs even if VLESS_SUB_XRAY_JSON=0, so each entry carries
+ *    the rules inline; the `routing` header stays consistent with them.
  *    VLESS_SUB_REGIONAL_DIRECT_EXTRA / VLESS_SUB_REGIONAL_PROXY_EXTRA: comma-separated
  *    domains added to the direct / forced lists.
  *  - VLESS_SUB_ANNOUNCE: text shown at the top of a Happ subscription (the `announce` header,
@@ -67,6 +67,8 @@ data class SubscriptionOptions(
     val regionalDirect: Boolean = false,
     val regionalDirectExtra: List<String> = emptyList(),
     val regionalProxyExtra: List<String> = emptyList(),
+    /** Lists from REGIONAL_ROUTING_FILE; empty when unset or missing. */
+    val regional: RegionalProfile = RegionalProfile(),
     /** Plain text for Happ's `announce` header; null = do not send the header. */
     val announce: String? = null,
     /** Base URL ending with `/`, or null when unset. */
@@ -94,6 +96,7 @@ data class SubscriptionOptions(
                 dns, on("VLESS_SUB_BLOCK_QUIC"), on("VLESS_SUB_XRAY_JSON"),
                 regionalDirect = env["VLESS_SUB_REGIONAL_DIRECT"]?.trim()?.lowercase() in setOf("1", "true", "on", "yes"),
                 regionalDirectExtra = names("VLESS_SUB_REGIONAL_DIRECT_EXTRA"), regionalProxyExtra = names("VLESS_SUB_REGIONAL_PROXY_EXTRA"),
+                regional = RegionalRouting.load(env["REGIONAL_ROUTING_FILE"]),
                 announce = parseAnnounce(env["VLESS_SUB_ANNOUNCE"]),
                 geoUrlHome = parseBaseUrl(env["VLESS_SUB_GEO_URL_HOME"], "VLESS_SUB_GEO_URL_HOME"),
                 geoUrlOther = parseBaseUrl(env["VLESS_SUB_GEO_URL_OTHER"], "VLESS_SUB_GEO_URL_OTHER"),
@@ -336,9 +339,9 @@ object VlessSubscription {
                     if (options.blockQuic) addJsonObject { put("network", "udp"); put("port", 443); put("action", "reject") }
                     addJsonObject { put("ip_is_private", true); put("outbound", "direct") }
                     // Regional direct routing (VLESS_SUB_REGIONAL_DIRECT): forced sites first. No geoip rule: sing-box needs a downloaded rule set for it.
-                    if (options.regionalDirect) {
-                        addJsonObject { putJsonArray("domain_suffix") { RegionalRouting.proxied(options).forEach { add(it) } }; put("outbound", SELECT) }
-                        addJsonObject { putJsonArray("domain_suffix") { RegionalRouting.direct(options).forEach { add(it) } }; put("outbound", "direct") }
+                    if (RegionalRouting.active(options)) {
+                        if (RegionalRouting.proxied(options).isNotEmpty()) addJsonObject { putJsonArray("domain_suffix") { RegionalRouting.proxied(options).forEach { add(it) } }; put("outbound", SELECT) }
+                        if (RegionalRouting.direct(options).isNotEmpty()) addJsonObject { putJsonArray("domain_suffix") { RegionalRouting.direct(options).forEach { add(it) } }; put("outbound", "direct") }
                     }
                 }
                 put("final", SELECT)
@@ -434,11 +437,11 @@ object VlessSubscription {
             appendLine("  - ${q("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")}")
             appendLine("  - ${q("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")}")
             appendLine("  - ${q("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")}")
-            if (options.regionalDirect) {
+            if (RegionalRouting.active(options)) {
                 // Forced sites first: the first matching rule wins.
                 RegionalRouting.proxied(options).forEach { appendLine("  - ${q("DOMAIN-SUFFIX,$it,$SELECT")}") }
                 RegionalRouting.direct(options).forEach { appendLine("  - ${q("DOMAIN-SUFFIX,$it,DIRECT")}") }
-                appendLine("  - ${q("GEOIP,${RegionalRouting.GEOIP.removePrefix("geoip:").uppercase()},DIRECT,no-resolve")}")
+                RegionalRouting.geoipCode(options)?.let { appendLine("  - ${q("GEOIP,$it,DIRECT,no-resolve")}") }
             }
             appendLine("  - ${q("MATCH,$SELECT")}")
         }
@@ -486,13 +489,13 @@ object VlessSubscription {
                 put("LastUpdated", geo.lastUpdated.toString())
             }
             putJsonObject("DnsHosts") { XrayConfigs.dnsHosts(options).forEach { (name, ip) -> put(name, ip) } }
-            putJsonArray("DirectSites") { if (options.regionalDirect) RegionalRouting.direct(options).forEach { add("domain:$it") } }
-            putJsonArray("DirectIp") { PRIVATE.forEach { add(it) }; if (options.regionalDirect) add(RegionalRouting.GEOIP) }
-            putJsonArray("ProxySites") { if (options.regionalDirect) RegionalRouting.proxied(options).forEach { add("domain:$it") } }
+            putJsonArray("DirectSites") { if (RegionalRouting.active(options)) RegionalRouting.direct(options).forEach { add("domain:$it") } }
+            putJsonArray("DirectIp") { PRIVATE.forEach { add(it) }; RegionalRouting.geoip(options)?.takeIf { RegionalRouting.active(options) }?.let { add(it) } }
+            putJsonArray("ProxySites") { if (RegionalRouting.active(options)) RegionalRouting.proxied(options).forEach { add("domain:$it") } }
             putJsonArray("ProxyIp") {}
             putJsonArray("BlockSites") {}
             putJsonArray("BlockIp") {}
-            put("DomainStrategy", if (options.regionalDirect) "IPIfNonMatch" else "AsIs")
+            put("DomainStrategy", if (RegionalRouting.active(options)) "IPIfNonMatch" else "AsIs")
             put("FakeDNS", "false")
         }
         return "happ://routing/onadd/" + Base64.getEncoder().encodeToString(compact.encodeToString(JsonElement.serializer(), profile).toByteArray())
@@ -513,7 +516,7 @@ object VlessSubscription {
         val routing = buildJsonObject {
             put("name", SELECT)
             put("id", id("profile"))
-            put("domainStrategy", if (options.regionalDirect) "IPIfNonMatch" else "AsIs")
+            put("domainStrategy", if (RegionalRouting.active(options)) "IPIfNonMatch" else "AsIs")
             put("domainMatcher", "hybrid")
             putJsonArray("balancers") {}
             putJsonArray("rules") {
@@ -525,18 +528,20 @@ object VlessSubscription {
                     put("id", id("private")); put("__name__", "LAN")
                     put("type", "field"); putJsonArray("ip") { PRIVATE.forEach { add(it) } }; put("outboundTag", "direct")
                 }
-                if (options.regionalDirect) {
-                    addJsonObject {
+                if (RegionalRouting.active(options)) {
+                    if (RegionalRouting.proxied(options).isNotEmpty()) addJsonObject {
                         put("id", id("regional-proxy")); put("__name__", "Tunnel")
                         put("type", "field"); putJsonArray("domain") { RegionalRouting.proxied(options).forEach { add("domain:$it") } }; put("outboundTag", "proxy")
                     }
-                    addJsonObject {
+                    if (RegionalRouting.direct(options).isNotEmpty()) addJsonObject {
                         put("id", id("regional-direct")); put("__name__", "Regional")
                         put("type", "field"); putJsonArray("domain") { RegionalRouting.direct(options).forEach { add("domain:$it") } }; put("outboundTag", "direct")
                     }
-                    addJsonObject {
-                        put("id", id("regional-geoip")); put("__name__", "Regional IP")
-                        put("type", "field"); putJsonArray("ip") { add(RegionalRouting.GEOIP) }; put("outboundTag", "direct")
+                    RegionalRouting.geoip(options)?.let { geo ->
+                        addJsonObject {
+                            put("id", id("regional-geoip")); put("__name__", "Regional IP")
+                            put("type", "field"); putJsonArray("ip") { add(geo) }; put("outboundTag", "direct")
+                        }
                     }
                 }
             }

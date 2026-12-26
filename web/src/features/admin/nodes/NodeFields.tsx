@@ -92,10 +92,10 @@ function VlessFields({ v, onChange }: { v: VlessValues; onChange: (v: VlessValue
       </p>
       <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label={t("Address for the apps")}>
-          {(id) => <Input id={id} maxLength={253} placeholder="ru1.vpn.example.com" value={v.host} onChange={set("host")} />}
+          {(id) => <Input id={id} maxLength={253} placeholder="entry1.example.com" value={v.host} onChange={set("host")} />}
         </Field>
         <Field label={t("Reality server name (SNI)")}>
-          {(id) => <Input id={id} maxLength={253} placeholder="ru1.vpn.example.com" value={v.sni} onChange={set("sni")} />}
+          {(id) => <Input id={id} maxLength={253} placeholder="entry1.example.com" value={v.sni} onChange={set("sni")} />}
         </Field>
         <Field label={t("Reality public key")}>
           {(id) => (

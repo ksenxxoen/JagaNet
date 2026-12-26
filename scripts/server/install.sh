@@ -320,12 +320,15 @@ done
 for k in SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASSWORD SMTP_FROM SMTP_SECURITY ALERT_EMAILS ALERT_TELEGRAM_CHAT_IDS CHANNEL_MBPS HOST_TRAFFIC_LIMIT_GB; do
   if [ -n "${!k:-}" ]; then env_set "$k" "${!k}"; fi
 done
-# Prices in kopecks / cents. Russian pays in rubles, German and English in euros.
+# Prices in minor units. Currency per language is CURRENCY_RU / CURRENCY_DE / CURRENCY_EN.
 sed -i '/^CURRENCY=/d; /^PRICE_MONTHLY_MINOR=/d; /^PRICE_YEARLY_MINOR=/d' "$ENV_FILE"
 env_default PRICE_RUB_MONTHLY 29900
 env_default PRICE_RUB_YEARLY 249000
 env_default PRICE_EUR_MONTHLY 499
 env_default PRICE_EUR_YEARLY 3999
+env_default CURRENCY_RU RUB
+env_default CURRENCY_DE EUR
+env_default CURRENCY_EN EUR
 env_default DOWNLOADS_DIR "$APP_DIR/downloads"
 if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then env_set TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"; fi
 # The bot's options (docs/WEB-AND-TELEGRAM.md): kept in the env file when given to the installer.

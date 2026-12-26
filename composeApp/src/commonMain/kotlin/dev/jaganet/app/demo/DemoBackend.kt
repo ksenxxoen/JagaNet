@@ -312,7 +312,7 @@ class DemoBackend(private val now: () -> Instant = { Clock.System.now() }) {
         return listOf(CountBy("website", web), CountBy("app", app), CountBy("telegram", signups - web - app)).filter { it.count > 0 }.sortedByDescending { it.count }
     }
 
-    private val demoPeople = listOf("ma***@gmail.com", "ol***@yandex.ru", "Telegram", "jo***@proton.me", "ka***@mail.ru", "de***@gmail.com", "Telegram", "an***@outlook.com")
+    private val demoPeople = listOf("ma***@gmail.com", "ol***@example.com", "Telegram", "jo***@proton.me", "ka***@example.com", "de***@gmail.com", "Telegram", "an***@outlook.com")
 
     private fun recent(ls: List<DLink>, from: Long): List<ReferredUser> {
         val out = mutableListOf<ReferredUser>()
@@ -370,7 +370,7 @@ class DemoBackend(private val now: () -> Instant = { Clock.System.now() }) {
     /** [msg] is an English server message (translation key); [n] the count for plural messages. */
     private fun langOf(req: HttpRequestData) = Lang.of(req.headers[HttpHeaders.AcceptLanguage]) ?: Lang.DEFAULT
 
-    /** Like the real server: rubles for Russian, euros otherwise. (currency, monthly, yearly) in minor units. */
+    /** Like the real server: currency follows the interface language. (currency, monthly, yearly) in minor units. */
     private fun prices(lang: Lang): Triple<String, Long, Long> = if (lang == Lang.RU) Triple("RUB", 29_900L, 249_000L) else Triple("EUR", 499L, 3_999L)
 
     private fun tariffs(lang: Lang): List<Tariff> = prices(lang).let { (cur, monthly, yearly) ->

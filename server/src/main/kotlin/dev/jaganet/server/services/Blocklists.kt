@@ -18,29 +18,26 @@ import java.time.Instant
 @Serializable
 data class BlocklistHit(
     val ip: String,
-    /** Subnets of the Roskomnadzor block list that contain the address. */
-    val rknSubnets: List<String> = emptyList(),
-    /** Hosting / CDN providers whose ranges (throttled in Russia) contain it. */
+    /** Subnets of the primary external block list that contain the address. */
+    val primarySubnets: List<String> = emptyList(),
+    /** Hosting / CDN providers whose ranges contain it. */
     val providers: List<String> = emptyList(),
-    /** Subset of [rknSubnets] that makes it an alarm: the address itself, or a subnet no wider than the configured limit. */
-    val rknExact: List<String> = emptyList(),
+    /** Subset of [primarySubnets] that makes it an alarm: the address itself, or a subnet no wider than the configured limit. */
+    val primaryExact: List<String> = emptyList(),
 ) {
-    /** Registry match only through a wider subnet: a warning, not a block. */
-    val rknSubnetOnly get() = rknSubnets.isNotEmpty() && rknExact.isEmpty()
-    val listed get() = rknSubnets.isNotEmpty() || providers.isNotEmpty()
+    /** Primary match only through a wider subnet: a warning, not a block. */
+    val primarySubnetOnly get() = primarySubnets.isNotEmpty() && primaryExact.isEmpty()
+    val listed get() = primarySubnets.isNotEmpty() || providers.isNotEmpty()
 }
 
 @Serializable
 data class BlocklistRes(val loaded: Boolean, val updatedAt: String? = null, val hits: List<BlocklistHit> = emptyList())
 
 /**
- * The checks of cheburcheck.ru (github.com/LowderPlay/cheburcheck) for our own addresses:
- * the Roskomnadzor block list of subnets (antifilter.network ipsum.lst) and the ranges of
- * hosting and CDN providers throttled in Russia (123jjck/cdn-ip-ranges). Downloaded every
+ * Optional checks of our own addresses against two operator-supplied lists:
+ * a primary subnet list (`BLOCKLIST_PRIMARY_URL`) and provider ranges
+ * (`BLOCKLIST_SECONDARY_URL`). Both default to empty (disabled). Downloaded every
  * 12 hours and checked in memory.
- *
- * It does not see a VPN address that Russian DPI (TSPU) blocks on its own: those never reach
- * a public list. It catches registry blocks and providers whose whole ranges are slowed down.
  */
 class Blocklists(
     private val ctx: Ctx,
@@ -50,8 +47,8 @@ class Blocklists(
         fun contains(v6: Boolean, ip: BigInteger) = v6 == this.v6 && ip.and(mask) == base
     }
 
-    @Volatile private var rkn: List<Net> = emptyList()
-    @Volatile private var cdn: List<Pair<Net, String>> = emptyList()
+    @Volatile private var primary: List<Net> = emptyList()
+    @Volatile private var secondary: List<Pair<Net, String>> = emptyList()
     @Volatile var updatedAt: Instant? = null
         private set
     val loaded get() = updatedAt != null
@@ -60,24 +57,24 @@ class Blocklists(
     /** Downloads both lists; keeps the old ones if a download fails. True if anything loaded. */
     suspend fun refresh(): Boolean {
         val cfg = ctx.cfg.monitor
-        if (cfg.blocklistRknUrl.isBlank() && cfg.blocklistCdnUrl.isBlank()) return false
+        if (cfg.blocklistPrimaryUrl.isBlank() && cfg.blocklistSecondaryUrl.isBlank()) return false
         var ok = false
-        if (cfg.blocklistRknUrl.isNotBlank()) runCatching { fetch(cfg.blocklistRknUrl) }
-            .onSuccess { text -> rkn = text.lineSequence().mapNotNull { parse(it.trim()) }.toList(); ok = true }
-            .onFailure { log.warn("RKN list download failed: {}", it.message) }
-        if (cfg.blocklistCdnUrl.isNotBlank()) runCatching { fetch(cfg.blocklistCdnUrl) }
+        if (cfg.blocklistPrimaryUrl.isNotBlank()) runCatching { fetch(cfg.blocklistPrimaryUrl) }
+            .onSuccess { text -> primary = text.lineSequence().mapNotNull { parse(it.trim()) }.toList(); ok = true }
+            .onFailure { log.warn("primary block list download failed: {}", it.message) }
+        if (cfg.blocklistSecondaryUrl.isNotBlank()) runCatching { fetch(cfg.blocklistSecondaryUrl) }
             .onSuccess { text ->
                 // provider,cidr,region
-                cdn = text.lineSequence().drop(1).mapNotNull { line ->
+                secondary = text.lineSequence().drop(1).mapNotNull { line ->
                     val f = line.split(',')
                     if (f.size < 2) null else parse(f[1].trim())?.let { it to f[0].trim() }
                 }.toList()
                 ok = true
             }
-            .onFailure { log.warn("CDN list download failed: {}", it.message) }
+            .onFailure { log.warn("secondary block list download failed: {}", it.message) }
         if (ok) {
             updatedAt = ctx.now()
-            log.info("block lists: {} RKN subnets, {} provider ranges", rkn.size, cdn.size)
+            log.info("block lists: {} primary subnets, {} provider ranges", primary.size, secondary.size)
         }
         return ok
     }
@@ -85,13 +82,13 @@ class Blocklists(
     /** Lists containing [ip] (an address, not a name). */
     fun check(ip: String): BlocklistHit {
         val (v6, n) = toBig(ip) ?: return BlocklistHit(ip)
-        val warnPrefix = ctx.cfg.monitor.rknSubnetWarnPrefix
-        val matched = rkn.filter { it.contains(v6, n) }
+        val warnPrefix = ctx.cfg.monitor.blocklistSubnetWarnPrefix
+        val matched = primary.filter { it.contains(v6, n) }
         return BlocklistHit(
             ip,
-            rknSubnets = matched.map { it.text }.distinct(),
-            rknExact = matched.filter { if (it.v6) it.bits == 128 else it.bits >= warnPrefix }.map { it.text }.distinct(),
-            providers = cdn.filter { it.first.contains(v6, n) }.map { it.second }.distinct().sorted(),
+            primarySubnets = matched.map { it.text }.distinct(),
+            primaryExact = matched.filter { if (it.v6) it.bits == 128 else it.bits >= warnPrefix }.map { it.text }.distinct(),
+            providers = secondary.filter { it.first.contains(v6, n) }.map { it.second }.distinct().sorted(),
         )
     }
 

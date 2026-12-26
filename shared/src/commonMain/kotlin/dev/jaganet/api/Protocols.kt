@@ -129,10 +129,10 @@ object AmneziaWG {
  * {
  *   "uuid": "6f1c…",
  *   "variants": [
- *     {"transport": "tcp", "host": "ru1.example.com", "port": 443, "flow": "xtls-rprx-vision",
- *      "security": "reality", "sni": "ru1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox"},
- *     {"transport": "xhttp", "host": "ru1.example.com", "port": 8443, "flow": "",
- *      "security": "reality", "sni": "ru1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox",
+ *     {"transport": "tcp", "host": "entry1.example.com", "port": 443, "flow": "xtls-rprx-vision",
+ *      "security": "reality", "sni": "entry1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox"},
+ *     {"transport": "xhttp", "host": "entry1.example.com", "port": 8443, "flow": "",
+ *      "security": "reality", "sni": "entry1.example.com", "pbk": "<public key>", "sid": "a1b2c3d4", "fp": "firefox",
  *      "path": "/secret", "mode": "auto"}
  *   ]
  * }

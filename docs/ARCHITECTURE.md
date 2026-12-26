@@ -58,8 +58,8 @@ the device can run. Users can pin one in Settings › Protocol.
 
 ### AmneziaWG (default)
 
-[AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) is WireGuard with obfuscation against
-deep packet inspection: junk packets before handshakes (Jc/Jmin/Jmax), padded messages
+[AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) is WireGuard with packet obfuscation:
+junk packets before handshakes (Jc/Jmin/Jmax), padded messages
 (S1–S4), randomised message headers (H1–H4), custom signature packets (I1–I5) and, from AWG 3,
 header protection. Keys and handshake are WireGuard's, so the device sends the same
 `clientParams`. `params.obfuscation` carries the node's values as awg-quick keys, passed through
@@ -76,7 +76,7 @@ verbatim so new AWG versions need no app release.
 ### VLESS+Reality (Xray)
 
 A second protocol on an equal footing with AmneziaWG: each node runs exactly one of them (nl1
-AmneziaWG, ru1 VLESS…). People only see countries and pings; the protocol is for the app.
+AmneziaWG, entry1 VLESS…). People only see countries and pings; the protocol is for the app.
 Shapes: `Vless` in `shared/.../Protocols.kt`; driver `server/.../protocols/VlessDriver.kt`; node
 side: the agent in VLESS mode (docs/SERVER.md, "VLESS nodes"). Windows app: Xray-core in the
 process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
@@ -98,11 +98,11 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   {
     "uuid": "6286d380-3d9c-4118-b62e-8b761a279e20",
     "variants": [
-      {"transport": "tcp", "host": "ru1.example.com", "port": 443, "flow": "xtls-rprx-vision",
-       "security": "reality", "sni": "ru1.example.com", "pbk": "<Reality public key>",
+      {"transport": "tcp", "host": "entry1.example.com", "port": 443, "flow": "xtls-rprx-vision",
+       "security": "reality", "sni": "entry1.example.com", "pbk": "<Reality public key>",
        "sid": "a1b2c3d4", "fp": "firefox"},
-      {"transport": "xhttp", "host": "ru1.example.com", "port": 8443, "flow": "",
-       "security": "reality", "sni": "ru1.example.com", "pbk": "<Reality public key>",
+      {"transport": "xhttp", "host": "entry1.example.com", "port": 8443, "flow": "",
+       "security": "reality", "sni": "entry1.example.com", "pbk": "<Reality public key>",
        "sid": "a1b2c3d4", "fp": "firefox", "path": "/secret", "mode": "auto"}
     ],
     "endpointIps": ["203.0.113.70"]
@@ -198,8 +198,8 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   `GET /geo/geoip.dat` and `GET /geo/geosite.dat` stream files from `GEO_FILES_DIR` (404 when
   unset). See docs/SERVER.md.
   Regional direct routing (JAG-7, `VLESS_SUB_REGIONAL_DIRECT`, off by default, `RegionalRouting`):
-  with the flag the formats above also route the home region's zones, `geoip:ru`, banks and
-  IP-checker pages direct and a short list (`4pda`, `habr`...) through the tunnel; the forced rule
+  with the flag the formats above also route lists from `REGIONAL_ROUTING_FILE` (optional GeoIP
+  country code, TLD list, domain suffixes) direct, and a short forced list through the tunnel; the forced rule
   comes first. Happ (1.63.1+) and v2RayTun then get the Xray configs even if
   `VLESS_SUB_XRAY_JSON=0`, so each entry carries the rules inline. Per-node XHTTP tuning (`Vless.Transport.xhttp`, `Vless.XhttpTuning`) is carried as
   `xhttpSettings.extra` and the link's `extra=`; unset nodes get exactly what they got before.

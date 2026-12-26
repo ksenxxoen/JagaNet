@@ -8,7 +8,7 @@ import dev.jaganet.server.db.Sql
 import java.time.Instant
 
 class Billing(private val ctx: Ctx, private val tariffs: Tariffs) {
-    /** Tariffs on sale with prices in the currency of [lang] (rubles for Russian, euros otherwise). */
+    /** Tariffs on sale with prices in the configured currency of [lang]. */
     suspend fun plans(lang: Lang = Lang.DEFAULT): PlansRes {
         val p = ctx.live.plans
         return PlansRes(tariffs.onSale(lang), FreePlan(p.freeMonthlyBytes.takeIf { it > 0 }, p.freeDeviceLimit, p.freeSpeedMbps.takeIf { it > 0 }, p.freeDays.takeIf { it > 0 }), paymentsEnabled = ctx.live.paymentProvider != null)

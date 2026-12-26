@@ -1,10 +1,10 @@
-# Test entry on ru4 :443 with its own cover site, split up/down addresses, and experimental transports
+# Test entry on entry-test :443 with its own cover site, split up/down addresses, and experimental transports
 
 **Status: plan only (JAG-7).** Nothing here is done on any server. Every step needs the owner's explicit
 yes first; nothing is deployed from this document. The panel code it relies on (per-node XHTTP tuning,
 `VLESS_SUB_REGIONAL_DIRECT`) ships off/unset by default and changes nothing until used.
 
-Goal: a second, hidden-from-subscription **test entry** on the ru4 machine, on port 443, that looks
+Goal: a second, hidden-from-subscription **test entry** on the entry-test machine, on port 443, that looks
 like an ordinary HTTPS site to anything that connects to it, so we can compare it with the production
 entry (VLESS Reality XHTTP on :8443 behind the two CDN paths) before deciding on anything for users.
 Findings behind the plan (a public service that runs this design, studied from its published subscription):
@@ -15,9 +15,9 @@ download leg on a **different address** than the upload leg.
 ## 0. Ground rules
 
 - The main server and its applications are untouched; only the `jaganet` unit may be restarted there.
-- On ru4, no change to what already listens (the :8443 inbound, the CDN paths) without a yes. The test
+- On entry-test, no change to what already listens (the :8443 inbound, the CDN paths) without a yes. The test
   entry is **additive**: a new Xray inbound/instance on a port that is free, a new unit, a new cover site.
-- First step is read-only: `ss -ltnp` on ru4 to see who owns :443 and :80 today, which web server (if any)
+- First step is read-only: `ss -ltnp` on entry-test to see who owns :443 and :80 today, which web server (if any)
   runs, free memory and disk. If something already owns :443, the plan stops there and the owner chooses
   (another test machine, another port, or fronting through the existing web server).
 - No secrets in tickets, logs or this repo: Reality keys, short ids and UUIDs live in the node's own config.
@@ -33,7 +33,7 @@ Two ways to share :443 between the cover site and Reality; decide after step 0.
 
 Pick A. Items:
 
-1. **Name and DNS.** A new name under a domain we control, A record to the ru4 address. Not shared with the production entry names.
+1. **Name and DNS.** A new name under a domain we control, A record to the entry-test address. Not shared with the production entry names.
 2. **Cover site.** A live site, not a placeholder: a small static site with real content (a few pages, images,
    a `robots.txt`, a favicon, believable response headers and 404 page), served by a web server bound to
    `127.0.0.1` only, behind Reality. Content must not be copied from someone else's site. Updated at least
@@ -62,7 +62,7 @@ service we studied puts the two on two neighbouring addresses of one provider, o
 
 Plan for the test entry:
 
-1. **Two addresses on the ru4 side.** Needs a second IP (or a second machine) at the same provider. Not available
+1. **Two addresses on the entry-test side.** Needs a second IP (or a second machine) at the same provider. Not available
    today as far as we know: the owner confirms whether one can be ordered (cost, provider). Without it, the
    test is done with the CDN path as the second leg (upload direct to the entry, download through the existing
    CDN path), which already exists in production and needs no new address.
@@ -110,9 +110,9 @@ The public service runs it on a high UDP port with a name per node, next to the 
 
 ## 4. Order and what we need from the owner
 
-1. Owner says go for step 0 (a read-only look at ru4: listening ports, free resources, web server in use).
+1. Owner says go for step 0 (a read-only look at entry-test: listening ports, free resources, web server in use).
 2. Owner picks the test name/domain and says whether a second IP can be ordered.
-3. Build the cover site and certificate on ru4, then the test inbound (section 1). Owner reviews before it is started.
+3. Build the cover site and certificate on entry-test, then the test inbound (section 1). Owner reviews before it is started.
 4. Light comparison with the production entry. A short report with numbers.
 5. Only after that, and only with a separate yes: split up/down (section 2), then the experiments (section 3) on test machines.
 

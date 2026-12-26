@@ -37,7 +37,7 @@ import kotlin.test.assertTrue
 class VlessTest {
     private val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
     private val settings = Vless.NodeSettings(
-        host = "ru1.vpn.example.com", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "ru1.vpn.example.com",
+        host = "entry1.example.com", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "entry1.example.com",
         transports = listOf(Vless.Transport("tcp", 443), Vless.Transport("xhttp", 8443, path = "/s3cr3t")),
     )
     private val uuidRe = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -68,17 +68,16 @@ class VlessTest {
         val cfg = TunnelConfig(Protocols.VLESS, "n", "Helsinki, FI", "10.9.0.2/32", emptyList(), 1280, Protocols.encode(p))
         val text = Keys.configText("", cfg)
         assertEquals(
-            "vless://6286d380-3d9c-4118-b62e-8b761a279e20@ru1.vpn.example.com:443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4" +
-                "&sni=ru1.vpn.example.com&fp=firefox&type=tcp&flow=xtls-rprx-vision#Boop%20Helsinki%2C%20FI%20TCP\n" +
-                "vless://6286d380-3d9c-4118-b62e-8b761a279e20@ru1.vpn.example.com:8443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4" +
-                "&sni=ru1.vpn.example.com&fp=firefox&type=xhttp&path=%2Fs3cr3t&mode=auto#Boop%20Helsinki%2C%20FI%20XHTTP\n",
+            "vless://6286d380-3d9c-4118-b62e-8b761a279e20@entry1.example.com:443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4" +
+                "&sni=entry1.example.com&fp=firefox&type=tcp&flow=xtls-rprx-vision#Boop%20Helsinki%2C%20FI%20TCP\n" +
+                "vless://6286d380-3d9c-4118-b62e-8b761a279e20@entry1.example.com:8443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4" +
+                "&sni=entry1.example.com&fp=firefox&type=xhttp&path=%2Fs3cr3t&mode=auto#Boop%20Helsinki%2C%20FI%20XHTTP\n",
             text,
         )
     }
 
     @Test fun `countries have Russian names`() {
         assertEquals("Финляндия", Countries.ru("FI"))
-        assertEquals("Россия", Countries.ru("ru"))
         assertEquals("Нидерланды", Countries.ru("NL"))
         assertEquals("Германия", Countries.ru("DE"))
         assertEquals("ZZ", Countries.ru("ZZ"))
@@ -89,15 +88,15 @@ class VlessTest {
         val owner = client(ownerSession.token)
 
         // Settings are checked; a private key sent along is never stored.
-        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("RU-FI", "Moscow", "RU", protocol = "vless")) })
-        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("RU-FI", "Moscow", "RU", protocol = "vless", vless = settings.copy(publicKey = "nope"))) })
-        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("RU-FI", "Moscow", "RU", protocol = "ikev2")) })
+        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("ENTRY-FI", "Berlin", "DE", protocol = "vless")) })
+        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("ENTRY-FI", "Berlin", "DE", protocol = "vless", vless = settings.copy(publicKey = "nope"))) })
+        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("ENTRY-FI", "Berlin", "DE", protocol = "ikev2")) })
         val raw = b.createClient {}
         val res = raw.post("/v1/admin/nodes") {
             header("Authorization", "Bearer ${ownerSession.token}"); contentType(ContentType.Application.Json)
             setBody(
-                """{"name":"RU-FI","city":"Moscow","countryCode":"ru","protocol":"vless","countryName":"Россия (каскад)","vless":{"host":"ru1.vpn.example.com",
-                   "publicKey":"$pbk","privateKey":"SECRET-PRIVATE-KEY","shortIds":["A1B2C3D4"],"sni":"ru1.vpn.example.com",
+                """{"name":"ENTRY-FI","city":"Berlin","countryCode":"de","protocol":"vless","countryName":"Entry cascade","vless":{"host":"entry1.example.com",
+                   "publicKey":"$pbk","privateKey":"SECRET-PRIVATE-KEY","shortIds":["A1B2C3D4"],"sni":"entry1.example.com",
                    "transports":[{"type":"tcp","port":443},{"type":"xhttp","port":8443,"path":"/s3cr3t"}]}}""",
             )
         }
@@ -110,7 +109,7 @@ class VlessTest {
         assertEquals("10.9.0.0/16", stored.str("subnet"))
         assertEquals(listOf("a1b2c3d4"), created.node.vless!!.shortIds)
         assertEquals(listOf("vless"), created.node.protocols)
-        assertEquals("ru1.vpn.example.com:443", created.node.endpoint)
+        assertEquals("entry1.example.com:443", created.node.endpoint)
         assertEquals(NodeState.OFFLINE, created.node.state) // set up, no report yet
 
         // The installer registers the machine; an AmneziaWG install on this token is refused.
@@ -132,12 +131,12 @@ class VlessTest {
         assertEquals("Германия", old.countryName)
         // An app that runs VLESS gets it, with the country and where to ping.
         val list = user.api.servers(listOf("amneziawg", "vless")).servers
-        val ru = list.single { it.id == id }
-        assertEquals(listOf("vless"), ru.protocols)
-        assertEquals("RU", ru.countryCode)
-        assertEquals("Россия (каскад)", ru.countryName)
-        assertEquals(PingTarget("ru1.vpn.example.com", 443, PingTarget.TCP), ru.ping)
-        assertEquals("ru1.vpn.example.com", ru.host)
+        val entry = list.single { it.id == id }
+        assertEquals(listOf("vless"), entry.protocols)
+        assertEquals("DE", entry.countryCode)
+        assertEquals("Entry cascade", entry.countryName)
+        assertEquals(PingTarget("entry1.example.com", 443, PingTarget.TCP), entry.ping)
+        assertEquals("entry1.example.com", entry.host)
         assertEquals(listOf("amneziawg"), list.single { it.id == "n1" }.protocols)
 
         // A device: no key of its own, the server makes its UUID.
@@ -146,15 +145,15 @@ class VlessTest {
         assertTrue(uuidRe.matches(p.uuid), p.uuid)
         assertEquals(
             listOf(
-                Vless.Variant("tcp", "ru1.vpn.example.com", 443, "xtls-rprx-vision", "reality", "ru1.vpn.example.com", pbk, "a1b2c3d4", "firefox"),
-                Vless.Variant("xhttp", "ru1.vpn.example.com", 8443, "", "reality", "ru1.vpn.example.com", pbk, "a1b2c3d4", "firefox", "/s3cr3t", "auto"),
+                Vless.Variant("tcp", "entry1.example.com", 443, "xtls-rprx-vision", "reality", "entry1.example.com", pbk, "a1b2c3d4", "firefox"),
+                Vless.Variant("xhttp", "entry1.example.com", 8443, "", "reality", "entry1.example.com", pbk, "a1b2c3d4", "firefox", "/s3cr3t", "auto"),
             ),
             p.variants,
         )
         // Automatic choice by protocol works too, and GET /tunnel gives the same UUID.
         val state = user.api.currentTunnel()
         assertEquals(p.uuid, Protocols.decode<Vless.ServerParams>(state.config!!.params).uuid)
-        assertEquals("RU", state.countryCode)
+        assertEquals("DE", state.countryCode)
 
         // The agent gets the UUID and the inbounds with their flows.
         val peers = services.nodes.peers(token, null)
@@ -170,12 +169,12 @@ class VlessTest {
         assertEquals(32_000_000, user.api.me().usage.bytesUsed)
 
         // New settings reach devices (GET /tunnel) and the agent (new version).
-        owner.updateNode(id, NodeReq("RU-FI", "Moscow", "RU", vless = settings.copy(transports = listOf(Vless.Transport("xhttp", 2053, path = "/n", tag = "xh")))))
+        owner.updateNode(id, NodeReq("ENTRY-FI", "Berlin", "DE", vless = settings.copy(transports = listOf(Vless.Transport("xhttp", 2053, path = "/n", tag = "xh")))))
         val now = Protocols.decode<Vless.ServerParams>(user.api.currentTunnel().config!!.params)
         assertEquals(p.uuid, now.uuid)
         assertEquals(listOf(2053), now.variants.map { it.port })
         assertNotEquals(peers.version, services.nodes.peers(token, null).version)
-        assertEquals(PingTarget("ru1.vpn.example.com", 2053, PingTarget.TCP), user.api.servers(listOf("vless")).servers.single().ping)
+        assertEquals(PingTarget("entry1.example.com", 2053, PingTarget.TCP), user.api.servers(listOf("vless")).servers.single().ping)
         assertEquals("BAD_REQUEST", code { owner.updateNode("n1", NodeReq("Node 1", "Testville", "DE", vless = settings)) })
 
         // Another device on AmneziaWG still goes to the AmneziaWG node only.
@@ -195,11 +194,11 @@ class VlessTest {
             host = "mask.example.com", publicKey = "", shortIds = emptyList(), sni = "",
             transports = listOf(Vless.Transport("tcp", 443, security = "none", encryption = enc, finalmask = fm)),
         )
-        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("Mask", "Moscow", "RU", protocol = "vless", vless = plain.copy(transports = listOf(Vless.Transport("tcp", 443, finalmask = fm))))) })
-        val created = owner.createNode(NodeReq("Mask", "Moscow", "RU", protocol = "vless", vless = plain))
+        assertEquals("BAD_REQUEST", code { owner.createNode(NodeReq("Mask", "Berlin", "DE", protocol = "vless", vless = plain.copy(transports = listOf(Vless.Transport("tcp", 443, finalmask = fm))))) })
+        val created = owner.createNode(NodeReq("Mask", "Berlin", "DE", protocol = "vless", vless = plain))
         assertEquals(fm, created.node.vless!!.transports.single().finalmask)
         val id = created.node.id
-        val updated = owner.updateNode(id, NodeReq("Mask", "Moscow", "RU", vless = plain))
+        val updated = owner.updateNode(id, NodeReq("Mask", "Berlin", "DE", vless = plain))
         assertEquals(fm, updated.vless!!.transports.single().finalmask)
         val stored = ctx.db.run { it.one("SELECT protocols::text AS p FROM servers WHERE id=?", id)!! }.str("p")
         assertTrue(fm.toString() in stored || "header-custom" in stored, stored)

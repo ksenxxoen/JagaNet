@@ -155,7 +155,7 @@ export const referralStats = (over: Partial<Schema<"ReferralStatsRes">> = {}): S
   sources: [{ key: "direct", count: 7 }],
   channels: [{ key: "website", count: 3 }],
   recent: [
-    { who: "f***@mail.ru", linkName: "Main link", joinedAt: "2026-11-02T10:00:00Z", channel: "website", status: "active", purchases: 1 },
+    { who: "f***@example.com", linkName: "Main link", joinedAt: "2026-11-02T10:00:00Z", channel: "website", status: "active", purchases: 1 },
   ],
   rewardDays: 0,
   daysEarned: 14,
@@ -182,7 +182,7 @@ export const inviteRes = (over: Partial<Schema<"InviteRes">> = {}): Schema<"Invi
   invited: 3,
   paid: 1,
   daysEarned: 14,
-  rewards: [{ at: "2026-11-02T10:00:00Z", who: "f***@mail.ru", days: 14, status: "granted", kind: "inviter" }],
+  rewards: [{ at: "2026-11-02T10:00:00Z", who: "f***@example.com", days: 14, status: "granted", kind: "inviter" }],
   ...over,
 });
 

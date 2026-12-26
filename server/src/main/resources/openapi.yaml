@@ -613,7 +613,7 @@ paths:
   /v1/admin/blocklist:
     get:
       tags: [owner]
-      summary: Check an address against Russian block lists
+      summary: Check an address against the external block lists
       operationId: getAdminBlocklist
       parameters:
       - name: host
@@ -2553,16 +2553,16 @@ components:
       type: object
       properties:
         ip: {type: string}
-        rknSubnets:
+        primarySubnets:
           type: array
           items: {type: string}
         providers:
           type: array
           items: {type: string}
-        rknExact:
+        primaryExact:
           type: array
           items: {type: string}
-      required: [ip, rknSubnets, providers, rknExact]
+      required: [ip, primarySubnets, providers, primaryExact]
       x-kotlin: dev.jaganet.server.services.BlocklistHit
     BlocklistRes:
       type: object

@@ -41,7 +41,7 @@ and a transaction that covers the order confirms it through `markPaid` (key and 
 | Field | Value |
 | --- | --- |
 | `paymentMethod` | `PLATEGA_PAYMENT_METHOD` if set (`/transaction/process`); unset → `/v2/transaction/process`, the buyer picks one of the shop's enabled methods on Platega's page |
-| `paymentDetails.amount`, `.currency` | the order's frozen price and currency (from the active tariff and the existing currency rule: rubles for Russian, euros for German and English) |
+| `paymentDetails.amount`, `.currency` | the order's frozen price and currency (from the active tariff and the configured currency for the buyer's language) |
 | `description` | `Boop VPN: <tariff name>` |
 | `return`, `failedUrl` | `PUBLIC_URL/pay/return/<order id>` |
 | `payload`, `orderId` | our order id |
@@ -49,9 +49,9 @@ and a transaction that covers the order confirms it through `markPaid` (key and 
 | `metadata.userId` | our user id (stable, for Platega's anti-fraud) |
 | `id` | never sent: Platega makes it |
 
-Platega's method codes (from its docs, availability depends on the shop): `2` SBP QR, `3` ERIP,
-`11` bank cards, `12` international cards, `13` crypto, `14` SberPay. Which ones the shop has
-is agreed with Platega; nothing in the code assumes a particular one.
+Platega's method codes (from its docs, availability depends on the shop) include QR, cards,
+international cards and crypto. Which ones the shop has is agreed with Platega; nothing in
+the code assumes a particular one.
 
 ## Statuses
 

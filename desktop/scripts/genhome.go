@@ -1,14 +1,15 @@
 //go:build ignore
 
-// genru builds vpn/split/ru_ipv4.txt, the Russian IPv4 ranges the client keeps
-// outside the tunnel when «Российские сайты» is on. The source is RIPE NCC's
-// public delegation statistics (the registry that allocates Russian addresses);
-// nothing is downloaded by the app itself, only by whoever runs this script.
+// genhome builds vpn/split/home_ipv4.txt, the home-region IPv4 ranges the client
+// keeps outside the tunnel when «Локальные сайты» is on. The source is a RIR
+// delegated-statistics file; nothing is downloaded by the app itself, only by
+// whoever runs this script.
 //
-//	go run scripts/genru.go [-in delegated-ripencc-latest] [-out vpn/split/ru_ipv4.txt]
+//	go run scripts/genhome.go -cc XX [-in delegated-ripencc-latest] [-out vpn/split/home_ipv4.txt]
 //
-// Without -in the file is fetched from ftp.ripe.net. The result is sorted,
-// merged and written one CIDR per line under a header with the date and source.
+// -cc is the two-letter country code to extract. Without -in the file is fetched
+// from the configured statistics URL. The result is sorted, merged and written
+// one CIDR per line under a header with the date and source.
 package main
 
 import (
@@ -29,9 +30,14 @@ import (
 const source = "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-latest"
 
 func main() {
-	in := flag.String("in", "", "a local copy of the RIPE delegated file (default: download)")
-	out := flag.String("out", "vpn/split/ru_ipv4.txt", "output file")
+	in := flag.String("in", "", "a local copy of the delegated statistics file (default: download)")
+	out := flag.String("out", "vpn/split/home_ipv4.txt", "output file")
+	cc := flag.String("cc", "", "two-letter country code to extract")
 	flag.Parse()
+	code := strings.ToUpper(strings.TrimSpace(*cc))
+	if len(code) != 2 {
+		log.Fatal("-cc must be a two-letter country code")
+	}
 
 	var r io.Reader
 	if *in != "" {
@@ -56,7 +62,7 @@ func main() {
 	for sc.Scan() {
 		// registry|cc|type|start|value|date|status
 		f := strings.Split(sc.Text(), "|")
-		if len(f) < 7 || f[1] != "RU" || f[2] != "ipv4" || (f[6] != "allocated" && f[6] != "assigned") {
+		if len(f) < 7 || f[1] != code || f[2] != "ipv4" || (f[6] != "allocated" && f[6] != "assigned") {
 			continue
 		}
 		a, err := netip.ParseAddr(f[3])
@@ -72,7 +78,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if len(spans) == 0 {
-		log.Fatal("no Russian IPv4 ranges in the input")
+		log.Fatal("no IPv4 ranges for that country code in the input")
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].from < spans[j].from })
 	merged := spans[:1]
@@ -89,7 +95,6 @@ func main() {
 	for _, s := range merged {
 		from := s.from
 		for from < s.to {
-			// the largest block that starts at from and fits in the span
 			size := uint64(1) << 32
 			if from != 0 {
 				size = from & -from
@@ -111,8 +116,8 @@ func main() {
 		log.Fatal(err)
 	}
 	w := bufio.NewWriter(f)
-	fmt.Fprintf(w, "# Russian IPv4 ranges (RIPE NCC delegated statistics, country RU).\n")
-	fmt.Fprintf(w, "# generated: %s\n# source: %s\n# update: go run scripts/genru.go\n", time.Now().UTC().Format("2006-01-02"), source)
+	fmt.Fprintf(w, "# Home IPv4 ranges (RIR delegated statistics, country %s).\n", code)
+	fmt.Fprintf(w, "# generated: %s\n# source: %s\n# update: go run scripts/genhome.go -cc %s\n", time.Now().UTC().Format("2006-01-02"), source, code)
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}

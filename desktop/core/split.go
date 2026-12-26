@@ -20,17 +20,17 @@ import (
 // SplitUI is the settings block as the window shows it.
 type SplitUI struct {
 	LAN bool `json:"lan"`
-	RU  bool `json:"ru"`
+	Home bool `json:"home"`
 	// Entries are the person's addresses and domains, one per line.
 	Entries string `json:"entries"`
-	// RUDate is the day the built-in list of Russian ranges was made.
-	RUDate string `json:"ruDate,omitempty"`
+	// HomeDate is the day the built-in list of home-region ranges was made.
+	HomeDate string `json:"homeDate,omitempty"`
 }
 
 // splitArgs is the window's "setSplit" argument.
 type splitArgs struct {
 	LAN     bool   `json:"lan"`
-	RU      bool   `json:"ru"`
+	Home    bool   `json:"home"`
 	Entries string `json:"entries"`
 }
 
@@ -46,7 +46,7 @@ func (a *App) splitSettings() split.Settings {
 func (a *App) splitUI() SplitUI {
 	s := a.splitSettings()
 	lines := append(append([]string(nil), s.Custom...), s.Domains...)
-	return SplitUI{LAN: s.LAN, RU: s.RU, Entries: strings.Join(lines, "\n"), RUDate: split.RUDate()}
+	return SplitUI{LAN: s.LAN, Home: s.Home, Entries: strings.Join(lines, "\n"), HomeDate: split.HomeDate()}
 }
 
 func (a *App) cmdSetSplit(_ context.Context, v splitArgs) (any, error) {
@@ -55,7 +55,7 @@ func (a *App) cmdSetSplit(_ context.Context, v splitArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := split.Settings{LAN: v.LAN, RU: v.RU, Custom: custom, Domains: domains}
+	s := split.Settings{LAN: v.LAN, Home: v.Home, Custom: custom, Domains: domains}
 	if _, err := vpn.TunnelRoutes(&vpn.Config{Split: &s}); err != nil {
 		return nil, err // everything excluded
 	}
@@ -65,7 +65,7 @@ func (a *App) cmdSetSplit(_ context.Context, v splitArgs) (any, error) {
 	connected := a.conn != "off" && !a.asleep
 	a.mu.Unlock()
 	a.emit()
-	log.Printf("split: lan=%v ru=%v custom=%d domains=%d", s.LAN, s.RU, len(s.Custom), len(s.Domains))
+	log.Printf("split: lan=%v home=%v custom=%d domains=%d", s.LAN, s.Home, len(s.Custom), len(s.Domains))
 	if connected {
 		// Applied to the running tunnel in place; the kill switch stays up throughout.
 		Go("split", func() {

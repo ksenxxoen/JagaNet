@@ -1,5 +1,5 @@
 // Package split decides what goes around the tunnel («Не через VPN»): the
-// local network, Russian addresses and the person's own exceptions. It is plain
+// local network, home-region addresses and the person's own exceptions. It is plain
 // data and arithmetic, with no system calls, so every platform and every test
 // reads the same rules. The Windows tunnel turns the result into routes, the
 // kill switch's permits and Xray's routing (vpn/windows.go, vpn/xray).
@@ -29,8 +29,8 @@ const (
 type Settings struct {
 	// LAN: private, link-local and local multicast ranges go direct.
 	LAN bool `json:"lan"`
-	// RU: Russian addresses (the embedded list) go direct.
-	RU bool `json:"ru"`
+	// Home: home-region addresses (the embedded list) go direct.
+	Home bool `json:"home"`
 	// Custom: the person's IP addresses and CIDRs.
 	Custom []string `json:"custom,omitempty"`
 	// Domains: the person's domains. VLESS routes them inside Xray; for
@@ -47,7 +47,7 @@ func Default() Settings { return Settings{LAN: true} }
 // Empty says whether nothing goes around the tunnel, so the tunnel is
 // configured exactly as before this feature.
 func (s *Settings) Empty() bool {
-	return s == nil || (!s.LAN && !s.RU && len(s.Custom) == 0 && len(s.Domains) == 0 && len(s.Resolved) == 0)
+	return s == nil || (!s.LAN && !s.Home && len(s.Custom) == 0 && len(s.Domains) == 0 && len(s.Resolved) == 0)
 }
 
 // Equal compares two settings the way the tunnel sees them.
@@ -55,7 +55,7 @@ func (s *Settings) Equal(o *Settings) bool {
 	if s.Empty() || o.Empty() {
 		return s.Empty() && o.Empty()
 	}
-	return s.LAN == o.LAN && s.RU == o.RU && slices.Equal(s.Custom, o.Custom) &&
+	return s.LAN == o.LAN && s.Home == o.Home && slices.Equal(s.Custom, o.Custom) &&
 		slices.Equal(s.Domains, o.Domains) && slices.Equal(s.Resolved, o.Resolved)
 }
 
@@ -85,36 +85,36 @@ var LANPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("ff02::/16"), // link-local multicast
 }
 
-//go:embed ru_ipv4.txt
-var ruText string
+//go:embed home_ipv4.txt
+var homeText string
 
 var (
-	ruOnce sync.Once
-	ruList []netip.Prefix
-	ruDate string
+	homeOnce sync.Once
+	homeList []netip.Prefix
+	homeDate string
 )
 
-// RUPrefixes is the embedded list of Russian IPv4 ranges.
-func RUPrefixes() []netip.Prefix {
-	ruOnce.Do(func() {
-		for _, line := range strings.Split(ruText, "\n") {
+// HomePrefixes is the embedded list of home-region IPv4 ranges.
+func HomePrefixes() []netip.Prefix {
+	homeOnce.Do(func() {
+		for _, line := range strings.Split(homeText, "\n") {
 			line = strings.TrimSpace(line)
 			if after, ok := strings.CutPrefix(line, "# generated:"); ok {
-				ruDate = strings.TrimSpace(after)
+				homeDate = strings.TrimSpace(after)
 			}
 			if line == "" || line[0] == '#' {
 				continue
 			}
 			if p, err := netip.ParsePrefix(line); err == nil {
-				ruList = append(ruList, p)
+				homeList = append(homeList, p)
 			}
 		}
 	})
-	return ruList
+	return homeList
 }
 
-// RUDate is the day the embedded list was generated (YYYY-MM-DD).
-func RUDate() string { RUPrefixes(); return ruDate }
+// HomeDate is the day the embedded list was generated (YYYY-MM-DD).
+func HomeDate() string { HomePrefixes(); return homeDate }
 
 // Entry is a typed-in line sorted into what it is.
 type Entry struct {
@@ -251,8 +251,8 @@ func (s *Settings) Prefixes() []netip.Prefix {
 	if s.LAN {
 		all = append(all, LANPrefixes...)
 	}
-	if s.RU {
-		all = append(all, RUPrefixes()...)
+	if s.Home {
+		all = append(all, HomePrefixes()...)
 	}
 	for _, list := range [][]string{s.Custom, s.Resolved} {
 		for _, c := range list {
@@ -290,14 +290,14 @@ func Routes(excluded []netip.Prefix) ([]netip.Prefix, error) {
 }
 
 // Local is the part of the exclusions that can be on the machine's own link:
-// the local network and the person's own addresses, without the Russian
-// ranges. The kill switch permits these for a VLESS tunnel, where the Russian
+// the local network and the person's own addresses, without the home-region
+// ranges. The kill switch permits these for a VLESS tunnel, where the home
 // ranges reach the direct outbound through the adapter anyway.
 func (s *Settings) Local() []netip.Prefix {
 	if s == nil {
 		return nil
 	}
 	c := *s
-	c.RU = false
+	c.Home = false
 	return c.Prefixes()
 }

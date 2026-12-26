@@ -417,7 +417,7 @@ data class StatsRes(
 @Serializable
 enum class DurationUnit { @SerialName("days") DAYS, @SerialName("months") MONTHS }
 
-/** A tariff on sale, priced in the reader's currency (rubles for Russian, euros otherwise). */
+/** A tariff on sale, priced in the reader's configured currency. */
 @Serializable
 data class Tariff(
     val id: String,

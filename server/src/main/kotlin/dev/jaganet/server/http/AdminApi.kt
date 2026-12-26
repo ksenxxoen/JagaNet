@@ -66,7 +66,7 @@ fun Route.adminApi(s: Services) {
         call.respond(OkRes())
     }
     // Tariff builder. No deleting: archive instead, bought subscriptions keep their terms.
-    // Russian block lists (cheburcheck.ru's sources) for any address or name: ?host=1.2.3.4
+    // External block lists for any address or name: ?host=1.2.3.4
     get("/admin/blocklist") {
         call.owner()
         val host = call.request.queryParameters["host"]?.trim().orEmpty()

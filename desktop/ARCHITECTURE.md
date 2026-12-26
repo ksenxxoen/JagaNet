@@ -400,7 +400,7 @@ Linux runners only, no secrets:
 `vpn.Config.Split`, они едут в службу вместе с конфигом (`helper.Config.Split`) и сохраняются вместе
 с ним для восстановления. Чистая логика — `vpn/split` (диапазоны, вычитание CIDR, разбор ввода) и
 `vpn/splitplan.go` (маршруты, разрешения kill switch, `AllowedIPs`); Windows применяет их в
-`vpn/windows.go`, `vpn/firewall/split_windows.go` и `vpn/xray` (`Direct`). Список РФ — `vpn/split/ru_ipv4.txt`.
+`vpn/windows.go`, `vpn/firewall/split_windows.go` и `vpn/xray` (`Direct`). Home-region list — `vpn/split/home_ipv4.txt` (placeholder in git; production overlay supplies the real CIDRs).
 
 ## Toast-уведомления (1.4.4, issue #72)
 

@@ -121,7 +121,7 @@ class Payments(
     val provider: PaymentProvider? get() = ctx.live.paymentProvider?.let { providers[it] }
     val isTest get() = provider?.id == "test"
 
-    /** An order in the buyer's currency: rubles for Russian, euros for German and English. */
+    /** An order in the buyer's currency, from the configured currency for that language. */
     suspend fun create(userId: String, tariffId: String, channel: Channel, lang: Lang = Lang.DEFAULT): OrderRes {
         val provider = provider ?: throw AppError(503, ErrorCode.SERVICE_UNAVAILABLE, "Payments are temporarily unavailable")
         val currency = ctx.live.plans.currencyFor(lang)

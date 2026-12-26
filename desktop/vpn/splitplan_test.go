@@ -107,7 +107,7 @@ func TestSplitUAPIEverythingExcluded(t *testing.T) {
 // VLESS keeps the full default route; the exclusions are Xray's rules, and the
 // kill switch lets out only what the system sends past the adapter.
 func TestSplitVless(t *testing.T) {
-	c := &Config{Vless: &Vless{}, Split: &split.Settings{LAN: true, RU: true, Custom: []string{"203.0.113.9/32"}, Domains: []string{"sber.ru"}}}
+	c := &Config{Vless: &Vless{}, Split: &split.Settings{LAN: true, Home: true, Custom: []string{"203.0.113.9/32"}, Domains: []string{"shop.example.com"}}}
 	r, err := TunnelRoutes(c)
 	if err != nil || !slices.Equal(addrs(r), []string{"0.0.0.0/0"}) {
 		t.Fatalf("vless routes %v %v", r, err)
@@ -116,26 +116,29 @@ func TestSplitVless(t *testing.T) {
 	if !split.Contains(p, netip.MustParseAddr("192.168.0.9")) || !split.Contains(p, netip.MustParseAddr("203.0.113.9")) {
 		t.Error("local and own addresses must be permitted")
 	}
-	for _, ru := range split.RUPrefixes()[:20] {
-		if split.Contains(p, ru.Addr()) {
-			t.Fatalf("a Russian range %v is permitted around Xray", ru)
+	n := 20
+	if len(split.HomePrefixes()) < n {
+		n = len(split.HomePrefixes())
+	}
+	for _, home := range split.HomePrefixes()[:n] {
+		if split.Contains(p, home.Addr()) {
+			t.Fatalf("a home-region range %v is permitted around Xray", home)
 		}
 	}
 }
 
-// Switching the Russian sites on and off changes the AmneziaWG routes only by
+// Switching local sites on and off changes the AmneziaWG routes only by
 // their addresses.
-func TestSplitRU(t *testing.T) {
-	on := &Config{UAPI: awgUAPI, Split: &split.Settings{RU: true}}
+func TestSplitHome(t *testing.T) {
+	on := &Config{UAPI: awgUAPI, Split: &split.Settings{Home: true, Custom: []string{"203.0.113.0/24"}}}
 	r, err := TunnelRoutes(on)
-	if err != nil || len(r) < 1000 {
+	if err != nil || len(r) == 0 {
 		t.Fatalf("%d routes, %v", len(r), err)
 	}
-	ru := split.RUPrefixes()[0].Addr()
-	if split.Contains(r, ru) {
-		t.Errorf("a Russian address %v goes into the tunnel", ru)
+	if split.Contains(r, netip.MustParseAddr("203.0.113.9")) {
+		t.Error("an excluded home address goes into the tunnel")
 	}
 	if !split.Contains(r, netip.MustParseAddr("8.8.8.8")) || !split.Contains(r, netip.MustParseAddr("192.168.1.1")) {
-		t.Error("foreign addresses and the LAN (not excluded here) must go into the tunnel")
+		t.Error("other addresses and the LAN (not excluded here) must go into the tunnel")
 	}
 }

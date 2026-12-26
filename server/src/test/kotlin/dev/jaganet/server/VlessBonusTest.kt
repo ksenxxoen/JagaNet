@@ -25,7 +25,7 @@ class VlessBonusTest {
     private val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
     // XHTTP listed first on purpose: links still give Vision first.
     private val settings = Vless.NodeSettings(
-        host = "ru1.vpn.example.com", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "ru1.vpn.example.com",
+        host = "entry1.example.com", publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = "entry1.example.com",
         transports = listOf(Vless.Transport("xhttp", 8443, path = "/s3cr3t"), Vless.Transport("tcp", 443)),
     )
 
@@ -171,8 +171,8 @@ class VlessBonusTest {
         val lines = String(Base64.getDecoder().decode(res.bodyAsText())).split("\n")
         val name = Vless.encode("🇫🇮 Финляндия")
         val real = listOf(
-            "vless://$uuid@ru1.vpn.example.com:443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=ru1.vpn.example.com&fp=firefox&type=tcp&flow=xtls-rprx-vision#$name",
-            "vless://$uuid@ru1.vpn.example.com:8443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=ru1.vpn.example.com&fp=firefox&type=xhttp&path=%2Fs3cr3t&mode=auto#${Vless.encode("🇫🇮 Финляндия XHTTP")}",
+            "vless://$uuid@entry1.example.com:443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=entry1.example.com&fp=firefox&type=tcp&flow=xtls-rprx-vision#$name",
+            "vless://$uuid@entry1.example.com:8443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=entry1.example.com&fp=firefox&type=xhttp&path=%2Fs3cr3t&mode=auto#${Vless.encode("🇫🇮 Финляндия XHTTP")}",
         )
         assertEquals(SubscriptionLayout.PLACEHOLDERS.map { SubscriptionLayout.dummyLink(it) } + real, lines)
         // The VLESS key's own token: the same subscription, its page and QR codes.

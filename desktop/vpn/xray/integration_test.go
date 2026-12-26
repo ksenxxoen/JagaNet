@@ -257,7 +257,7 @@ func TestEngineDirectDomain(t *testing.T) {
 	dest := netip.MustParseAddrPort(startDest(t)) // a real TLS server; the node's echo is not one
 	p := forTraffic(node.params)
 	e := startEngine(t, p, loopback(len(p.Variants)))
-	if err := e.SetDirect(&Direct{Domains: []string{"sber.ru"}}); err != nil {
+	if err := e.SetDirect(&Direct{Domains: []string{"shop.example.com"}}); err != nil {
 		t.Fatal(err)
 	}
 	handshake := func(name string) error {
@@ -271,7 +271,7 @@ func TestEngineDirectDomain(t *testing.T) {
 		tc := tls.Client(c, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
 		return tc.HandshakeContext(ctx)
 	}
-	if err := handshake("online.sber.ru"); err != nil {
+	if err := handshake("online.shop.example.com"); err != nil {
 		t.Fatalf("a subdomain of a direct domain: %v", err)
 	}
 	if err := handshake("example.com"); err == nil {

@@ -1,0 +1,6 @@
+{
+  "geoip": "zz",
+  "tlds": ["example"],
+  "direct": ["shop.example.com", "ipify.org", "ifconfig.me", "checkip.amazonaws.com"],
+  "proxied": ["wiki.example.org", "forum.example.net"]
+}
