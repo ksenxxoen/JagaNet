@@ -420,26 +420,7 @@ class StickyBalancerService(private val ctx: Ctx) {
 
         fun bytesToBps(bytes: Long, seconds: Long = 60): Long = if (seconds <= 0) 0 else bytes * 8 / seconds
 
-        fun matchServer(tag: String, servers: List<Row>): Row? {
-            val raw = tag.trim().lowercase()
-            val bare = raw.removePrefix(XrayBalancer.PREFIX)
-            return servers.firstOrNull { row ->
-                if (!row.bool("active")) return@firstOrNull false
-                val id = row.str("id").lowercase()
-                if (bare == id || raw == id) return@firstOrNull true
-                val protocols = row.json("protocols")
-                val vless = protocols["vless"] as? JsonObject
-                val host = (vless?.get("host") as? JsonPrimitive)?.contentOrNull?.lowercase()
-                val endpointHost = row.strOrNull("endpoint_host")?.lowercase()
-                val publicIp = (vless?.get("publicIp") as? JsonPrimitive)?.contentOrNull?.lowercase()
-                val tagIp = ExitPresence.canonicalIp(tag)
-                listOfNotNull(host, endpointHost, publicIp).any { h ->
-                    h.isNotEmpty() && (
-                        bare == h || raw.contains(h) || bare.contains(h.replace('.', '-')) ||
-                            (tagIp != null && ExitPresence.canonicalIp(h) == tagIp)
-                        )
-                }
-            }
-        }
+        fun matchServer(tag: String, servers: List<Row>): Row? =
+            ExitPresence.matchServerRow(tag, servers.filter { it.bool("active") })
     }
 }

@@ -269,10 +269,12 @@ class NetworkTopology(
                     val node = nodesOut[i]
                     if (node.role != "exit") continue
                     val ref = ExitPresence.resolve(sql, node.id)
+                    val country = list.firstOrNull { it.id == node.id }?.countryCode
                     val rows = stickyView.exits.filter { row ->
-                        stickyMatches(node, row) ||
+                        stickyMatches(node, row, country) ||
                             row.outboundTag in ref.tags ||
-                            (ref.serverId != null && row.exitId == ref.serverId)
+                            (ref.serverId != null && row.exitId == ref.serverId) ||
+                            ExitPresence.serverIdForTag(sql, row.outboundTag) == node.id
                     }
                     if (rows.isEmpty()) continue
                     val health = when {
@@ -778,7 +780,7 @@ class NetworkTopology(
             else -> to ?: from
         }
 
-        internal fun stickyMatches(node: TopologyNode, row: TopologyStickyExit): Boolean {
+        internal fun stickyMatches(node: TopologyNode, row: TopologyStickyExit, countryCode: String? = null): Boolean {
             if (node.id.equals(row.exitId, true) || node.id.equals(row.outboundTag, true)) return true
             if (!row.exitId.isBlank() && node.filterServerId.equals(row.exitId, true)) return true
             val tag = row.outboundTag.lowercase()
@@ -788,6 +790,11 @@ class NetworkTopology(
             val nodeIp = ExitPresence.canonicalIp(node.id)
             val rowIp = ExitPresence.canonicalIp(row.outboundTag) ?: ExitPresence.canonicalIp(row.exitId)
             if (nodeIp != null && rowIp != null && nodeIp == rowIp) return true
+            val code = ExitPresence.shortCode(row.outboundTag)
+            if (code != null && code.length == 2) {
+                if (countryCode.equals(code, true)) return true
+                if (node.location.equals(code, true)) return true
+            }
             return node.name.equals(row.outboundTag, true)
         }
 

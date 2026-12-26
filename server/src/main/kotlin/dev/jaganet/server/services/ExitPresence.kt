@@ -20,7 +20,7 @@ object ExitPresence {
         val raw = key.trim()
         if (raw.isEmpty()) return Ref(null, emptySet())
         val index = index(sql)
-        val server = index.servers.firstOrNull { matchesServer(raw, it) }
+        val server = matchServerRow(raw, index.servers)
         val tags = linkedSetOf<String>()
         if (raw.startsWith(XrayBalancer.PREFIX)) tags += raw
         val keyIp = canonicalIp(raw)
@@ -80,6 +80,39 @@ object ExitPresence {
 
     fun serverIdForTag(sql: Sql, tag: String): String? = index(sql).tagServers[tag]
         ?: index(sql).tagServers.entries.firstOrNull { it.key.equals(tag, true) }?.value
+        ?: matchServerRow(tag, sql.query("SELECT id, name, display_name, city, country_code, protocols, endpoint_host FROM servers"))?.str("id")
+
+    internal fun matchServerRow(key: String, servers: List<Row>): Row? {
+        val exact = servers.filter { matchesServer(key, it) }
+        if (exact.size == 1) return exact.single()
+        if (exact.size > 1) return exact.first()
+        val code = shortCode(key) ?: return null
+        return servers.filter { suffixMatches(code, it) }.singleOrNull()
+    }
+
+    internal fun shortCode(key: String): String? {
+        if (canonicalIp(key) != null) return null
+        val bare = key.trim().lowercase().removePrefix(XrayBalancer.PREFIX).removePrefix("exit-")
+        val suffix = bare.substringAfterLast('-').substringAfterLast('.')
+        if (suffix.isEmpty() || suffix.any { !it.isLetterOrDigit() }) return null
+        return suffix
+    }
+
+    internal fun suffixMatches(code: String, row: Row): Boolean {
+        val suffix = code.trim().lowercase()
+        if (suffix.isEmpty()) return false
+        if (row.strOrNull("country_code")?.trim().equals(suffix, true)) return true
+        if (row.strOrNull("city")?.trim().equals(suffix, true)) return true
+        val tokens = listOfNotNull(
+            row.strOrNull("id"),
+            row.strOrNull("name"),
+            row.strOrNull("display_name"),
+            row.strOrNull("endpoint_host"),
+            ((row.json("protocols")["vless"] as? JsonObject)?.get("host") as? JsonPrimitive)?.contentOrNull,
+        ).flatMap { it.lowercase().split('.', '-', '_') }.filter { it.isNotBlank() }
+        return tokens.any { it == suffix } ||
+            row.strOrNull("endpoint_host")?.lowercase()?.startsWith("$suffix.") == true
+    }
 
     internal fun canonicalIp(target: String): String? {
         val dotted = DOTTED_IP.find(target)
@@ -96,7 +129,7 @@ object ExitPresence {
     private data class Index(val servers: List<Row>, val tags: Set<String>, val tagServers: Map<String, String>)
 
     private fun index(sql: Sql): Index {
-        val servers = sql.query("SELECT id, name, display_name, protocols, endpoint_host FROM servers")
+        val servers = sql.query("SELECT id, name, display_name, city, country_code, protocols, endpoint_host FROM servers")
         val tagServers = linkedMapOf<String, String>()
         fun remember(tag: String, serverId: String?) {
             if (tag.isBlank() || serverId.isNullOrBlank()) return
@@ -110,19 +143,19 @@ object ExitPresence {
         state.forEach { tags += it.str("exit_outbound_tag"); remember(it.str("exit_outbound_tag"), it.strOrNull("exit_server_id")) }
         samples.forEach { tags += it.str("target") }
         for (tag in tags) {
-            servers.firstOrNull { matchesServer(tag, it) }?.let { remember(tag, it.str("id")) }
+            matchServerRow(tag, servers)?.let { remember(tag, it.str("id")) }
         }
         val targetsByEntry = samples.groupBy({ it.str("node_id") }, { it.str("target") })
         for ((entryId, targets) in targetsByEntry) {
             val orderedTargets = targets.distinct()
-            val matchedServers = orderedTargets.mapNotNull { target -> servers.firstOrNull { matchesServer(target, it) }?.str("id") }.distinct()
+            val matchedServers = orderedTargets.mapNotNull { target -> matchServerRow(target, servers)?.str("id") }.distinct()
             val entryPool = (
                 assigned.filter { it.str("entry_server_id") == entryId }.map { it.str("exit_outbound_tag") } +
                     state.filter { it.str("entry_server_id") == entryId }.map { it.str("exit_outbound_tag") } +
                     orderedTargets
                 ).distinct()
             for (target in orderedTargets) {
-                val serverId = servers.firstOrNull { matchesServer(target, it) }?.str("id") ?: continue
+                val serverId = matchServerRow(target, servers)?.str("id") ?: continue
                 remember(target, serverId)
                 entryPool.filter { tagMatchesKey(it, target) || it.equals(target, true) }.forEach { remember(it, serverId) }
             }
