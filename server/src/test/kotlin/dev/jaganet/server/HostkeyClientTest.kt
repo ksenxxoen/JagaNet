@@ -30,6 +30,11 @@ class HostkeyClientTest {
         )
         val info = HostkeyClient.hostingOf(show, billing, "5.00", Instant.parse("2026-12-26T12:00:00Z"))
         assertEquals("DC1", info.location)
+        val regional = HostkeyClient.hostingOf(
+            obj("""{"location":{"country":"Region A","region":"Zone 2"},"server_data":{"limit_traffic":3,"trafficPeriodOut":0}}"""),
+            null, null, Instant.parse("2026-12-26T12:00:00Z"),
+        )
+        assertEquals("Region A", regional.location)
         assertEquals("2027-01-26", info.dueDate)
         assertEquals(31, info.daysRemaining)
         assertEquals(1.2, info.trafficUsedTb)
@@ -41,6 +46,16 @@ class HostkeyClientTest {
         assertEquals("Active", info.rentalStatus)
         assertEquals("10.00 EUR", info.monthlyTariff)
         assertEquals(listOf("203.0.113.10", "203.0.113.11"), HostkeyClient.ipsOf(show))
+        val nested = obj("""{"server_data":{"IP":"203.0.113.30","additional_ips":["203.0.113.31"],"ip_list":[{"ip":"203.0.113.32"}]}}""")
+        assertEquals(listOf("203.0.113.30", "203.0.113.31", "203.0.113.32"), HostkeyClient.ipsOf(nested))
+    }
+
+    @Test fun `zero outgoing traffic still reports the plan quota`() {
+        val show = obj("""{"server_data":{"status":"rent","limit_traffic":3,"trafficPeriodIn":1.4,"trafficPeriodOut":0}}""")
+        val info = HostkeyClient.hostingOf(show, null, null, Instant.parse("2026-12-26T12:00:00Z"))
+        assertEquals(0.0, info.trafficUsedTb)
+        assertEquals(3.0, info.trafficLimitTb)
+        assertFalse(info.overQuota)
     }
 
     @Test fun `quota uses outgoing traffic, not incoming plus outgoing`() {
@@ -75,8 +90,10 @@ class HostkeyClientTest {
 
     @Test fun `caches inventory and matches additional addresses`() = harness(mapOf("HOSTKEY_API_KEY" to "k", "HOSTKEY_CACHE_SECONDS" to "90")) {
         var calls = 0
+        val order = mutableListOf<String>()
         val client = HostkeyClient(ctx) { path, form ->
             calls++
+            form["action"]?.let { order += it }
             when (form["action"]) {
                 "login" -> obj("""{"result":{"token":"t","token_expire":2000000000}}""")
                 "update_servers" -> obj("""{"result":"OK"}""")
@@ -88,6 +105,7 @@ class HostkeyClientTest {
             }
         }
         val first = client.byIp()
+        assertTrue(order.indexOf("update_servers") in 0 until order.indexOf("list"), order.joinToString())
         assertEquals("DC1", first.getValue("203.0.113.11").location)
         assertEquals(true, first.getValue("203.0.113.10").shaperActive)
         val n = calls

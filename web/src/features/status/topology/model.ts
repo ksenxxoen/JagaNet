@@ -87,6 +87,22 @@ export function speedLong(rx?: number | null, tx?: number | null) {
   return t("Speed: {n} Mbit/s", { n: mbps((rx ?? 0) + (tx ?? 0)) });
 }
 
+/** "17 h 39 min" or "14 d 6 h", from an uptime in seconds. */
+export function uptimeText(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return t("{n} s", { n: total });
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return t("{n} min", { n: minutes });
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  if (days >= 1) {
+    const rest = hours % 24;
+    return rest ? `${t("{n} d", { n: days })} ${t("{n} h", { n: rest })}` : t("{n} d", { n: days });
+  }
+  const rest = minutes % 60;
+  return rest ? `${t("{n} h", { n: hours })} ${t("{n} min", { n: rest })}` : t("{n} h", { n: hours });
+}
+
 export function quotaText(used?: number | null, limit?: number | null) {
   if (used == null && limit == null) return null;
   const digits = (v: number) => (Number.isInteger(v) ? 0 : 2);
@@ -130,9 +146,9 @@ export function nodeName(nodes: TopoNode[], id: string) {
 
 export function subtitle(n: TopoNode) {
   if (n.role === "clients") return t("Entry point");
-  if (n.role === "balancer") return n.location ? `${t("Balancer")}, ${n.location}` : t("Balancer");
-
-  return n.location ? `${t("Exit server")}, ${n.location}` : t("Exit server");
+  const place = n.hosting?.location || n.location;
+  if (n.role === "balancer") return place ? `${t("Balancer")}, ${place}` : t("Balancer");
+  return place ? `${t("Exit server")}, ${place}` : t("Exit server");
 }
 
 export function inactiveLabel(reason: string) {

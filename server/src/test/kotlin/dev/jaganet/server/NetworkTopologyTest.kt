@@ -1,13 +1,16 @@
 package dev.jaganet.server
 
 import dev.jaganet.api.NodeReq
+import dev.jaganet.api.Vless
 import dev.jaganet.api.Protocols
 import dev.jaganet.api.TunnelProvisionReq
 import dev.jaganet.api.WireGuard
 import dev.jaganet.server.services.NetworkTopology
+import dev.jaganet.server.services.NodeBalancerReport
 import dev.jaganet.server.services.NodeRegisterReq
 import dev.jaganet.server.services.NodeReportReq
 import dev.jaganet.server.services.NodeSystem
+import dev.jaganet.server.services.XrayBalancer
 import dev.jaganet.server.services.TopologyRes
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -74,6 +77,63 @@ class NetworkTopologyTest {
         assertEquals("maintenance", g.inactive.single { it.id == spare.node.id }.reason)
         assertEquals("stale", g.inactive.single { it.id == silent.node.id }.reason)
         assertTrue(g.edges.none { it.to in setOf(off.node.id, spare.node.id, silent.node.id) })
+    }
+
+    @Test fun `balancer tags that name an exit by address still draw the hop`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "4")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-a", "entry", "203.0.113.10")
+        val (exit, _) = vless("exit-a", "exit", "203.0.113.40")
+        services.nodes.report(
+            entryToken,
+            NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "4"), NodeBalancerReport(XrayBalancer.BALANCER, listOf("boop-exit-203-0-113-40"))),
+        )
+        ctx.db.run {
+            it.exec(
+                """INSERT INTO node_latency_samples (node_id, ts, leg, target, p50_ms, sample_count)
+                   VALUES (?,?,?,?,?,?)""",
+                entry, clock, "entry_to_exit", "boop-exit-203-0-113-40", 17.0, 4,
+            )
+        }
+        val g = topology(owner.session.token)
+        assertTrue(g.edges.any { it.from == entry && it.to == exit }, g.edges.joinToString { "${it.from}>${it.to}" })
+        assertEquals(17.0, g.nodes.single { it.id == exit }.pingMs)
+        assertEquals(17.0, g.edges.single { it.from == entry && it.to == exit }.pingMs)
+    }
+
+    @Test fun `a stale exit stays on the graph when a balancer still routes to it`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", "NL", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-b", "entry", "203.0.113.11")
+        val (exit, exitToken) = vless("exit-b", "exit", "203.0.113.41")
+        services.nodes.report(entryToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 20, agent = "4"), NodeBalancerReport(XrayBalancer.BALANCER, listOf(XrayBalancer.PREFIX + exit))))
+        services.nodes.report(exitToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 20, agent = "4")))
+        ctx.db.run { it.exec("UPDATE servers SET last_report_at=? WHERE id=?", clock.minusSeconds(3600), exit) }
+        val g = topology(owner.session.token)
+        assertTrue(g.nodes.any { it.id == exit && it.role == "exit" })
+        assertTrue(g.inactive.none { it.id == exit })
+        assertTrue(g.edges.any { it.from == entry && it.to == exit })
     }
 
     @Test fun `users list filters by the node they are on now`() = harness {

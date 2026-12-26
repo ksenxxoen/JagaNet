@@ -88,7 +88,8 @@ class HostkeyClient(
 
     private suspend fun load(): Map<String, HostingInfo> {
         val tok = session() ?: return emptyMap()
-        runCatching { call("eq.php", mapOf("action" to "update_servers", "token" to tok)) }
+        // Monthly servers appear in list only after update_servers finishes.
+        call("eq.php", mapOf("action" to "update_servers", "token" to tok))
         val list = call("eq.php", mapOf("action" to "list", "token" to tok, "full" to "1"))
         val ids = serverIds(list)
         if (ids.isEmpty()) return emptyMap()
@@ -173,15 +174,27 @@ class HostkeyClient(
             }
             take(show["IP"])
             take(show["ip"])
-            (show["server_data"] as? JsonObject)?.let { take(it["IP"]); take(it["ip"]) }
+            take(show["additional_ips"])
+            take(show["ip_list"])
+            (show["server_data"] as? JsonObject)?.let { data ->
+                take(data["IP"])
+                take(data["ip"])
+                take(data["additional_ips"])
+                take(data["ip_list"])
+            }
             take(show["interfaces"])
             return ips.map { it.trim() }.filter { looksLikeIp(it) }.distinct()
         }
 
         internal fun hostingOf(show: JsonObject, billing: JsonObject?, credit: String?, now: Instant): HostingInfo {
             val data = show["server_data"] as? JsonObject ?: show
-            val loc = (show["location"] as? JsonObject)?.str("dc_location")
+            val place = show["location"] as? JsonObject
+            val loc = place?.str("dc_location")
+                ?: place?.str("location")
+                ?: place?.str("country")
+                ?: place?.str("region")
                 ?: data.str("location")
+                ?: data.str("dc_location")
                 ?: show.str("location")
             val due = billing?.str("next_due_date") ?: data.str("due_date")
             val days = billing?.int("days_left") ?: data.int("days_left") ?: daysUntil(due, now)

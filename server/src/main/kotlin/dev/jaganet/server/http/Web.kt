@@ -74,7 +74,7 @@ fun Route.salesApi(s: Services) {
     // The website's texts in one language (keys are the English texts).
     get("/i18n/{lang}") {
         val lang = Lang.of(call.parameters["lang"]) ?: Lang.DEFAULT
-        call.response.header(HttpHeaders.CacheControl, "public, max-age=300")
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
         call.respond(JsonObject(I18n.table(lang).mapValues { JsonPrimitive(it.value) }))
     }
     get("/keys") {

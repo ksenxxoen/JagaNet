@@ -26,7 +26,18 @@ export const graph = (): Schema<"TopologyRes"> => ({
   inactive: [{ id: "off-1", name: "Spare", reason: "maintenance" }],
   nodes: [
     { id: "clients", role: "clients", name: "Clients", health: "ok", online: 4 },
-    { id: "b1", role: "balancer", name: "Entry 1", health: "ok", online: 4, pingMs: 12, rxMbps: 20, txMbps: 10, healthyExits: 1 },
+    {
+      id: "b1",
+      role: "balancer",
+      name: "Entry 1",
+      health: "ok",
+      online: 4,
+      pingMs: 12,
+      rxMbps: 20,
+      txMbps: 10,
+      healthyExits: 1,
+      uptime: 63576,
+    },
     {
       id: "x1",
       role: "exit",
@@ -37,7 +48,7 @@ export const graph = (): Schema<"TopologyRes"> => ({
       pingMs: 28,
       rxMbps: 18,
       txMbps: 9,
-      hosting: { location: "DC1", trafficUsedTb: 1.2, trafficLimitTb: 3, overQuota: false, dueDate: "2027-01-26", daysRemaining: 31 },
+      hosting: { location: "Region A", trafficUsedTb: 0, trafficLimitTb: 3, overQuota: false, dueDate: "2027-01-26", daysRemaining: 31 },
     },
   ],
   edges: [
@@ -79,8 +90,12 @@ describe("#/status topology", () => {
     expect(screen.getByText("2. BALANCERS")).toBeInTheDocument();
     expect(screen.getByText("3. EXIT NODES")).toBeInTheDocument();
     expect(screen.getByText("Clients")).toBeInTheDocument();
-    expect(screen.getByText("Exit server, DC1")).toBeInTheDocument();
+    expect(screen.getByText("Exit server, Region A")).toBeInTheDocument();
     expect(screen.getByText("12 ms, 100%")).toBeInTheDocument();
+    expect(screen.getByText("Quota: 0 / 3 TB")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Entry 1" }));
+    expect(await screen.findByText("17 h 39 min")).toBeInTheDocument();
+    expect(screen.getByText("30 Mbit/s short")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Exit 1" }));
     expect(await screen.findByText("Users online")).toBeInTheDocument();
     expect(screen.getByText("Hosting (Hostkey)")).toBeInTheDocument();
@@ -101,7 +116,10 @@ describe("#/status topology", () => {
     await screen.findByText("1. ENTRY POINT");
     await user.click(screen.getByText("16 ms, 100%"));
     expect(await screen.findByText("Full route ping Clients -> Exit 1: 28 ms")).toBeInTheDocument();
-    await user.click(screen.getAllByRole("button", { name: "11:00 Exit 1" })[1]);
+    expect(screen.queryByRole("button", { name: "Hide incident list" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show incident list (1)" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "11:00 Exit 1" }));
     expect(await screen.findByText("Ping to the node")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide incident list" })).toBeInTheDocument();
   });
 });

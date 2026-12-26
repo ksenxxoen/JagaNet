@@ -30,6 +30,7 @@ import {
   routeOf,
   speedLong,
   speedShort,
+  uptimeText,
   subtitle,
   timelineMarks,
   type Incident,
@@ -280,14 +281,26 @@ function NodeBox({ n, x, y, on, open, onClick }: { n: TopoNode; x: number; y: nu
   );
 }
 
+function PropGrid({ rows, danger }: { rows: [string, string][]; danger?: string }) {
+  return (
+    <dl className="m-0 max-w-xl overflow-hidden rounded-md border border-line">
+      {rows.map(([k, v]) => (
+        <div key={k} className="grid grid-cols-[minmax(9rem,0.9fr)_1.1fr] border-b border-line-soft last:border-b-0">
+          <dt className="bg-subtle px-3 py-2 text-sm text-muted">{k}</dt>
+          <dd className={cn("m-0 px-3 py-2 text-sm", danger === k && "text-danger")}>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
   const { t, bytes, percent } = useI18n();
   if (n.role === "clients") {
     return (
-      <dl className="mt-4 grid max-w-md grid-cols-2 gap-2">
-        <dt>{t("Connected clients")}</dt>
-        <dd>{n.online ?? 0}</dd>
-      </dl>
+      <div className="mt-4">
+        <PropGrid rows={[[t("Connected clients"), String(n.online ?? 0)]]} />
+      </div>
     );
   }
   const rows: [string, string][] = [
@@ -298,28 +311,21 @@ function Details({ n, onClose }: { n: TopoNode; onClose: () => void }) {
       n.cpu == null ? t("No data") : `${percent(n.cpu * 100)}${n.steal != null ? ` (${t("steal")} ${percent(n.steal * 100)})` : ""}`,
     ],
     [t("RAM"), n.memUsed != null && n.memTotal != null ? `${bytes(n.memUsed)} / ${bytes(n.memTotal)}` : t("No data")],
-    [t("Traffic"), speedLong(n.rxMbps, n.txMbps)],
+    [t("Traffic"), speedShort(n.rxMbps, n.txMbps)],
     [t("Packet loss"), n.packetLoss == null ? t("No data") : `${n.packetLoss}%${n.tcpRetrans != null ? `, TCP ${n.tcpRetrans}` : ""}`],
   ];
   if (n.role === "balancer") rows.push([t("Healthy exits"), String(n.healthyExits ?? 0)]);
   if (n.role === "exit") rows.push([t("IP block"), blockText(n.blocklist?.status)]);
-  rows.push([t("Node uptime"), n.uptime == null ? t("No data") : t("{n} s", { n: n.uptime })]);
+  rows.push([t("Node uptime"), n.uptime == null ? t("No data") : uptimeText(n.uptime)]);
   return (
     <div className="mt-4 rounded-lg border border-line bg-surface p-4">
-      <div className="mb-2 flex items-center justify-between gap-3">
+      <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="m-0 text-lg">{n.name}</h2>
         <button type="button" className="text-sm text-muted" onClick={onClose}>
           {t("Hide details")}
         </button>
       </div>
-      <dl className="grid max-w-xl grid-cols-2 gap-2">
-        {rows.map(([k, v]) => (
-          <div key={k} className="contents">
-            <dt className="text-muted">{k}</dt>
-            <dd className="m-0">{v}</dd>
-          </div>
-        ))}
-      </dl>
+      <PropGrid rows={rows} />
       {n.role === "exit" ? <Hosting n={n} /> : null}
       {n.role === "exit" ? (
         <Link to="/admin" search={{ tab: "users", server: n.id }} className={cn(buttonVariants(), "mt-4 inline-flex")}>
@@ -339,27 +345,22 @@ function Hosting({ n }: { n: TopoNode }) {
       {!h ? (
         <p className="text-muted">{t("No hosting data")}</p>
       ) : (
-        <dl className="grid max-w-xl grid-cols-2 gap-2">
-          <dt className="text-muted">{t("Datacenter location")}</dt>
-          <dd className="m-0">{h.location ?? t("No data")}</dd>
-          <dt className="text-muted">{t("Payment date")}</dt>
-          <dd className="m-0">{h.dueDate ? t("{date}, {n} days left", { date: h.dueDate, n: h.daysRemaining ?? 0 }) : t("No data")}</dd>
-          <dt className="text-muted">{t("Traffic quota")}</dt>
-          <dd className={cn("m-0", h.overQuota && "text-danger")}>{quotaText(h.trafficUsedTb, h.trafficLimitTb) ?? t("No data")}</dd>
-          <dt className="text-muted">{t("Port limit and shaper")}</dt>
-          <dd className="m-0">
-            {h.portMbps == null ? t("No data") : t("{n} Mbit/s", { n: h.portMbps })}
-            {h.shaperActive == null ? "" : h.shaperActive ? `, ${t("shaper on")}` : `, ${t("shaper off")}`}
-          </dd>
-          <dt className="text-muted">{t("Rental status")}</dt>
-          <dd className="m-0">
-            {h.rentalStatus ?? t("No data")}
-            {h.suspendReason ? ` (${h.suspendReason})` : ""}
-            {h.monthlyTariff ? `, ${h.monthlyTariff}` : ""}
-            {h.hourlyRate ? `, ${h.hourlyRate}` : ""}
-            {h.credit ? `, ${t("credit")} ${h.credit}` : ""}
-          </dd>
-        </dl>
+        <PropGrid
+          rows={[
+            [t("Datacenter location"), h.location ?? t("No data")],
+            [t("Payment date"), h.dueDate ? t("{date}, {n} days left", { date: h.dueDate, n: h.daysRemaining ?? 0 }) : t("No data")],
+            [t("Traffic quota"), quotaText(h.trafficUsedTb, h.trafficLimitTb) ?? t("No data")],
+            [
+              t("Port limit and shaper"),
+              `${h.portMbps == null ? t("No data") : t("{n} Mbit/s", { n: h.portMbps })}${h.shaperActive == null ? "" : h.shaperActive ? `, ${t("shaper on")}` : `, ${t("shaper off")}`}`,
+            ],
+            [
+              t("Rental status"),
+              `${h.rentalStatus ?? t("No data")}${h.suspendReason ? ` (${h.suspendReason})` : ""}${h.monthlyTariff ? `, ${h.monthlyTariff}` : ""}${h.hourlyRate ? `, ${h.hourlyRate}` : ""}${h.credit ? `, ${t("credit")} ${h.credit}` : ""}`,
+            ],
+          ]}
+          danger={h.overQuota ? t("Traffic quota") : undefined}
+        />
       )}
     </div>
   );
@@ -367,7 +368,12 @@ function Hosting({ n }: { n: TopoNode }) {
 
 function Timeline({ d, onPick }: { d: Topology; onPick: (i: Incident) => void }) {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
   const marks = timelineMarks(d.now);
+  const pick = (i: Incident) => {
+    setOpen(true);
+    onPick(i);
+  };
   return (
     <section className="mt-8">
       <h2 className="mb-3 text-lg">{t("Incident timeline for 24 hours")}</h2>
@@ -387,29 +393,36 @@ function Timeline({ d, onPick }: { d: Topology; onPick: (i: Incident) => void })
               aria-label={`${hourLabel(Date.parse(i.ts))} ${i.message}`}
               className={cn("absolute top-1.5 h-3 w-3 -translate-x-1/2 rounded-full", i.level === "danger" ? "bg-danger" : "bg-warn")}
               style={{ left: `${incidentPct(i.ts, d.now)}%` }}
-              onClick={() => onPick(i)}
+              onClick={() => pick(i)}
             />
           ))}
         </div>
         {d.incidents.length === 0 ? (
           <p className="m-0 text-muted">{t("No incidents")}</p>
         ) : (
-          <ul className="m-0 list-none p-0">
-            {d.incidents.map((i) => (
-              <li key={i.id}>
-                <button
-                  type="button"
-                  aria-label={`${hourLabel(Date.parse(i.ts))} ${i.message}`}
-                  className="mb-1 flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-hover"
-                  onClick={() => onPick(i)}
-                >
-                  <span className="w-12 shrink-0 text-sm text-muted tnum">{hourLabel(Date.parse(i.ts))}</span>
-                  <span className={cn("h-2 w-2 shrink-0 rounded-full", i.level === "danger" ? "bg-danger" : "bg-warn")} />
-                  <span className="min-w-0 flex-1 truncate text-sm">{i.message}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <>
+            <button type="button" className="text-sm font-medium text-ink-heading" onClick={() => setOpen((v) => !v)}>
+              {open ? t("Hide incident list") : t("Show incident list ({n})", { n: d.incidents.length })}
+            </button>
+            {open ? (
+              <ul className="mb-0 mt-3 list-none p-0">
+                {d.incidents.map((i) => (
+                  <li key={i.id}>
+                    <button
+                      type="button"
+                      aria-label={`${hourLabel(Date.parse(i.ts))} ${i.message}`}
+                      className="mb-1 flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-hover"
+                      onClick={() => pick(i)}
+                    >
+                      <span className="w-12 shrink-0 text-sm text-muted tnum">{hourLabel(Date.parse(i.ts))}</span>
+                      <span className={cn("h-2 w-2 shrink-0 rounded-full", i.level === "danger" ? "bg-danger" : "bg-warn")} />
+                      <span className="min-w-0 flex-1 truncate text-sm">{i.message}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
         )}
         <p className="mb-0 mt-3 text-sm text-muted">{t("Click an incident to highlight the node.")}</p>
       </div>
