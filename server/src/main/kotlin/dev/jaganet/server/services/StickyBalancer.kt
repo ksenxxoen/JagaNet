@@ -392,8 +392,9 @@ object StickyBalancer {
     }
 
     internal fun probesAllFailed(exit: ExitSnapshot, now: Instant): Boolean {
-        if (!probesRecent(exit, now) || exit.sampleCount <= 0) return false
-        return exit.probeFailCount >= exit.sampleCount || (exit.probeFailRate ?: 0.0) >= 1.0
+        if (!probesRecent(exit, now)) return false
+        if (exit.probeFailCount > 0 && exit.sampleCount == 0) return true
+        return exit.sampleCount > 0 && (exit.probeFailCount >= exit.sampleCount || (exit.probeFailRate ?: 0.0) >= 1.0)
     }
 
     internal fun instantDead(cfg: StickyBalancerConfig, exit: ExitSnapshot, now: Instant): Boolean {

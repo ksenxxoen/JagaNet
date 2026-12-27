@@ -257,7 +257,13 @@ class StickyBalancerService(private val ctx: Ctx) {
         val bwHost = listOfNotNull(serverReport?.rxBps, serverReport?.txBps, bwMetrics).maxOrNull()
         val bwExit = hop?.exitBytes?.let { bytesToBps(it) }
         val bandwidth = listOfNotNull(bwHost, bwExit).maxOrNull()
-        val failRate = hop?.let { s -> if (s.sampleCount > 0) s.probeFailCount.toDouble() / s.sampleCount.toDouble() else null }
+        val failRate = hop?.let { s ->
+            when {
+                s.sampleCount > 0 -> s.probeFailCount.toDouble() / s.sampleCount.toDouble()
+                s.probeFailCount > 0 -> 1.0
+                else -> null
+            }
+        }
         val last = matched?.instantOrNull("last_report_at")
         return ExitSnapshot(
             id = tag,

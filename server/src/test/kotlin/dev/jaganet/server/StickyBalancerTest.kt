@@ -241,6 +241,27 @@ class StickyBalancerTest {
         assertEquals(0, counts(twice.assignments)["exit-a"] ?: 0)
     }
 
+    @Test fun `zero successful probes with failed probes fail over after two ticks`() {
+        val users = users(12)
+        val healthy = listOf(exit("exit-a"), exit("exit-b"), exit("exit-c"))
+        val first = tick(t0, users, healthy)
+        fun unreachable(now: Instant) = listOf(
+            exit("exit-a", now = now, samples = 0, fails = 3, fail = 1.0, probeAt = now).copy(p90Ms = null),
+            exit("exit-b", now = now),
+            exit("exit-c", now = now),
+        )
+        val once = tick(t0.plus(Duration.ofMinutes(1)), users, unreachable(t0.plus(Duration.ofMinutes(1))), first.assignments, first.runtime)
+        assertEquals(ExitHealth.HEALTHY, once.runtime["exit-a"]!!.health)
+        assertTrue(once.events.none { it.kind == StickyBalancer.FAILOVER })
+        assertTrue(StickyBalancer.probesAllFailed(unreachable(t0.plus(Duration.ofMinutes(1))).first(), t0.plus(Duration.ofMinutes(1))))
+        val twice = tick(t0.plus(Duration.ofMinutes(2)), users, unreachable(t0.plus(Duration.ofMinutes(2))), once.assignments, once.runtime)
+        assertEquals(ExitHealth.DEAD, twice.runtime["exit-a"]!!.health)
+        assertEquals(0, counts(twice.assignments)["exit-a"] ?: 0)
+        assertEquals(12, twice.assignments.size)
+        assertTrue(twice.events.any { it.kind == StickyBalancer.FAILOVER })
+        assertTrue(twice.assignments.values.all { it.exitId != "exit-a" && it.moveReason == StickyBalancer.FAILOVER || first.assignments[it.userUuid]?.exitId != "exit-a" })
+    }
+
     @Test fun `gentle rebalance returns users to recovered healthy exits`() {
         val users = users(250)
         val exits = listOf(exit("exit-a"), exit("exit-b"), exit("exit-c"))
