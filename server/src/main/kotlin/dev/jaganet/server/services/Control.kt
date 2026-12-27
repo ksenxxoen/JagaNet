@@ -202,19 +202,8 @@ class Control(
 
     /** Users with a tunnel or replica seen on [server] in the last few minutes, plus cascade users assigned to that exit. */
     private fun activeOn(sql: Sql, server: String, now: Instant): Set<String> {
-        val since = now.minus(ONLINE)
         val ids = siblingServers(sql, server)
-        val marks = ids.joinToString(",") { "?" }
-        val direct = sql.query(
-            """SELECT DISTINCT d.user_id AS id FROM devices d
-                 JOIN tunnels t ON t.device_id = d.id
-                WHERE d.removed_at IS NULL AND (
-                  (t.server_id IN ($marks) AND t.last_seen_at > ?)
-                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = t.device_id AND r.server_id IN ($marks) AND r.last_seen_at > ?)
-                )""",
-            *(ids + since + ids + since).toTypedArray(),
-        ).map { it.str("id") }.toSet()
-        return direct + ExitPresence.loadContext(sql, now).onlineUserIds(server)
+        return ExitPresence.onlineUsersOn(sql, ids, now) + ExitPresence.loadContext(sql, now).onlineUserIds(server)
     }
 
     /** Entry profiles on one physical host count as one balancer, so a user filter covers every profile. */

@@ -24,6 +24,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -739,6 +740,82 @@ class NetworkTopologyTest {
         assertTrue((card.online ?: 0) > 1)
         assertEquals(card.online, listed.total)
         assertEquals(listed.total, listed.users.size)
+    }
+
+    @Test fun `entry balancer online count includes replica sessions and matches the user list`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val owner = signIn("owner@test.dev")
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, host: String): Pair<String, String> {
+            val res = services.nodes.create(
+                NodeReq(name, "City", "ZZ", maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val sharedHost = "entry-shared.example.test"
+        val (entryA, tokenA) = vless("entry-a", "entry", "203.0.113.50", sharedHost)
+        val (entryB, tokenB) = vless("entry-b", "entry", "203.0.113.50", sharedHost)
+        val (exitId, exitToken) = vless("exit-online", "exit", "203.0.113.90", "exit-online.example.test")
+        val users = (1..3).map { signIn("replica$it@example.com") }
+        services.vlessKeys.sync()
+        val tag = XrayBalancer.PREFIX + exitId
+        services.nodes.report(
+            tokenA,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = listOf(tag), exits = listOf(tag), selector = listOf(tag)),
+                latency = NodeLatencyReport(
+                    legs = listOf(NodeLatencyLeg("entry_to_exit", tag, p50Ms = 20.0, sampleCount = 8)),
+                    host = NodeLatencyHost(balancerExits = mapOf(tag to 40_000L)),
+                ),
+            ),
+        )
+        services.nodes.report(tokenB, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.nodes.report(exitToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.sticky.tick()
+        ctx.db.run { sql ->
+            sql.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            // One user is online only through a replica on the second entry profile of the same host.
+            val device = sql.one(
+                "SELECT d.id FROM devices d JOIN users u ON u.id = d.user_id WHERE u.email=?",
+                "replica3@example.com",
+            )!!.str("id")
+            sql.exec("UPDATE tunnels SET server_id=?, last_seen_at=? WHERE device_id=?::uuid", exitId, clock.minus(Duration.ofMinutes(10)), device)
+            sql.exec(
+                """INSERT INTO vless_replicas (device_id, server_id, peer_key, last_seen_at)
+                   SELECT device_id, ?, peer_key, ? FROM tunnels WHERE device_id=?::uuid
+                   ON CONFLICT (device_id, server_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at""",
+                entryB, clock, device,
+            )
+            sql.exec("UPDATE vless_replicas SET last_seen_at=? WHERE device_id=?::uuid AND server_id=?", clock, device, entryB)
+            sql.exec(
+                """INSERT INTO vless_replicas (device_id, server_id, peer_key, last_seen_at)
+                   SELECT device_id, ?, peer_key, ? FROM tunnels WHERE device_id=?::uuid
+                   ON CONFLICT (device_id, server_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at""",
+                entryA, clock, device,
+            )
+            sql.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id IN (?, ?)", clock, entryA, entryB)
+        }
+        val g = topology(owner.session.token)
+        val clients = g.nodes.single { it.role == "clients" }
+        val balancer = g.nodes.single { it.role == "balancer" }
+        val listed = Protocols.json.decodeFromString(
+            CtlUsersRes.serializer(),
+            b.createClient {}.get("/v1/admin/users?server=${balancer.filterServerId ?: balancer.id}") {
+                header("Authorization", "Bearer ${owner.session.token}")
+            }.bodyAsText(),
+        )
+        assertTrue((clients.online ?: 0) >= 3)
+        assertEquals(clients.online, balancer.online)
+        assertEquals(balancer.online, listed.total)
+        assertEquals(listed.total, listed.users.size)
+        assertTrue(listed.users.any { it.email == "replica3@example.com" })
+        assertTrue(users.isNotEmpty())
+        assertTrue(entryA.isNotBlank() && entryB.isNotBlank())
     }
 
     @Test fun `preloaded exit context matches direct lookups for ip and short code exits`() = harness(mapOf("VLESS_BALANCER" to "1")) {

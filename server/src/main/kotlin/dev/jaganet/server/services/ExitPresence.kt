@@ -126,6 +126,35 @@ object ExitPresence {
 
     fun onlineUserIds(sql: Sql, key: String, now: Instant): Set<String> = loadContext(sql, now).onlineUserIds(key)
 
+    /** Distinct users seen on any of [serverIds] through a primary tunnel or a replica. */
+    fun onlineUsersOn(sql: Sql, serverIds: Collection<String>, now: Instant): Set<String> {
+        val ids = serverIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return emptySet()
+        val since = now.minus(ONLINE)
+        val marks = ids.joinToString(",") { "?" }
+        return sql.query(
+            """SELECT DISTINCT d.user_id AS id FROM devices d
+                WHERE d.removed_at IS NULL AND (
+                  EXISTS (SELECT 1 FROM tunnels t WHERE t.device_id = d.id AND t.server_id IN ($marks) AND t.last_seen_at > ?)
+                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = d.id AND r.server_id IN ($marks) AND r.last_seen_at > ?)
+                )""",
+            *(ids + since + ids + since).toTypedArray(),
+        ).map { it.str("id") }.toSet()
+    }
+
+    /** Distinct users with a recent primary tunnel or replica on any node. */
+    fun onlineUsersAnywhere(sql: Sql, now: Instant): Int {
+        val since = now.minus(ONLINE)
+        return sql.one(
+            """SELECT count(DISTINCT d.user_id)::int AS n FROM devices d
+                WHERE d.removed_at IS NULL AND (
+                  EXISTS (SELECT 1 FROM tunnels t WHERE t.device_id = d.id AND t.last_seen_at > ?)
+                  OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = d.id AND r.last_seen_at > ?)
+                )""",
+            since, since,
+        )!!.int("n")
+    }
+
     fun serverIdForTag(sql: Sql, tag: String): String? = loadContext(sql, Instant.EPOCH).serverIdForTag(tag)
 
     internal fun matchServerRow(key: String, servers: List<Row>): Row? {

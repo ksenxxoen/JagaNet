@@ -125,12 +125,7 @@ class NetworkTopology(
         val protocols = ctx.db.run { sql -> sql.query("SELECT id, protocols FROM servers").associate { it.str("id") to it.json("protocols") } }
         val sshHosts = sshHosts()
         val samples = latencyWindow(now)
-        val connected = ctx.db.run { sql ->
-            sql.one(
-                "SELECT count(DISTINCT d.user_id)::int AS n FROM devices d JOIN tunnels t ON t.device_id = d.id WHERE t.last_seen_at > ?",
-                now.minus(Duration.ofMinutes(3)),
-            )!!.int("n")
-        }
+        val connected = ctx.db.run { sql -> ExitPresence.onlineUsersAnywhere(sql, now) }
         val byId = ov.servers.associateBy { it.id }
         val balancerOn = ctx.cfg.vlessBalancer
         val ipsById = list.associate { n ->
@@ -157,9 +152,12 @@ class NetworkTopology(
 
         val balancerNodes = groupsLive.map { g -> balancerNode(g, byId, reports, samples, pings) }
         val nameCount = balancerNodes.groupingBy { it.name }.eachCount()
+        val balancerOnline = ctx.db.run { sql ->
+            groupsLive.associate { g -> g.first().id to ExitPresence.onlineUsersOn(sql, g.map { it.id }, now).size }
+        }
         for ((g, node) in groupsLive.zip(balancerNodes)) {
             val label = if ((nameCount[node.name] ?: 0) > 1) "${node.name} (${firstLabel(hostOf(g.first()))})" else node.name
-            nodesOut += node.copy(name = label)
+            nodesOut += node.copy(name = label, online = balancerOnline[g.first().id] ?: 0, filterServerId = node.id)
         }
 
         val exitNodes = linkedMapOf<String, TopologyNode>()
