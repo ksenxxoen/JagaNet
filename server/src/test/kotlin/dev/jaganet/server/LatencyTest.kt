@@ -3,6 +3,7 @@ package dev.jaganet.server
 import dev.jaganet.api.NodeReq
 import dev.jaganet.api.Protocols
 import dev.jaganet.server.monitor.AlertSink
+import dev.jaganet.server.monitor.TelegramAlertSink
 import dev.jaganet.server.monitor.LatencyClassifier
 import dev.jaganet.server.monitor.LatencyMonitor
 import dev.jaganet.server.monitor.LatencySeriesRes
@@ -136,7 +137,7 @@ class LatencyTest {
 
     @Test fun `v5 samples are stored and a spike opens then resolves an incident`() = harness {
         val sent = mutableListOf<Pair<String, String>>()
-        val mon = LatencyMonitor(ctx, sinks = { listOf(AlertSink { s, t -> sent += s to t }) })
+        val mon = LatencyMonitor(ctx, sinks = { listOf(TelegramAlertSink { s, t -> sent += s to t }) })
         services.nodes.latency = mon
         val (id, token) = awgNode("Edge")
         minutes(token, 12, healthy())
@@ -148,36 +149,33 @@ class LatencyTest {
         assertEquals("client_isp", open.single().causeCode)
         assertEquals("open", open.single().status)
         assertTrue(open.single().peakP99Ms!! >= 400.0)
-        assertTrue(sent.any { it.first.contains("Задержка") && it.second.contains("клиент → вход") })
-        assertTrue(sent.none { it.first.contains("[Boop VPN]") || it.first.contains("BoopVPN") }, sent.joinToString { it.first })
-        assertTrue(sent.any { "CPU steal 0.3%" in it.second }, sent.joinToString { it.second })
-        assertTrue(sent.none { "0.34975" in it.second })
+        assertTrue(sent.isEmpty(), sent.joinToString { it.first })
         val alerts = ctx.db.run { it.query("SELECT key, resolved_at FROM monitor_alerts WHERE key LIKE 'latency:%'") }
         assertEquals(1, alerts.size)
         assertNull(alerts.single()["resolved_at"])
+        assertTrue(ctx.db.run { it.one("SELECT count(*)::int AS n FROM node_latency_samples WHERE node_id=?", id)!!.int("n") } > 0)
 
         minutes(token, 2, healthy())
         val resolved = mon.incidents(id, "resolved")
         assertEquals(1, resolved.size)
         assertNotNull(resolved.single().resolvedAt)
-        assertTrue(sent.any { it.first.contains("снята") && it.second.contains("Длительность") })
+        assertTrue(sent.isEmpty(), sent.joinToString { it.first })
         val closed = ctx.db.run { it.one("SELECT resolved_at FROM monitor_alerts WHERE key LIKE 'latency:%'") }
         assertNotNull(closed!!["resolved_at"])
     }
 
-    @Test fun `alert cooldown suppresses a second open notice`() = harness {
+    @Test fun `latency incidents stay in the database without outbound alert delivery`() = harness {
         val sent = mutableListOf<String>()
-        val mon = LatencyMonitor(ctx, sinks = { listOf(AlertSink { s, _ -> sent += s }) })
+        val mon = LatencyMonitor(ctx, sinks = { listOf(TelegramAlertSink { s, _ -> sent += s }) })
         services.nodes.latency = mon
-        val (_, token) = awgNode("Edge")
+        val (id, token) = awgNode("Edge")
         minutes(token, 12, healthy())
         minutes(token, 2, spike("client_to_entry"))
-        val first = sent.count { it.contains("Задержка:") }
+        assertEquals(1, mon.incidents(id, "open").size)
+        assertEquals(1, ctx.db.run { it.one("SELECT count(*)::int AS n FROM monitor_alerts WHERE key LIKE 'latency:%' AND resolved_at IS NULL")!!.int("n") })
         minutes(token, 2, healthy())
-        minutes(token, 12, healthy())
-        minutes(token, 2, spike("client_to_entry"))
-        val second = sent.count { it.contains("Задержка:") }
-        assertEquals(first, second, "cooldown keeps the second open from notifying again")
+        assertEquals(1, mon.incidents(id, "resolved").size)
+        assertTrue(sent.isEmpty(), sent.joinToString())
     }
 
     @Test fun `admin latency endpoints and overview card`() = harness {

@@ -186,6 +186,7 @@ class StickyBalancerService(private val ctx: Ctx) {
     private fun load(sql: Sql, entryId: String, now: Instant): Loaded? {
         val entry = sql.one("SELECT * FROM servers WHERE id=?", entryId) ?: return null
         if (entry.strOrNull("cascade_role") != CASCADE_ENTRY) return null
+        // Activity tier uses the entry session last_seen_at for the same peer_key as the assignment.
         val users = sql.query(
             """SELECT DISTINCT ON (peer_key) peer_key, seen FROM (
                  SELECT t.peer_key, t.last_seen_at AS seen FROM tunnels t
@@ -240,13 +241,15 @@ class StickyBalancerService(private val ctx: Ctx) {
 
     private fun snapshotOf(sql: Sql, entry: Row, tag: String, servers: List<Row>, now: Instant, assigned: Int): ExitSnapshot {
         val matched = matchServer(tag, servers) ?: ExitPresence.serverIdForTag(sql, tag)?.let { id -> servers.firstOrNull { it.str("id") == id } }
-        val hop = latestHop(sql, entry.str("id"), tag)
+        val hop = latestHop(sql, entry.str("id"), tag, now)
         val serverReport = matched?.let { storedReport(it) }
-        val metrics = matched?.let { sql.one("SELECT cpu, rx_bps, tx_bps FROM node_metrics WHERE server_id=? ORDER BY ts DESC LIMIT 1", it.str("id")) }
+        val metrics = matched?.let {
+            sql.one("SELECT cpu, rx_bps, tx_bps FROM node_metrics WHERE server_id=? AND ts > ? ORDER BY ts DESC LIMIT 1", it.str("id"), now.minus(Duration.ofMinutes(5)))
+        }
         val cpu = serverReport?.system?.cpu ?: (metrics?.get("cpu") as Number?)?.toDouble()
         // Health uses the exit node's own steal, retransmits and interface rate.
         // Entry hop samples carry the entry host metrics and must not mark every exit degraded.
-        val steal = stealPercent(serverReport?.system?.steal, exitStealPct(sql, matched?.str("id")))
+        val steal = stealPercent(serverReport?.system?.steal, exitStealPct(sql, matched?.str("id"), now))
         val bwMetrics = listOfNotNull(
             (metrics?.get("rx_bps") as Number?)?.toLong(),
             (metrics?.get("tx_bps") as Number?)?.toLong(),
@@ -270,7 +273,7 @@ class StickyBalancerService(private val ctx: Ctx) {
             probeFailRate = failRate,
             sampleCount = hop?.sampleCount ?: 0,
             probeFailCount = hop?.probeFailCount ?: 0,
-            retransPct = exitRetransPct(sql, matched?.str("id")),
+            retransPct = exitRetransPct(sql, matched?.str("id"), now),
             bandwidthBps = bandwidth,
             assignedUsers = assigned,
             serverId = matched?.str("id"),
@@ -289,38 +292,39 @@ class StickyBalancerService(private val ctx: Ctx) {
         val exitBytes: Long?,
     )
 
-    private fun latestHop(sql: Sql, entryId: String, tag: String): Hop? {
+    private fun latestHop(sql: Sql, entryId: String, tag: String, now: Instant): Hop? {
+        val since = now.minus(Duration.ofMinutes(5))
         val r = sql.one(
             """SELECT ts, p90_ms, sample_count, probe_fail_count, retrans_pct, cpu_steal_pct, bps_rx, bps_tx, meta_json, target
                FROM node_latency_samples
-               WHERE node_id=? AND leg='entry_to_exit' AND (target=? OR target LIKE ?)
+               WHERE node_id=? AND leg='entry_to_exit' AND (target=? OR target LIKE ?) AND ts > ?
                ORDER BY ts DESC LIMIT 1""",
-            entryId, tag, "%$tag%",
-        ) ?: return latestHostOnly(sql, entryId, tag)
+            entryId, tag, "%$tag%", since,
+        ) ?: return latestHostOnly(sql, entryId, tag, now)
         return hopOf(r, tag)
     }
 
-    private fun latestHostOnly(sql: Sql, entryId: String, tag: String): Hop? {
+    private fun latestHostOnly(sql: Sql, entryId: String, tag: String, now: Instant): Hop? {
         val r = sql.one(
-            "SELECT ts, meta_json FROM node_latency_samples WHERE node_id=? ORDER BY ts DESC LIMIT 1",
-            entryId,
+            "SELECT ts, meta_json FROM node_latency_samples WHERE node_id=? AND ts > ? ORDER BY ts DESC LIMIT 1",
+            entryId, now.minus(Duration.ofMinutes(5)),
         ) ?: return null
         return hopOf(r, tag).copy(p90 = null, sampleCount = 0, probeFailCount = 0, retrans = null, stealPct = null, bpsRx = null, bpsTx = null)
     }
 
-    private fun exitStealPct(sql: Sql, serverId: String?): Double? {
+    private fun exitStealPct(sql: Sql, serverId: String?, now: Instant): Double? {
         if (serverId == null) return null
         return sql.one(
-            "SELECT cpu_steal_pct FROM node_latency_samples WHERE node_id=? AND cpu_steal_pct IS NOT NULL ORDER BY ts DESC LIMIT 1",
-            serverId,
+            "SELECT cpu_steal_pct FROM node_latency_samples WHERE node_id=? AND cpu_steal_pct IS NOT NULL AND ts > ? ORDER BY ts DESC LIMIT 1",
+            serverId, now.minus(Duration.ofMinutes(5)),
         )?.let { (it["cpu_steal_pct"] as Number?)?.toDouble() }
     }
 
-    private fun exitRetransPct(sql: Sql, serverId: String?): Double? {
+    private fun exitRetransPct(sql: Sql, serverId: String?, now: Instant): Double? {
         if (serverId == null) return null
         return sql.one(
-            "SELECT retrans_pct FROM node_latency_samples WHERE node_id=? AND retrans_pct IS NOT NULL ORDER BY ts DESC LIMIT 1",
-            serverId,
+            "SELECT retrans_pct FROM node_latency_samples WHERE node_id=? AND retrans_pct IS NOT NULL AND ts > ? ORDER BY ts DESC LIMIT 1",
+            serverId, now.minus(Duration.ofMinutes(5)),
         )?.let { (it["retrans_pct"] as Number?)?.toDouble() }
     }
 

@@ -86,6 +86,8 @@ data class ExitSnapshot(
     val assignedUsers: Int = 0,
     /** Timestamp of the latest entry_to_exit probe sample for this exit. */
     val probeAt: Instant? = null,
+    val onlineUsers: Int = 0,
+    val activeUsers: Int = 0,
 )
 
 data class ExitRuntime(
@@ -149,10 +151,22 @@ object StickyBalancer {
     fun tick(cfg: StickyBalancerConfig, input: StickyTickInput): StickyTickResult {
         val now = input.now
         val counts = input.exits.associate { it.id to 0 }.toMutableMap()
+        val onlineCounts = input.exits.associate { it.id to 0 }.toMutableMap()
+        val activeCounts = input.exits.associate { it.id to 0 }.toMutableMap()
         val liveUsers = input.users.associateBy { it.uuid }
         val kept = input.assignments.filterKeys { it in liveUsers }.toMutableMap()
         val removed = input.assignments.size - kept.size
-        kept.values.forEach { counts[it.exitId] = (counts[it.exitId] ?: 0) + 1 }
+        fun tierOf(uuid: String) = activityTier(liveUsers[uuid], now)
+        fun recount() {
+            counts.keys.forEach { counts[it] = 0; onlineCounts[it] = 0; activeCounts[it] = 0 }
+            for (a in kept.values) {
+                counts[a.exitId] = (counts[a.exitId] ?: 0) + 1
+                val tier = tierOf(a.userUuid)
+                if (tier >= ONLINE) onlineCounts[a.exitId] = (onlineCounts[a.exitId] ?: 0) + 1
+                if (tier >= ACTIVE) activeCounts[a.exitId] = (activeCounts[a.exitId] ?: 0) + 1
+            }
+        }
+        recount()
 
         val runtime = linkedMapOf<String, ExitRuntime>()
         for (exit in input.exits) {
@@ -170,7 +184,8 @@ object StickyBalancer {
         fun refreshScore(id: String) {
             val exit = byId[id] ?: return
             val prev = runtime[id] ?: return
-            runtime[id] = prev.copy(score = loadScore(cfg, exit.copy(assignedUsers = counts[id] ?: 0), input.exits.size, liveUsers.size))
+            val weighted = weightedLoad(counts[id] ?: 0, onlineCounts[id] ?: 0, activeCounts[id] ?: 0)
+            runtime[id] = prev.copy(score = loadScore(cfg, exit.copy(assignedUsers = weighted), input.exits.size, max(1, liveUsers.size)))
         }
         input.exits.forEach { refreshScore(it.id) }
 
@@ -190,8 +205,7 @@ object StickyBalancer {
             val tag = exit?.outboundTag ?: exitId
             val assignedAt = previous?.assignedAt ?: now
             kept[uuid] = StickyAssignment(uuid, exitId, tag, assignedAt, now, reason, exit?.serverId)
-            if (previous != null) counts[previous.exitId] = ((counts[previous.exitId] ?: 1) - 1).coerceAtLeast(0)
-            counts[exitId] = (counts[exitId] ?: 0) + 1
+            recount()
             if (previous != null) refreshScore(previous.exitId)
             refreshScore(exitId)
         }
@@ -223,7 +237,7 @@ object StickyBalancer {
         }
         if (placed > 0) events += BalancerTickEvent(INITIAL, null, placed, "assigned $placed new users")
 
-        // Degraded exits: step drain after the per-exit cooldown, idle users first.
+        // Degraded exits: step drain after the per-exit cooldown. Online users move first so the drain sheds real load.
         for (exit in input.exits.filter { healthOf(it.id) == ExitHealth.DEGRADED }) {
             val prev = runtime[exit.id] ?: continue
             val cooled = prev.lastDrainAt == null || Duration.between(prev.lastDrainAt, now).seconds >= cfg.drainCooldownSeconds
@@ -236,7 +250,8 @@ object StickyBalancer {
             if (movable.isEmpty()) continue
             val batch = max(1, ceil(movable.size * cfg.drainFraction).toInt()).coerceAtMost(movable.size)
             val ordered = movable.sortedWith(
-                compareBy<StickyAssignment> { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }
+                compareByDescending<StickyAssignment> { tierOf(it.userUuid) }
+                    .thenByDescending { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }
                     .thenBy { it.userUuid },
             )
             var n = 0
@@ -253,7 +268,7 @@ object StickyBalancer {
             }
         }
 
-        rebalance(cfg, input, kept, counts, runtime, events, now, liveUsers, ::place, ::healthOf).also { moved += it }
+        rebalance(cfg, input, kept, counts, onlineCounts, activeCounts, runtime, events, now, liveUsers, ::place, ::healthOf, ::tierOf).also { moved += it }
 
         if (removed > 0) events += BalancerTickEvent("cleanup", null, removed, "removed $removed inactive users")
         return StickyTickResult(kept, runtime, events, moved, removed)
@@ -264,54 +279,104 @@ object StickyBalancer {
         input: StickyTickInput,
         kept: MutableMap<String, StickyAssignment>,
         counts: MutableMap<String, Int>,
+        onlineCounts: MutableMap<String, Int>,
+        activeCounts: MutableMap<String, Int>,
         runtime: MutableMap<String, ExitRuntime>,
         events: MutableList<BalancerTickEvent>,
         now: Instant,
         liveUsers: Map<String, UserOnEntry>,
         place: (String, String, String, StickyAssignment?) -> Unit,
         healthOf: (String) -> ExitHealth,
+        tierOf: (String) -> Int,
     ): Int {
         val healthy = input.exits.filter { healthOf(it.id) == ExitHealth.HEALTHY }
         if (healthy.size < 2 || kept.isEmpty()) return 0
-        val fair = kept.size.toDouble() / healthy.size
-        val over = input.exits.filter { (counts[it.id] ?: 0) > fair * 1.25 }
-            .maxByOrNull { counts[it.id] ?: 0 }
-        val underSevere = healthy.filter { (counts[it.id] ?: 0) < fair * 0.60 }
-            .minByOrNull { counts[it.id] ?: 0 }
-        val started = kept.values.any { it.moveReason == REBALANCE }
-        val under = underSevere ?: healthy.filter { (counts[it.id] ?: 0) + 1 < fair }.minByOrNull { counts[it.id] ?: 0 }
-        val source = over ?: input.exits.filter { (counts[it.id] ?: 0) > fair + 1 }.maxByOrNull { counts[it.id] ?: 0 }
-        if (under == null || source == null) return 0
-        val overCount = counts[source.id] ?: 0
-        val underCount = counts[under.id] ?: 0
-        if (overCount - underCount < 5) return 0
-        if (!started && (underSevere == null || over == null)) return 0
-        val prev = runtime[source.id] ?: ExitRuntime()
+        val totalOnline = onlineCounts.values.sum()
+        val totalActive = activeCounts.values.sum()
+        val activePlan = when {
+            totalOnline >= 6 -> skewPlan(healthy, input.exits, onlineCounts, minDiff = 3)
+            totalActive >= 6 -> skewPlan(healthy, input.exits, activeCounts, minDiff = 3)
+            else -> null
+        }
+        val plan = activePlan ?: skewPlan(healthy, input.exits, counts, minDiff = 5, started = kept.values.any { it.moveReason == REBALANCE })
+            ?: return 0
+        val tierFloor = when {
+            activePlan != null && totalOnline >= 6 -> ONLINE
+            activePlan != null -> ACTIVE
+            else -> IDLE
+        }
+        val sourceCounts = if (activePlan != null && totalOnline >= 6) onlineCounts else if (activePlan != null) activeCounts else counts
+        val prev = runtime[plan.source] ?: ExitRuntime()
         val cooled = prev.lastDrainAt == null || Duration.between(prev.lastDrainAt, now).seconds >= cfg.drainCooldownSeconds
         if (!cooled) return 0
+        val fair = healthy.sumOf { sourceCounts[it.id] ?: 0 }.toDouble() / healthy.size
+        val overCount = sourceCounts[plan.source] ?: 0
+        val underCount = sourceCounts[plan.under] ?: 0
         val excess = overCount - fair
         val room = fair - underCount
         val batchCap = max(1, ceil(excess * cfg.drainFraction).toInt())
         val limit = min(batchCap.toDouble(), min(overCount - fair, room)).toInt()
         if (limit <= 0) return 0
-        val movable = kept.values.filter { it.exitId == source.id }.filter { a ->
-            a.moveReason == INITIAL || Duration.between(a.lastMovedAt, now).seconds >= cfg.userCooldownSeconds
+        val movable = kept.values.filter { it.exitId == plan.source }.filter { a ->
+            tierOf(a.userUuid) >= tierFloor &&
+                (a.moveReason == INITIAL || Duration.between(a.lastMovedAt, now).seconds >= cfg.userCooldownSeconds)
         }.sortedWith(
-            compareBy<StickyAssignment> { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }.thenBy { it.userUuid },
+            compareByDescending<StickyAssignment> { tierOf(it.userUuid) }
+                .thenByDescending { liveUsers[it.userUuid]?.lastActivityAt ?: Instant.EPOCH }
+                .thenBy { it.userUuid },
         )
         var n = 0
         for (a in movable) {
             if (n >= limit) break
-            if ((counts[source.id] ?: 0) <= fair) break
-            if ((counts[under.id] ?: 0) >= fair) break
-            place(a.userUuid, under.id, REBALANCE, a)
+            if ((sourceCounts[plan.source] ?: 0) <= fair) break
+            if ((sourceCounts[plan.under] ?: 0) >= fair) break
+            place(a.userUuid, plan.under, REBALANCE, a)
             n++
         }
         if (n > 0) {
-            runtime[source.id] = (runtime[source.id] ?: prev).copy(lastDrainAt = now)
-            events += BalancerTickEvent(REBALANCE, source.id, n, "rebalanced $n users onto a healthy exit")
+            runtime[plan.source] = (runtime[plan.source] ?: prev).copy(lastDrainAt = now)
+            events += BalancerTickEvent(REBALANCE, plan.source, n, "rebalanced $n users onto a healthy exit")
         }
         return n
+    }
+
+    private data class SkewPlan(val source: String, val under: String)
+
+    private fun skewPlan(
+        healthy: List<ExitSnapshot>,
+        exits: List<ExitSnapshot>,
+        counts: Map<String, Int>,
+        minDiff: Int,
+        started: Boolean = true,
+    ): SkewPlan? {
+        if (healthy.isEmpty()) return null
+        val fair = healthy.sumOf { counts[it.id] ?: 0 }.toDouble() / healthy.size
+        if (fair <= 0.0) return null
+        val over = exits.filter { (counts[it.id] ?: 0) > fair * 1.25 }.maxByOrNull { counts[it.id] ?: 0 }
+        val underSevere = healthy.filter { (counts[it.id] ?: 0) < fair * 0.60 }.minByOrNull { counts[it.id] ?: 0 }
+        val under = underSevere ?: healthy.filter { (counts[it.id] ?: 0) + 1 < fair }.minByOrNull { counts[it.id] ?: 0 }
+        val source = over ?: exits.filter { (counts[it.id] ?: 0) > fair + 1 }.maxByOrNull { counts[it.id] ?: 0 }
+        if (under == null || source == null || under.id == source.id) return null
+        if ((counts[source.id] ?: 0) - (counts[under.id] ?: 0) < minDiff) return null
+        if (!started && (underSevere == null || over == null)) return null
+        return SkewPlan(source.id, under.id)
+    }
+
+    internal const val IDLE = 0
+    internal const val ACTIVE = 1
+    internal const val ONLINE = 2
+
+    internal fun activityTier(user: UserOnEntry?, now: Instant): Int {
+        val seen = user?.lastActivityAt ?: return IDLE
+        if (seen.isAfter(now.minus(Duration.ofMinutes(10)))) return ONLINE
+        if (seen.isAfter(now.minus(Duration.ofHours(24)))) return ACTIVE
+        return IDLE
+    }
+
+    internal fun weightedLoad(total: Int, online: Int, active: Int): Int {
+        val idle = (total - active).coerceAtLeast(0)
+        val recent = (active - online).coerceAtLeast(0)
+        return online * 4 + recent * 2 + idle
     }
 
     internal fun probesRecent(exit: ExitSnapshot, now: Instant): Boolean {

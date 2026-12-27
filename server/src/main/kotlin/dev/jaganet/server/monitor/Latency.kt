@@ -250,7 +250,8 @@ object LatencyClassifier {
 
 /**
  * Stores per-minute latency samples from agent version 5, opens and resolves incidents,
- * and sends alerts through the same sinks as the monitor.
+ * and records those incidents in the database and server logs. Latency incidents are not
+ * delivered to Telegram or other alert sinks.
  */
 class LatencyMonitor(
     private val ctx: Ctx,
@@ -426,16 +427,8 @@ class LatencyMonitor(
         if (prev != null && Duration.between(prev, now) < Duration.ofMinutes(cfg.alertCooldownMinutes.toLong())) return
         lastNotified[key] = now
         val name = nodeLabel(nodeId)
-        val text = buildString {
-            appendLine("Задержка на узле $name")
-            appendLine("Участок: ${legLabel(leg.leg)}${if (leg.target.isNotEmpty()) " (${leg.target})" else ""}")
-            appendLine("Пик p99 ${fmt(leg.p99Ms)} мс, p90 ${fmt(leg.p90Ms)} мс")
-            appendLine("Причина: ${cause.summary}")
-            append("Уверенность: ${confidenceRu(cause.confidence)}")
-            cause.evidence["retransPct"]?.toDoubleOrNull()?.let { append("\nРетрансмиты ${pct(it)}%") }
-            cause.evidence["cpuStealPct"]?.toDoubleOrNull()?.let { append("\nCPU steal ${pct(it)}%") }
-        }
-        notify("Задержка: $name", text)
+        log.warn("latency incident open: {} {} {}", name, leg.leg, cause.code)
+        deliverExceptTelegram("latency incident open: $name", "${leg.leg} ${cause.summary}")
         ctx.db.run { it.exec("UPDATE monitor_alerts SET last_notified_at=? WHERE key=? AND resolved_at IS NULL", now, key) }
     }
 
@@ -444,12 +437,15 @@ class LatencyMonitor(
         val name = nodeLabel(nodeId)
         val minutes = Duration.between(open.startedAt, now).toMinutes().coerceAtLeast(1)
         ctx.db.run { it.exec("UPDATE monitor_alerts SET resolved_at=? WHERE key=? AND resolved_at IS NULL", now, key) }
-        notify("Задержка снята: $name", "Участок ${legLabel(open.leg)} снова в норме. Длительность $minutes мин.\n${open.causeSummary ?: ""}".trim())
+        log.warn("latency incident resolved: {} {} after {} min", name, open.leg, minutes)
+        deliverExceptTelegram("latency incident resolved: $name", "${open.leg} ${minutes} min")
     }
 
-    private suspend fun notify(subject: String, text: String) {
-        log.warn("latency alert: $subject")
-        for (s in sinks()) runCatching { s.send(subject, text) }.onFailure { log.error("latency alert delivery failed", it) }
+    private suspend fun deliverExceptTelegram(subject: String, text: String) {
+        for (s in sinks()) {
+            if (s is TelegramAlertSink) continue
+            runCatching { s.send(subject, text) }.onFailure { log.error("latency alert delivery failed", it) }
+        }
     }
 
     private suspend fun nodeLabel(id: String) = ctx.db.run { sql ->

@@ -31,6 +31,7 @@ import dev.jaganet.server.services.Billing
 import dev.jaganet.server.services.Entitlements
 import dev.jaganet.server.services.EmailSender
 import dev.jaganet.server.monitor.AlertSink
+import dev.jaganet.server.monitor.TelegramAlertSink
 import dev.jaganet.server.monitor.LinuxProbe
 import dev.jaganet.server.monitor.Monitor
 import dev.jaganet.server.monitor.SystemProbe
@@ -135,7 +136,7 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     private fun alertSinks(): List<AlertSink> = buildList {
         val smtp = ctx.live.smtp
         if (smtp != null && ctx.live.alertEmails.isNotEmpty()) add(AlertSink { subj, text -> EmailSender(smtp).send(ctx.live.alertEmails, subj, text) })
-        bot?.let { b -> ctx.live.alertTelegramChats.forEach { chat -> add(AlertSink { subj, text -> b.sendText(chat, "$subj\n\n$text") }) } }
+        bot?.let { b -> ctx.live.alertTelegramChats.forEach { chat -> add(TelegramAlertSink { subj, text -> b.sendText(chat, "$subj\n\n$text") }) } }
     }
     val monitor = Monitor(
         ctx, probe,

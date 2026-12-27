@@ -261,6 +261,87 @@ class StickyBalancerTest {
         assertTrue(state.assignments.values.any { it.moveReason == StickyBalancer.REBALANCE } || vals.all { it in 80..90 })
     }
 
+    @Test fun `active user skew moves online users even when assignment totals look balanced`() {
+        val exits = listOf(exit("exit-a"), exit("exit-b"), exit("exit-c"))
+        val slots = buildList {
+            repeat(81) { add("exit-a" to false) }
+            repeat(42) { add("exit-b" to false) }
+            repeat(43) { add("exit-b" to true) }
+            repeat(82) { add("exit-c" to false) }
+            repeat(2) { add("exit-c" to true) }
+        }
+        var live = slots.mapIndexed { index, (_, online) ->
+            UserOnEntry(
+                "00000000-0000-4000-8000-%012d".format(index + 1),
+                if (online) t0 else t0.minus(Duration.ofDays(3)),
+            )
+        }
+        var assignments = slots.mapIndexed { index, (exitId, _) ->
+            val uuid = live[index].uuid
+            uuid to StickyAssignment(uuid, exitId, XrayBalancer.PREFIX + exitId, t0.minus(Duration.ofHours(2)), t0.minus(Duration.ofHours(2)), StickyBalancer.FAILOVER)
+        }.toMap()
+        var runtime = exits.associate { it.id to ExitRuntime(health = ExitHealth.HEALTHY) }
+        var now = t0
+        var movedOnline = 0
+        repeat(16) {
+            now = now.plus(Duration.ofMinutes(3))
+            live = live.map { u ->
+                val seen = u.lastActivityAt
+                if (seen != null && seen.isAfter(now.minus(Duration.ofMinutes(10)))) u.copy(lastActivityAt = now) else u
+            }
+            val snaps = exits.map { it.copy(probeAt = now, lastReportAt = now) }
+            val state = tick(now, live, snaps, assignments, runtime)
+            val moved = state.assignments.filter { (uuid, a) -> assignments[uuid]?.exitId != a.exitId }
+            assertTrue(moved.values.all { a -> StickyBalancer.activityTier(live.first { it.uuid == a.userUuid }, now) == StickyBalancer.ONLINE } || moved.isEmpty())
+            movedOnline += moved.size
+            assignments = state.assignments
+            runtime = state.runtime
+        }
+        fun onlineCounts(): List<Int> = listOf("exit-a", "exit-b", "exit-c").map { id ->
+            assignments.values.count { it.exitId == id && StickyBalancer.activityTier(live.first { u -> u.uuid == it.userUuid }, now) == StickyBalancer.ONLINE }
+        }
+        val online = onlineCounts()
+        assertTrue(movedOnline > 0)
+        assertEquals(45, online.sum())
+        assertTrue(online.all { it in 10..20 }, online.toString())
+    }
+
+    @Test fun `degraded drain moves online users before idle users`() {
+        val idleA = (1..8).map { UserOnEntry("00000000-0000-4000-8000-%012d".format(it), t0.minus(Duration.ofDays(2))) }
+        val onlineA = (9..16).map { UserOnEntry("00000000-0000-4000-8000-%012d".format(it), t0) }
+        val idleB = (17..24).map { UserOnEntry("00000000-0000-4000-8000-%012d".format(it), t0.minus(Duration.ofDays(2))) }
+        val onlineB = (25..32).map { UserOnEntry("00000000-0000-4000-8000-%012d".format(it), t0) }
+        val users = idleA + onlineA + idleB + onlineB
+        fun assign(list: List<UserOnEntry>, exitId: String) = list.associate { u ->
+            u.uuid to StickyAssignment(u.uuid, exitId, XrayBalancer.PREFIX + exitId, t0.minus(Duration.ofHours(1)), t0.minus(Duration.ofHours(1)), StickyBalancer.INITIAL)
+        }
+        val packed = assign(idleA + onlineA, "exit-a") + assign(idleB + onlineB, "exit-b")
+        val runtime = mapOf("exit-a" to ExitRuntime(health = ExitHealth.HEALTHY), "exit-b" to ExitRuntime(health = ExitHealth.HEALTHY))
+        val hot = listOf(exit("exit-a", now = t0.plus(Duration.ofMinutes(1)), cpu = 0.95), exit("exit-b", now = t0.plus(Duration.ofMinutes(1))))
+        var state = tick(t0.plus(Duration.ofMinutes(1)), users, hot, packed, runtime)
+        state = tick(t0.plus(Duration.ofMinutes(2)), users, hot.map { it.copy(probeAt = t0.plus(Duration.ofMinutes(2))) }, state.assignments, state.runtime)
+        assertEquals(ExitHealth.DEGRADED, state.runtime["exit-a"]!!.health)
+        val drained = state.assignments.values.filter { it.moveReason == StickyBalancer.DRAIN }
+        assertTrue(drained.isNotEmpty())
+        assertTrue(drained.all { a -> onlineA.any { it.uuid == a.userUuid } }, drained.map { it.userUuid }.toString())
+    }
+
+    @Test fun `a low score exit with clean metrics recovers after two clean ticks`() {
+        val users = users(8)
+        val healthy = listOf(exit("exit-a"), exit("exit-b"))
+        var state = tick(t0, users, healthy)
+        val hot = listOf(exit("exit-a", cpu = 0.95), exit("exit-b"))
+        state = tick(t0.plus(Duration.ofMinutes(1)), users, hot, state.assignments, state.runtime)
+        state = tick(t0.plus(Duration.ofMinutes(2)), users, hot, state.assignments, state.runtime)
+        assertEquals(ExitHealth.DEGRADED, state.runtime["exit-a"]!!.health)
+        val clean = listOf(exit("exit-a", cpu = 0.20, steal = 0.5, p90 = 20.0, fail = 0.0, retrans = 0.1, bw = 4_000_000L), exit("exit-b"))
+        state = tick(t0.plus(Duration.ofMinutes(3)), users, clean, state.assignments, state.runtime)
+        assertEquals(ExitHealth.DEGRADED, state.runtime["exit-a"]!!.health)
+        state = tick(t0.plus(Duration.ofMinutes(4)), users, clean, state.assignments, state.runtime)
+        assertEquals(ExitHealth.HEALTHY, state.runtime["exit-a"]!!.health)
+        assertTrue(state.runtime["exit-a"]!!.score < 0.40)
+    }
+
     @Test fun `health and load scoring ignore traffic quota fields`() {
         val names = ExitSnapshot::class.java.declaredFields.map { it.name.lowercase() }
         assertTrue(names.none { "quota" in it || "billing" in it || "monthly" in it })

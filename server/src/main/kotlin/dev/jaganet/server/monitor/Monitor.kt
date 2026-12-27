@@ -30,6 +30,11 @@ fun interface AlertSink {
     suspend fun send(subject: String, text: String)
 }
 
+/** Telegram delivery. Latency incidents are logged and stored, and are not sent through this sink. */
+class TelegramAlertSink(private val deliver: suspend (String, String) -> Unit) : AlertSink {
+    override suspend fun send(subject: String, text: String) = deliver(subject, text)
+}
+
 /** How a check behaves: how many bad minutes open an alert, how many good ones close it. */
 private class Rule(val openAfter: Int, val closeAfter: Int = 2)
 
@@ -405,7 +410,7 @@ class Monitor(
             c.level == CheckLevel.CRITICAL -> t("Problem")
             else -> t("Warning")
         }
-        notify("$head: ${t(NAMES.getValue(c.key))}", body(c, now))
+        if (!c.key.startsWith("latency")) notify("$head: ${t(NAMES.getValue(c.key))}", body(c, now))
     }
 
     private fun remindDue(a: MonitorAlert, now: Instant) =
@@ -414,7 +419,7 @@ class Monitor(
     private suspend fun remind(a: MonitorAlert, c: HealthCheck, now: Instant) {
         lastNotified[a.key] = now
         runCatching { ctx.db.run { it.exec("UPDATE monitor_alerts SET last_notified_at=? WHERE id=?::uuid", now, a.id) } }
-        notify("${t("Still a problem")}: ${t(NAMES.getValue(c.key))}", body(c, now) + "\n" + t("Since {time}", "time" to stamp(Instant.parse(a.openedAt))))
+        if (!a.key.startsWith("latency")) notify("${t("Still a problem")}: ${t(NAMES.getValue(c.key))}", body(c, now) + "\n" + t("Since {time}", "time" to stamp(Instant.parse(a.openedAt))))
     }
 
     private suspend fun resolve(a: MonitorAlert, c: HealthCheck, now: Instant) {
@@ -422,7 +427,7 @@ class Monitor(
         memoryAlerts.remove(a.key)
         lastNotified.remove(a.key)
         val lasted = Duration.between(Instant.parse(a.openedAt), now).toMinutes()
-        notify("${t("Fixed")}: ${t(NAMES.getValue(c.key))}", body(c, now) + "\n" + I18n.plural(lang, lasted, "The problem lasted {n} minute.|The problem lasted {n} minutes."))
+        if (!a.key.startsWith("latency")) notify("${t("Fixed")}: ${t(NAMES.getValue(c.key))}", body(c, now) + "\n" + I18n.plural(lang, lasted, "The problem lasted {n} minute.|The problem lasted {n} minutes."))
     }
 
     private fun body(c: HealthCheck, now: Instant): String = buildString {
