@@ -248,11 +248,12 @@ class NetworkTopology(
         }
         attributeExits(nodesOut, edges, byteMbps)
         ctx.db.run { sql ->
+            val presence = ExitPresence.loadContext(sql, now)
             for (i in nodesOut.indices) {
                 val node = nodesOut[i]
                 if (node.role != "exit") continue
-                val online = ExitPresence.onlineUserIds(sql, node.id, now).size
-                nodesOut[i] = node.copy(online = online, filterServerId = ExitPresence.resolveKey(sql, node.id))
+                val online = presence.onlineUserIds(node.id).size
+                nodesOut[i] = node.copy(online = online, filterServerId = presence.resolveKey(node.id))
             }
         }
         val healthy = nodesOut.count { it.role == "exit" && it.health == "ok" }
@@ -263,16 +264,17 @@ class NetworkTopology(
         val stickyView = sticky?.topology(lang)
         if (stickyView != null && stickyView.enabled) {
             ctx.db.run { sql ->
+                val presence = ExitPresence.loadContext(sql, now)
                 for (i in nodesOut.indices) {
                     val node = nodesOut[i]
                     if (node.role != "exit") continue
-                    val ref = ExitPresence.resolve(sql, node.id)
+                    val ref = presence.resolve(node.id)
                     val country = list.firstOrNull { it.id == node.id }?.countryCode
                     val rows = stickyView.exits.filter { row ->
                         stickyMatches(node, row, country) ||
                             row.outboundTag in ref.tags ||
                             (ref.serverId != null && row.exitId == ref.serverId) ||
-                            ExitPresence.serverIdForTag(sql, row.outboundTag) == node.id
+                            presence.serverIdForTag(row.outboundTag) == node.id
                     }
                     if (rows.isEmpty()) continue
                     val health = when {
@@ -331,15 +333,14 @@ class NetworkTopology(
         val since = now.minus(Duration.ofMinutes(15))
         val bytes = mutableMapOf<Pair<String, String>, Long>()
         val rows = sql.query(
-            """SELECT DISTINCT ON (node_id, ts) node_id, meta_json
+            """SELECT DISTINCT ON (node_id, ts) node_id, meta_json -> 'host' -> 'balancerExits' AS balancer_exits
                  FROM node_latency_samples
-                WHERE ts >= ? AND meta_json IS NOT NULL
+                WHERE ts >= ? AND meta_json -> 'host' -> 'balancerExits' IS NOT NULL
                 ORDER BY node_id, ts""",
             since,
         )
         for (r in rows) {
-            val host = r.jsonOrNull("meta_json")?.get("host") as? JsonObject ?: continue
-            val exits = host["balancerExits"] as? JsonObject ?: continue
+            val exits = r.jsonOrNull("balancer_exits") ?: continue
             for ((tag, el) in exits) {
                 val n = (el as? JsonPrimitive)?.content?.toLongOrNull() ?: continue
                 if (n <= 0L) continue

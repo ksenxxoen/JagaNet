@@ -1,10 +1,16 @@
 package dev.jaganet.server.services
 
 import dev.jaganet.server.Ctx
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -62,6 +68,8 @@ class HostkeyClient(
 ) {
     private val log = LoggerFactory.getLogger("hostkey")
     private val mutex = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshing = AtomicBoolean(false)
     @Volatile private var cachedAt: Instant? = null
     @Volatile private var cached: Map<String, HostingInfo> = emptyMap()
     @Volatile private var seenAt: Map<String, Instant> = emptyMap()
@@ -70,30 +78,60 @@ class HostkeyClient(
 
     val enabled get() = !ctx.cfg.hostkeyApiKey.isNullOrBlank()
 
+    /** Start a background inventory load so the first topology request can use a warm cache. */
+    fun warm() {
+        if (enabled) startRefresh()
+    }
+
     /** Hosting info keyed by every IP of the matched hoster server (primary and additional). */
     suspend fun byIp(): Map<String, HostingInfo> {
         if (!enabled) return emptyMap()
         val now = ctx.now()
         val ttl = Duration.ofSeconds(ctx.cfg.hostkeyCacheSeconds.toLong())
-        cachedAt?.let { if (Duration.between(it, now) < ttl) return cached }
-        return mutex.withLock {
-            cachedAt?.let { if (Duration.between(it, ctx.now()) < ttl) return cached }
-            val loaded = runCatching { load() }
-            val nowDone = ctx.now()
-            val next = loaded.getOrElse {
-                log.warn("hoster inventory unavailable: {}", it.message)
-                cached
-            }
-            val merged = if (loaded.isFailure || (next.isEmpty() && cached.isNotEmpty())) {
-                cached
-            } else {
-                mergeInventory(cached, seenAt, next, nowDone)
-            }
-            cached = merged
-            seenAt = seenAt.filterKeys { it in merged } + next.keys.associateWith { nowDone }
-            cachedAt = nowDone
-            merged
+        val at = cachedAt
+        if (at != null && Duration.between(at, now) < ttl) return cached
+        if (at != null) {
+            startRefresh()
+            return cached
         }
+        startRefresh()
+        withTimeoutOrNull(COLD_WAIT_MS) {
+            while (cachedAt == null && refreshing.get()) delay(20)
+        }
+        return cached
+    }
+
+    /** Wait until the in-flight inventory refresh finishes. Used by tests. */
+    suspend fun awaitRefresh() {
+        while (refreshing.get()) delay(20)
+    }
+
+    private fun startRefresh() {
+        if (!refreshing.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                refreshNow()
+            } finally {
+                refreshing.set(false)
+            }
+        }
+    }
+
+    private suspend fun refreshNow() = mutex.withLock {
+        val loaded = runCatching { load() }
+        val nowDone = ctx.now()
+        val next = loaded.getOrElse {
+            log.warn("hoster inventory unavailable: {}", it.message)
+            cached
+        }
+        val merged = if (loaded.isFailure || (next.isEmpty() && cached.isNotEmpty())) {
+            cached
+        } else {
+            mergeInventory(cached, seenAt, next, nowDone)
+        }
+        cached = merged
+        seenAt = seenAt.filterKeys { it in merged } + next.keys.associateWith { nowDone }
+        cachedAt = nowDone
     }
 
     private fun mergeInventory(
@@ -160,6 +198,7 @@ class HostkeyClient(
     companion object {
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
         private val RETAIN_MISSING: Duration = Duration.ofHours(1)
+        private const val COLD_WAIT_MS = 2_500L
         private val http by lazy { HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NORMAL).build() }
 
         suspend fun defaultPost(base: String, path: String, form: Map<String, String>): JsonObject = withContext(Dispatchers.IO) {

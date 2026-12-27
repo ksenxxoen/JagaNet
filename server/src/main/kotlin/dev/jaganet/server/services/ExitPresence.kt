@@ -16,74 +16,117 @@ object ExitPresence {
 
     data class Ref(val serverId: String?, val tags: Set<String>)
 
-    /** Canonical filter key: a matched servers.id when one exists, otherwise the original identifier. */
-    fun resolveKey(sql: Sql, key: String): String = resolve(sql, key).serverId ?: key.trim()
+    /** One request snapshot: servers, assignments, latency targets and recent online sessions. */
+    class Context internal constructor(
+        private val index: Index,
+        private val directOnline: Map<String, Set<String>>,
+        private val devicesWithTunnel: Set<String>,
+        private val onlineOnServer: Map<String, Set<String>>,
+        private val assignmentUsers: List<AssignedUser>,
+    ) {
+        fun resolve(key: String): Ref {
+            val raw = key.trim()
+            if (raw.isEmpty()) return Ref(null, emptySet())
+            val server = matchServerRow(raw, index.servers)
+            val tags = linkedSetOf<String>()
+            if (raw.startsWith(XrayBalancer.PREFIX)) tags += raw
+            val keyIp = canonicalIp(raw)
+            for (tag in index.tags) {
+                val serverId = index.tagServers[tag]
+                if (tag.equals(raw, true) || tagMatchesKey(tag, raw)) tags += tag
+                if (server != null && serverId == server.str("id")) tags += tag
+                if (keyIp != null && canonicalIp(tag) == keyIp) tags += tag
+            }
+            if (server != null) {
+                tags += XrayBalancer.PREFIX + server.str("id")
+                index.tagServers.filter { it.value == server.str("id") }.keys.forEach { tags += it }
+            }
+            if (raw.startsWith("exit-")) {
+                index.tags.filter { tagMatchesKey(it, raw) }.forEach { tags += it }
+            }
+            return Ref(server?.str("id"), tags.filter { it.isNotBlank() }.toSet())
+        }
 
-    fun resolve(sql: Sql, key: String): Ref {
-        val raw = key.trim()
-        if (raw.isEmpty()) return Ref(null, emptySet())
-        val index = index(sql)
-        val server = matchServerRow(raw, index.servers)
-        val tags = linkedSetOf<String>()
-        if (raw.startsWith(XrayBalancer.PREFIX)) tags += raw
-        val keyIp = canonicalIp(raw)
-        for (tag in index.tags) {
-            val serverId = index.tagServers[tag]
-            if (tag.equals(raw, true) || tagMatchesKey(tag, raw)) tags += tag
-            if (server != null && serverId == server.str("id")) tags += tag
-            if (keyIp != null && canonicalIp(tag) == keyIp) tags += tag
+        fun resolveKey(key: String): String = resolve(key).serverId ?: key.trim()
+
+        fun serverIdForTag(tag: String): String? = index.tagServers[tag]
+            ?: index.tagServers.entries.firstOrNull { it.key.equals(tag, true) }?.value
+            ?: matchServerRow(tag, index.servers)?.str("id")
+
+        fun onlineUserIds(key: String): Set<String> {
+            val ref = resolve(key)
+            val ids = linkedSetOf<String>()
+            ref.serverId?.let { server -> ids += directOnline[server].orEmpty() }
+            if (ref.tags.isNotEmpty()) {
+                for (row in assignmentUsers) {
+                    if (row.tag !in ref.tags) continue
+                    if (row.userId in (onlineOnServer[row.entryId] ?: emptySet()) && row.deviceId in devicesWithTunnel) {
+                        ids += row.userId
+                    }
+                }
+            }
+            return ids
         }
-        if (server != null) {
-            tags += XrayBalancer.PREFIX + server.str("id")
-            index.tagServers.filter { it.value == server.str("id") }.keys.forEach { tags += it }
-        }
-        if (raw.startsWith("exit-")) {
-            index.tags.filter { tagMatchesKey(it, raw) }.forEach { tags += it }
-        }
-        return Ref(server?.str("id"), tags.filter { it.isNotBlank() }.toSet())
     }
 
-    fun onlineUserIds(sql: Sql, key: String, now: Instant): Set<String> {
-        val ref = resolve(sql, key)
+    internal data class AssignedUser(val entryId: String, val tag: String, val userId: String, val deviceId: String)
+
+    fun loadContext(sql: Sql, now: Instant): Context {
+        val index = index(sql, now)
         val since = now.minus(ONLINE)
-        val ids = linkedSetOf<String>()
-        ref.serverId?.let { server ->
-            ids += sql.query(
-                """SELECT DISTINCT d.user_id AS id FROM devices d
-                     JOIN tunnels t ON t.device_id = d.id
-                    WHERE d.removed_at IS NULL AND (
-                      (t.server_id=? AND t.last_seen_at > ?)
-                      OR EXISTS (SELECT 1 FROM vless_replicas r WHERE r.device_id = t.device_id AND r.server_id=? AND r.last_seen_at > ?)
-                    )""",
-                server, since, server, since,
-            ).map { it.str("id") }
+        val tunnels = sql.query(
+            """SELECT d.user_id AS user_id, d.id AS device_id, t.server_id AS server_id, t.last_seen_at AS seen
+                 FROM devices d JOIN tunnels t ON t.device_id = d.id
+                WHERE d.removed_at IS NULL""",
+        )
+        val replicas = sql.query(
+            """SELECT d.user_id AS user_id, r.device_id AS device_id, r.server_id AS server_id
+                 FROM vless_replicas r JOIN devices d ON d.id = r.device_id
+                WHERE d.removed_at IS NULL AND r.last_seen_at > ?""",
+            since,
+        )
+        val devicesWithTunnel = tunnels.map { it.str("device_id") }.toSet()
+        val onlineOnServer = mutableMapOf<String, MutableSet<String>>()
+        fun mark(server: String, user: String) {
+            onlineOnServer.getOrPut(server) { linkedSetOf() }.add(user)
         }
-        if (ref.tags.isNotEmpty()) {
-            val marks = ref.tags.joinToString(",") { "?" }
-            ids += sql.query(
-                """SELECT DISTINCT d.user_id AS id
-                     FROM user_exit_assignments a
-                     JOIN vless_keys k ON k.uuid = a.user_uuid
-                     JOIN devices d ON d.id = k.device_id
-                     JOIN tunnels t ON t.device_id = d.id
-                    WHERE d.removed_at IS NULL
-                      AND a.exit_outbound_tag IN ($marks)
-                      AND (
-                        (t.server_id = a.entry_server_id AND t.last_seen_at > ?)
-                        OR EXISTS (
-                          SELECT 1 FROM vless_replicas r
-                           WHERE r.device_id = t.device_id AND r.server_id = a.entry_server_id AND r.last_seen_at > ?
-                        )
-                      )""",
-                *(ref.tags.toList() + since + since).toTypedArray(),
-            ).map { it.str("id") }
+        for (row in tunnels) {
+            val seen = row.instantOrNull("seen") ?: continue
+            if (seen.isAfter(since)) mark(row.str("server_id"), row.str("user_id"))
         }
-        return ids
+        for (row in replicas) mark(row.str("server_id"), row.str("user_id"))
+        val direct = mutableMapOf<String, MutableSet<String>>()
+        for (row in tunnels) {
+            val device = row.str("device_id")
+            val user = row.str("user_id")
+            val seen = row.instantOrNull("seen")
+            if (seen != null && seen.isAfter(since)) {
+                direct.getOrPut(row.str("server_id")) { linkedSetOf() }.add(user)
+            }
+            for (replica in replicas) {
+                if (replica.str("device_id") == device) {
+                    direct.getOrPut(replica.str("server_id")) { linkedSetOf() }.add(user)
+                }
+            }
+        }
+        val assigned = sql.query(
+            """SELECT a.entry_server_id AS entry_id, a.exit_outbound_tag AS tag, d.user_id AS user_id, d.id AS device_id
+                 FROM user_exit_assignments a
+                 JOIN vless_keys k ON k.uuid = a.user_uuid
+                 JOIN devices d ON d.id = k.device_id
+                WHERE d.removed_at IS NULL""",
+        ).map { AssignedUser(it.str("entry_id"), it.str("tag"), it.str("user_id"), it.str("device_id")) }
+        return Context(index, direct, devicesWithTunnel, onlineOnServer, assigned)
     }
 
-    fun serverIdForTag(sql: Sql, tag: String): String? = index(sql).tagServers[tag]
-        ?: index(sql).tagServers.entries.firstOrNull { it.key.equals(tag, true) }?.value
-        ?: matchServerRow(tag, sql.query("SELECT id, name, display_name, city, country_code, cascade_role, active, status, protocols, endpoint_host FROM servers"))?.str("id")
+    /** Canonical filter key: a matched servers.id when one exists, otherwise the original identifier. */
+    fun resolveKey(sql: Sql, key: String): String = loadContext(sql, Instant.EPOCH).resolveKey(key)
+
+    fun resolve(sql: Sql, key: String): Ref = loadContext(sql, Instant.EPOCH).resolve(key)
+
+    fun onlineUserIds(sql: Sql, key: String, now: Instant): Set<String> = loadContext(sql, now).onlineUserIds(key)
+
+    fun serverIdForTag(sql: Sql, tag: String): String? = loadContext(sql, Instant.EPOCH).serverIdForTag(tag)
 
     internal fun matchServerRow(key: String, servers: List<Row>): Row? {
         val exact = servers.filter { matchesServer(key, it) }
@@ -142,9 +185,9 @@ object ExitPresence {
         return parts.joinToString(".")
     }
 
-    private data class Index(val servers: List<Row>, val tags: Set<String>, val tagServers: Map<String, String>)
+    internal data class Index(val servers: List<Row>, val tags: Set<String>, val tagServers: Map<String, String>)
 
-    private fun index(sql: Sql): Index {
+    private fun index(sql: Sql, now: Instant): Index {
         val servers = sql.query("SELECT id, name, display_name, city, country_code, cascade_role, active, status, protocols, endpoint_host FROM servers")
         val tagServers = linkedMapOf<String, String>()
         fun remember(tag: String, serverId: String?) {
@@ -153,7 +196,11 @@ object ExitPresence {
         }
         val assigned = sql.query("SELECT DISTINCT entry_server_id, exit_outbound_tag, exit_server_id FROM user_exit_assignments")
         val state = sql.query("SELECT DISTINCT entry_server_id, exit_outbound_tag, exit_server_id FROM exit_balancer_state")
-        val samples = sql.query("SELECT node_id, target FROM node_latency_samples WHERE leg='entry_to_exit'")
+        val since = if (now == Instant.EPOCH) now else now.minus(Duration.ofHours(24))
+        val samples = sql.query(
+            "SELECT DISTINCT node_id, target FROM node_latency_samples WHERE leg='entry_to_exit' AND ts >= ?",
+            since,
+        )
         val tags = linkedSetOf<String>()
         assigned.forEach { tags += it.str("exit_outbound_tag"); remember(it.str("exit_outbound_tag"), it.strOrNull("exit_server_id")) }
         state.forEach { tags += it.str("exit_outbound_tag"); remember(it.str("exit_outbound_tag"), it.strOrNull("exit_server_id")) }
@@ -191,7 +238,7 @@ object ExitPresence {
         return Index(servers, tags, tagServers)
     }
 
-    private fun tagMatchesKey(tag: String, key: String): Boolean {
+    internal fun tagMatchesKey(tag: String, key: String): Boolean {
         val raw = key.trim().lowercase()
         val bare = raw.removePrefix("exit-").removePrefix(XrayBalancer.PREFIX)
         val tagBare = tag.lowercase().removePrefix(XrayBalancer.PREFIX)

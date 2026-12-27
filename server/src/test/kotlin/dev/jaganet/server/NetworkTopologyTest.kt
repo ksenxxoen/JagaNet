@@ -740,4 +740,58 @@ class NetworkTopologyTest {
         assertEquals(card.online, listed.total)
         assertEquals(listed.total, listed.users.size)
     }
+
+    @Test fun `preloaded exit context matches direct lookups for ip and short code exits`() = harness(mapOf("VLESS_BALANCER" to "1")) {
+        val pbk = "_No2ExH-ajHLTIY4xDz1EjOQ6izyfCBAueJM73gZbh0"
+        suspend fun vless(name: String, role: String, ip: String, code: String): Pair<String, String> {
+            val host = "$name.example.test"
+            val res = services.nodes.create(
+                NodeReq(name, "City", code, maxPeers = 50, protocol = "vless", cascadeRole = role,
+                    vless = Vless.NodeSettings(host = host, publicKey = pbk, shortIds = listOf("a1b2c3d4"), sni = host, transports = listOf(Vless.Transport("tcp", 443)))),
+            )
+            val token = res.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
+            services.nodes.register(token, NodeRegisterReq(ip, protocol = "vless"))
+            services.nodes.report(token, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 30, agent = "6")))
+            return res.node.id to token
+        }
+        val (entry, entryToken) = vless("entry-ctx", "entry", "203.0.113.40", "XX")
+        val (exitCode, exitCodeToken) = vless("exit-ctx", "exit", "203.0.113.80", "XX")
+        val (exitIp, exitIpToken) = vless("exit-ctx-ip", "exit", "203.0.113.81", "YY")
+        repeat(3) { signIn("ctx$it@example.com") }
+        services.vlessKeys.sync()
+        val ipTag = XrayBalancer.PREFIX + "203-0-113-81"
+        val tags = listOf("boop-exit-xx", ipTag)
+        services.nodes.report(
+            entryToken,
+            NodeReportReq(
+                "vless", emptyList(),
+                NodeSystem(cpu = 0.1, uptime = 40, agent = "6"),
+                balancer = NodeBalancerReport(XrayBalancer.BALANCER, selected = tags.take(1), exits = tags, selector = tags),
+                latency = NodeLatencyReport(
+                    legs = tags.map { NodeLatencyLeg("entry_to_exit", it, p50Ms = 20.0, sampleCount = 8) },
+                    host = NodeLatencyHost(balancerExits = tags.associateWith { 40_000L }),
+                ),
+            ),
+        )
+        services.nodes.report(exitCodeToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.nodes.report(exitIpToken, NodeReportReq("vless", emptyList(), NodeSystem(cpu = 0.1, uptime = 40, agent = "6")))
+        services.sticky.tick()
+        ctx.db.run {
+            it.exec("UPDATE tunnels SET last_seen_at=? WHERE protocol='vless'", clock)
+            it.exec("UPDATE vless_replicas SET last_seen_at=? WHERE server_id=?", clock, entry)
+        }
+        val keys = listOf(exitCode, exitIp, "boop-exit-xx", "exit-203.0.113.81", ipTag, entry)
+        ctx.db.run { sql ->
+            val presence = ExitPresence.loadContext(sql, clock)
+            for (key in keys) {
+                assertEquals(ExitPresence.resolve(sql, key), presence.resolve(key), key)
+                assertEquals(ExitPresence.onlineUserIds(sql, key, clock), presence.onlineUserIds(key), key)
+                assertEquals(ExitPresence.resolve(sql, key).serverId ?: key, presence.resolveKey(key), key)
+            }
+            assertEquals(exitCode, presence.serverIdForTag("boop-exit-xx"))
+            assertEquals(ExitPresence.serverIdForTag(sql, "boop-exit-xx"), presence.serverIdForTag("boop-exit-xx"))
+            assertEquals(exitIp, presence.serverIdForTag(ipTag))
+            assertTrue(presence.resolve("boop-exit-xx").serverId != entry)
+        }
+    }
 }

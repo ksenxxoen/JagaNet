@@ -134,7 +134,7 @@ class Control(
     suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null, server: String? = null): CtlUsersRes = ctx.db.run { sql ->
         val q = query?.trim().orEmpty().take(200)
         val node = server?.trim()?.takeIf { it.isNotEmpty() }?.take(80)?.let { key ->
-            ExitPresence.resolveKey(sql, key)
+            ExitPresence.loadContext(sql, now = ctx.now()).resolveKey(key)
         }
         val (pageNo, pageSize, off) = ctlUsersPage(page, offset, limit)
         val threshold = settings(sql).sharingThreshold
@@ -214,7 +214,7 @@ class Control(
                 )""",
             *(ids + since + ids + since).toTypedArray(),
         ).map { it.str("id") }.toSet()
-        return direct + ExitPresence.onlineUserIds(sql, server, now)
+        return direct + ExitPresence.loadContext(sql, now).onlineUserIds(server)
     }
 
     /** Entry profiles on one physical host count as one balancer, so a user filter covers every profile. */

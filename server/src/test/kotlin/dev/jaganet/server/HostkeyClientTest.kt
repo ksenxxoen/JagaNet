@@ -145,12 +145,51 @@ class HostkeyClientTest {
         assertEquals(3.0, first.getValue("203.0.113.18").trafficLimitTb)
         clock = clock.plusSeconds(61)
         listBody = """{"servers":[7]}"""
+        client.byIp()
+        client.awaitRefresh()
         val partial = client.byIp()
         assertEquals(3.0, partial.getValue("203.0.113.17").trafficLimitTb)
         assertEquals(3.0, partial.getValue("203.0.113.18").trafficLimitTb)
         clock = clock.plusSeconds(61 * 60)
+        client.byIp()
+        client.awaitRefresh()
         val expired = client.byIp()
         assertEquals(3.0, expired.getValue("203.0.113.17").trafficLimitTb)
         assertTrue("203.0.113.18" !in expired)
+    }
+
+    @Test fun `expired hoster cache returns stale inventory without waiting for a slow refresh`() = harness(mapOf("HOSTKEY_API_KEY" to "k", "HOSTKEY_CACHE_SECONDS" to "60")) {
+        var listBody = """{"servers":[7]}"""
+        var slow = false
+        val client = HostkeyClient(ctx) { _, form ->
+            if (slow && form["action"] == "list") kotlinx.coroutines.delay(4_000)
+            when (form["action"]) {
+                "login" -> obj("""{"result":{"token":"t","token_expire":2000000000}}""")
+                "update_servers" -> obj("""{"result":"OK"}""")
+                "list" -> obj(listBody)
+                "show" -> {
+                    val id = form["id"]
+                    val ip = if (id == "8") "203.0.113.28" else "203.0.113.27"
+                    obj("""{"server_data":{"status":"rent","limit_traffic":3,"hostname":"exit-$id","due_date":"2027-01-26","days_left":10,"trafficPeriodOut":0},"location":{"dc_location":"DC1"},"IP":[{"IP":"$ip"}]}""")
+                }
+                "get_billing_data" -> obj("""{"billing_status":"Active","billing_cycle":"Monthly","billing_reccuring":"9","currencysuffix":"EUR","next_due_date":"2027-01-26","days_left":10}""")
+                "get_client" -> obj("""{"credit":"1.00"}""")
+                else -> JsonObject(emptyMap())
+            }
+        }
+        val first = client.byIp()
+        assertEquals(3.0, first.getValue("203.0.113.27").trafficLimitTb)
+        clock = clock.plusSeconds(61)
+        listBody = """{"servers":[7,8]}"""
+        slow = true
+        val started = System.nanoTime()
+        val stale = client.byIp()
+        val waitedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(waitedMs < 1_000, "stale cache returned in ${waitedMs}ms")
+        assertEquals(3.0, stale.getValue("203.0.113.27").trafficLimitTb)
+        assertTrue("203.0.113.28" !in stale)
+        client.awaitRefresh()
+        val fresh = client.byIp()
+        assertEquals(3.0, fresh.getValue("203.0.113.28").trafficLimitTb)
     }
 }
