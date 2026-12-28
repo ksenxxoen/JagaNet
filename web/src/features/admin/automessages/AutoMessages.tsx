@@ -12,7 +12,7 @@ import { useConfirm } from "@/hooks/useConfirm";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { autoMessagesQuery } from "../queries";
-import { clockHour, offsetFieldLabel, ruleSummary, unitWord, whenSentence } from "./copy";
+import { clockHour, offsetFieldLabel, ruleSummary, unitWord } from "./copy";
 import {
   AUDIENCES,
   BUTTONS,
@@ -54,6 +54,15 @@ function Step({ n, title }: { n: number; title: string }) {
 
 function Caption({ children }: { children: string }) {
   return <span className="mb-1.5 block text-xs text-muted">{children}</span>;
+}
+
+/** Keeps a control aligned with labeled neighbors when the visible caption would repeat the step title. */
+function CaptionSpacer() {
+  return (
+    <span className="mb-1.5 hidden text-xs sm:block" aria-hidden="true">
+      &nbsp;
+    </span>
+  );
 }
 
 export default function AutoMessages() {
@@ -141,10 +150,9 @@ export default function AutoMessages() {
   return (
     <>
       {dialog}
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="m-0 text-[22px] font-bold tracking-tight">{t("Auto-messages bot")}</h2>
-          <p className="mb-0 mt-1 text-sm text-muted">{t("The bot writes to people in Telegram when a rule condition matches.")}</p>
         </div>
         <Button
           onClick={() => {
@@ -225,14 +233,7 @@ export default function AutoMessages() {
               </div>
 
               <div className="mb-5 flex items-center justify-between gap-3 rounded-ctl border border-line bg-subtle px-3.5 py-3">
-                <div>
-                  <p className="m-0 text-sm font-semibold text-ink-heading">{enabled ? t("Rule is on") : t("Rule is off")}</p>
-                  <p className="mb-0 mt-0.5 text-xs text-muted">
-                    {enabled
-                      ? t("Messages go out on their own when the condition matches.")
-                      : t("Messages are not sent. Turn the rule on when everything is set.")}
-                  </p>
-                </div>
+                <p className="m-0 text-sm font-semibold text-ink-heading">{enabled ? t("Rule is on") : t("Rule is off")}</p>
                 <Toggle
                   checked={enabled}
                   label={enabled ? t("Rule on") : t("Rule off")}
@@ -240,10 +241,10 @@ export default function AutoMessages() {
                 />
               </div>
 
-              <Step n={1} title={t("When to send")} />
-              <div className="mb-2 grid gap-3 sm:grid-cols-[minmax(0,1fr)_88px_120px]">
+              <Step n={1} title={t("Event")} />
+              <div className="mb-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_88px_120px]">
                 <label className="block">
-                  <Caption>{t("Event")}</Caption>
+                  <CaptionSpacer />
                   <Select
                     aria-label={t("Event")}
                     value={draft.triggerType}
@@ -278,12 +279,11 @@ export default function AutoMessages() {
                   </Select>
                 </label>
               </div>
-              <p className="mb-5 mt-0 text-xs text-muted">{whenSentence(draft.triggerType, draft.offsetValue, draft.offsetUnit)}</p>
 
-              <Step n={2} title={t("Who and how often")} />
+              <Step n={2} title={t("Recipients")} />
               <div className="mb-3 grid gap-3 sm:grid-cols-2">
                 <label className="block">
-                  <Caption>{t("Recipients")}</Caption>
+                  <CaptionSpacer />
                   <Select
                     aria-label={t("Recipients")}
                     value={draft.audienceFilter}
@@ -328,17 +328,15 @@ export default function AutoMessages() {
                 />
               </div>
 
-              <Step n={3} title={t("What to write")} />
-              <label className="mb-3 block">
-                <Caption>{t("Message text")}</Caption>
-                <Textarea
-                  aria-label={t("Message text")}
-                  rows={5}
-                  value={draft.messageText}
-                  onChange={(e) => setDraft({ ...draft, messageText: e.target.value })}
-                />
-              </label>
-              <div className="mb-1.5 flex flex-wrap items-center gap-2">
+              <Step n={3} title={t("Message text")} />
+              <Textarea
+                aria-label={t("Message text")}
+                className="mb-3"
+                rows={5}
+                value={draft.messageText}
+                onChange={(e) => setDraft({ ...draft, messageText: e.target.value })}
+              />
+              <div className="mb-4 flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted">{t("Insert:")}</span>
                 {VARS.map((item) => (
                   <button
@@ -352,7 +350,6 @@ export default function AutoMessages() {
                   </button>
                 ))}
               </div>
-              <p className="mb-4 mt-0 text-xs text-muted">{t("The bot replaces words in curly braces with each person's data.")}</p>
               <label className="block">
                 <Caption>{t("Button under the message")}</Caption>
                 <Select
@@ -373,8 +370,7 @@ export default function AutoMessages() {
 
         <div className="flex flex-col gap-3">
           <Card className="p-4">
-            <h3 className="mb-0.5 mt-0 text-sm font-semibold">{t("How the user will see it")}</h3>
-            <p className="mb-3 mt-0 text-xs text-muted">{t("Example with filled-in data")}</p>
+            <h3 className="mb-3 mt-0 text-sm font-semibold">{t("How the user will see it")}</h3>
             <div className="rounded-panel bg-[#0e1621] p-3">
               <div className="mb-2 flex items-center gap-2">
                 <span className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">
@@ -418,9 +414,6 @@ export default function AutoMessages() {
               <dt className="text-muted">{t("Send errors")}</dt>
               <dd className="m-0 font-semibold">{failed}</dd>
             </dl>
-            {sent === 0 && blocked === 0 && failed === 0 ? (
-              <p className="mb-0 mt-3 text-xs text-faint">{t("Figures appear after the first send.")}</p>
-            ) : null}
           </Card>
         </div>
       </div>
