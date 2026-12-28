@@ -75,16 +75,17 @@ class AnalyticsTest {
         assertEquals("BAD_REQUEST", code { owner.analyticsUsers("7d", online = "away") })
         assertEquals(listOf("a@example.com", "b@example.com"), owner.analyticsUsers("7d", plan = "free").users.map { it.email }.filter { it in trafficUsers }.sorted())
         assertEquals(emptyList(), owner.analyticsUsers("7d", plan = "pro").users.map { it.email })
-        ctx.db.run { it.exec("UPDATE users SET tg_username='bee' WHERE id=?::uuid", b.session.user.id) }
-        assertEquals(listOf("b@example.com"), owner.analyticsUsers("7d", q = "bee").users.map { it.email })
+        // "bee" is valid hex, so a random user id can contain it and match the search.
+        ctx.db.run { it.exec("UPDATE users SET tg_username='beeuser' WHERE id=?::uuid", b.session.user.id) }
+        assertEquals(listOf("b@example.com"), owner.analyticsUsers("7d", q = "beeuser").users.map { it.email })
         ctx.db.run { it.exec("UPDATE tunnels SET last_seen_at = NULL WHERE device_id IN (SELECT id FROM devices WHERE user_id=?::uuid)", b.session.user.id) }
         assertEquals(listOf("b@example.com"), owner.analyticsUsers("7d", online = "never").users.map { it.email }.filter { it in trafficUsers })
         assertEquals(listOf("a@example.com"), owner.analyticsUsers("7d", online = "online").users.map { it.email })
         assertEquals(listOf("a@example.com", "b@example.com"), owner.analyticsUsers("7d", node = id).users.map { it.email }.sorted())
         assertEquals(emptyList(), owner.analyticsUsers("7d", node = "missing").users)
-        ctx.db.run { it.exec("UPDATE users SET tg_username='bee', tg_first_name='Bea', tg_last_name='Bee' WHERE id=?::uuid", b.session.user.id) }
+        ctx.db.run { it.exec("UPDATE users SET tg_username='beeuser', tg_first_name='Bea', tg_last_name='Bee' WHERE id=?::uuid", b.session.user.id) }
         val named = owner.analyticsUser(b.session.user.id, "7d").user
-        assertEquals("bee", named.telegramUsername)
+        assertEquals("beeuser", named.telegramUsername)
         assertEquals("Bea", named.telegramFirstName)
         assertEquals("Bee", named.telegramLastName)
 
