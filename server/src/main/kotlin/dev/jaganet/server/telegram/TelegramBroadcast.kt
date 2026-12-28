@@ -1,7 +1,9 @@
 package dev.jaganet.server.telegram
 
+import dev.jaganet.api.i18n.Lang
 import dev.jaganet.server.Ctx
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -15,7 +17,23 @@ enum class BroadcastAudience {
     UNPAID,
 }
 
-data class BroadcastRecipient(val userId: String, val chatId: Long)
+/** Inline buttons attached under a broadcast message. */
+enum class BroadcastButtons {
+    /** No reply_markup. */
+    NONE,
+    /** Existing pay callback. */
+    PAY,
+    /** Existing connect callback. */
+    CONNECT,
+    /** Existing invite callback. */
+    INVITE,
+    /** Support URL when set, else the support callback. */
+    SUPPORT,
+    /** Regular-user main menu, never the owner-only broadcast button. */
+    MENU,
+}
+
+data class BroadcastRecipient(val userId: String, val chatId: Long, val lang: Lang = Lang.DEFAULT)
 
 data class BroadcastReport(
     val targeted: Int,
@@ -27,6 +45,7 @@ data class BroadcastReport(
 /**
  * Audience queries and paced delivery for an owner broadcast. Sending copies the owner's
  * original message so formatting and a photo with caption stay as they were typed.
+ * An optional inline keyboard can be attached under each copy.
  */
 class TelegramBroadcast(
     private val ctx: Ctx,
@@ -53,11 +72,11 @@ class TelegramBroadcast(
         }
         return ctx.db.run { sql ->
             sql.query(
-                """SELECT u.id, u.telegram_id FROM users u
+                """SELECT u.id, u.telegram_id, u.lang FROM users u
                     WHERE u.telegram_id IS NOT NULL AND u.tg_blocked_at IS NULL AND $filter
                     ORDER BY u.telegram_id""",
                 *args,
-            ).map { BroadcastRecipient(it.str("id"), it.long("telegram_id")) }
+            ).map { BroadcastRecipient(it.str("id"), it.long("telegram_id"), Lang.of(it.strOrNull("lang")) ?: Lang.DEFAULT) }
         }
     }
 
@@ -65,12 +84,14 @@ class TelegramBroadcast(
 
     /**
      * Copies [messageId] from [fromChat] to every recipient of [audience].
+     * [markupFor] builds the inline keyboard for that recipient, or null for none.
      * [onGone] is called with the user id when Telegram says the chat is gone.
      */
     suspend fun send(
         fromChat: Long,
         messageId: Long,
         audience: BroadcastAudience,
+        markupFor: (BroadcastRecipient) -> JsonObject? = { null },
         onGone: suspend (String) -> Unit = {},
     ): BroadcastReport {
         val people = recipients(audience)
@@ -78,7 +99,7 @@ class TelegramBroadcast(
         var blocked = 0
         var other = 0
         for ((i, person) in people.withIndex()) {
-            when (deliver(fromChat, messageId, person.chatId)) {
+            when (deliver(fromChat, messageId, person.chatId, markupFor(person))) {
                 Delivery.OK -> delivered++
                 Delivery.BLOCKED -> {
                     blocked++
@@ -95,7 +116,7 @@ class TelegramBroadcast(
         return BroadcastReport(people.size, delivered, blocked, other)
     }
 
-    private suspend fun deliver(fromChat: Long, messageId: Long, chatId: Long): Delivery {
+    private suspend fun deliver(fromChat: Long, messageId: Long, chatId: Long, markup: JsonObject?): Delivery {
         var attempt = 0
         while (true) {
             attempt++
@@ -104,6 +125,7 @@ class TelegramBroadcast(
                     put("chat_id", chatId)
                     put("from_chat_id", fromChat)
                     put("message_id", messageId)
+                    markup?.let { put("reply_markup", it) }
                 })
                 return Delivery.OK
             } catch (e: TelegramException) {

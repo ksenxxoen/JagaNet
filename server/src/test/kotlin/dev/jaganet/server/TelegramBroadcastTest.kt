@@ -5,6 +5,8 @@ import dev.jaganet.server.telegram.BroadcastAudience
 import dev.jaganet.server.telegram.TelegramBot
 import dev.jaganet.server.telegram.TelegramBroadcast
 import dev.jaganet.server.telegram.TelegramException
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,6 +54,8 @@ class TelegramBroadcastTest {
 
         bot.handle(tgCallback(11, "bc"))
         bot.handle(tgCallback(11, "bc:all"))
+        bot.handle(tgCallback(11, "bc:btn:pay"))
+        bot.handle(tgCallback(11, "bc:btn:menu"))
         bot.handle(tgCallback(11, "bc:ok"))
         assertTrue(tg.sent("copyMessage").isEmpty())
         assertTrue("Рассылка запущена" !in tg.texts(11).joinToString())
@@ -95,12 +99,22 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(31, "/broadcast"))
         bot.handle(tgCallback(31, "bc:all"))
         bot.handle(tgMessage(31, "Hello everyone", messageId = 50))
+        assertTrue("Выберите, какие кнопки будут под сообщением." in tg.lastScreen().screenText())
+        assertEquals(
+            listOf("bc:btn:none", "bc:btn:pay", "bc:btn:connect", "bc:btn:invite", "bc:btn:support", "bc:btn:menu", "bc:cancel"),
+            tg.lastScreen().buttons().map { it.second },
+        )
+        assertTrue(tg.copiesTo(31).isEmpty())
+        bot.handle(tgCallback(31, "bc:btn:none"))
         val preview = tg.lastScreen().screenText()
         assertTrue("Предпросмотр рассылки" in preview, preview)
+        assertTrue("Все пользователи бота" in preview, preview)
         assertTrue("3 получателя" in preview, preview)
+        assertTrue("Кнопки: Без кнопок" in preview, preview)
         assertTrue("Пока вы не подтвердите, ничего не отправится." in preview)
         assertEquals(listOf("bc:ok", "bc:cancel"), tg.lastScreen().buttons().map { it.second })
         assertEquals(1, tg.copiesTo(31).size)
+        assertTrue(tg.copiesTo(31).single()["reply_markup"] == null)
         assertTrue(tg.copiesTo(32).isEmpty() && tg.copiesTo(33).isEmpty())
 
         bot.handle(tgCallback(31, "bc:cancel"))
@@ -110,6 +124,7 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(31, "/broadcast"))
         bot.handle(tgCallback(31, "bc:all"))
         bot.handle(tgMessage(31, "Hello everyone", messageId = 51))
+        bot.handle(tgCallback(31, "bc:btn:none"))
         bot.handle(tgCallback(31, "bc:ok"))
         assertEquals(1, tg.copiesTo(32).size)
         assertEquals(1, tg.copiesTo(33).size)
@@ -130,6 +145,7 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(41, "/broadcast"))
         bot.handle(tgCallback(41, "bc:all"))
         bot.handle(tgMessage(41, "Ping", messageId = 60))
+        bot.handle(tgCallback(41, "bc:btn:none"))
         bot.handle(tgCallback(41, "bc:ok"))
 
         assertTrue(pauses.contains(2_000L), pauses.toString())
@@ -150,6 +166,7 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(51, "/broadcast"))
         bot.handle(tgCallback(51, "bc:all"))
         bot.handle(tgMessage(51, "Ping", messageId = 70))
+        bot.handle(tgCallback(51, "bc:btn:none"))
         bot.handle(tgCallback(51, "bc:ok"))
 
         assertEquals(1, tg.copiesTo(52).size)
@@ -171,6 +188,7 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(61, "/broadcast"))
         bot.handle(tgCallback(61, "bc:all"))
         bot.handle(tgPhoto(61, "News", messageId = 80))
+        bot.handle(tgCallback(61, "bc:btn:none"))
         assertTrue("2 получателя" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
         bot.handle(tgCallback(61, "bc:ok"))
         val report = tg.texts(61).last { "Рассылка завершена" in it }
@@ -191,10 +209,59 @@ class TelegramBroadcastTest {
         bot.handle(tgMessage(71, "/broadcast"))
         bot.handle(tgCallback(71, "bc:paid"))
         bot.handle(tgMessage(71, "Paid only", messageId = 90))
+        bot.handle(tgCallback(71, "bc:btn:none"))
         assertTrue("2 получателя" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
         bot.handle(tgCallback(71, "bc:ok"))
         assertEquals(1, tg.copiesTo(72).size)
         assertTrue(tg.copiesTo(73).isEmpty())
         assertFalse(tg.broadcastCopies().any { it["chat_id"]!!.jsonPrimitive.content == "73" })
+    }
+
+    @Test fun `button picker attaches the chosen keyboard and localizes it per recipient`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        makeOwner(bot, 81)
+        bot.handle(tgMessage(82, "/start"))
+        bot.handle(tgMessage(83, "/start"))
+        ctx.db.run { it.exec("UPDATE users SET lang='en' WHERE telegram_id=83") }
+
+        bot.handle(tgMessage(81, "/broadcast"))
+        bot.handle(tgCallback(81, "bc:all"))
+        bot.handle(tgMessage(81, "Pay now", messageId = 100))
+        bot.handle(tgCallback(81, "bc:btn:pay"))
+        val preview = tg.lastScreen().screenText()
+        assertTrue("Кнопки: 💳 Оплатить / Продлить" in preview, preview)
+        val previewCopy = tg.copiesTo(81).single()
+        assertEquals(listOf("💳 Оплатить / Продлить" to "pay"), previewCopy.buttons())
+
+        bot.handle(tgCallback(81, "bc:ok"))
+        assertEquals(listOf("💳 Оплатить / Продлить" to "pay"), tg.copiesTo(82).single().buttons())
+        assertEquals(listOf("💳 Pay / Extend" to "pay"), tg.copiesTo(83).single().buttons())
+        assertTrue(tg.copiesTo(82).single()["reply_markup"] != null)
+    }
+
+    @Test fun `main menu broadcast keyboard never includes the owner broadcast button`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        makeOwner(bot, 91)
+        bot.handle(tgMessage(92, "/start"))
+
+        bot.handle(tgMessage(91, "/broadcast"))
+        bot.handle(tgCallback(91, "bc:all"))
+        bot.handle(tgMessage(91, "Menu please", messageId = 110))
+        bot.handle(tgCallback(91, "bc:btn:menu"))
+        assertTrue("Кнопки: 📋 Главное меню (Все меню)" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
+
+        val previewButtons = tg.copiesTo(91).single().buttons()
+        assertTrue(previewButtons.any { it.second == "connect" })
+        assertTrue(previewButtons.any { it.second == "pay" })
+        assertTrue(previewButtons.none { it.second == "bc" || it.first.contains("Рассылка") }, previewButtons.toString())
+
+        bot.handle(tgCallback(91, "bc:ok"))
+        val delivered = tg.copiesTo(92).single().buttons()
+        assertEquals(previewButtons.map { it.second }, delivered.map { it.second })
+        assertTrue(delivered.none { it.second == "bc" || it.first.contains("Рассылка") }, delivered.toString())
+        val markup = tg.copiesTo(92).single()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray
+        assertTrue(markup.isNotEmpty())
     }
 }
