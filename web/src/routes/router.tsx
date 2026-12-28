@@ -159,8 +159,10 @@ export const routeTree = rootRoute.addChildren([
   admin,
 ]);
 
+const testRouters: Array<{ state: { status: "pending" | "idle" } }> = [];
+
 export function createAppRouter(queryClient: QueryClient, history: RouterHistory = createHashHistory()) {
-  return createRouter({
+  const router = createRouter({
     routeTree,
     history,
     context: { queryClient },
@@ -169,6 +171,17 @@ export function createAppRouter(queryClient: QueryClient, history: RouterHistory
     defaultPreload: false,
     scrollRestoration: true,
   });
+  if (import.meta.env.MODE === "test") testRouters.push(router);
+  return router;
+}
+
+/** Routers created in this test file, so teardown can wait until each load is idle. */
+export function appRoutersForTests() {
+  return testRouters;
+}
+
+export function resetAppRoutersForTests() {
+  testRouters.length = 0;
 }
 
 declare module "@tanstack/react-router" {
