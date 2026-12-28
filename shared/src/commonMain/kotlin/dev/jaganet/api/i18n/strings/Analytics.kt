@@ -68,7 +68,6 @@ internal val analyticsStrings: List<S> = listOf(
     S("The password is not saved", "Пароль не сохраняется", "Das Passwort wird nicht gespeichert"),
     S("No other working node", "Других рабочих нод нет", "Kein anderer aktiver Knoten"),
     S("Make a new install command? The old one stops working.", "Создать новую команду установки? Старая перестанет работать.", "Neuen Installationsbefehl erstellen? Der alte funktioniert dann nicht mehr."),
-    S("No test accounts", "Тестовых аккаунтов нет", "Keine Testkonten"),
     S("For new purchases", "Для новых покупок", "Für neue Käufe"),
     S("No plans", "Тарифов нет", "Keine Tarife"),
     S("E-mail works through {host}", "Почта работает через {host}", "E-Mail läuft über {host}"),

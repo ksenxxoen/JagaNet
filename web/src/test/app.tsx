@@ -464,22 +464,6 @@ export const vlessNode = (over: Partial<Schema<"AdminNode">> = {}): Schema<"Admi
     ...over,
   });
 
-export const testAccount = (over: Partial<Schema<"TestAccount">> = {}): Schema<"TestAccount"> => ({
-  id: "ta1",
-  name: "Igor + Tanya",
-  email: "test-1@test.invalid",
-  devices: 2,
-  expiresAt: "2026-12-01T10:00:00Z",
-  keys: ["https://boop.example/k/key-a", "https://boop.example/k/key-b"],
-  createdAt: "2026-11-01T10:00:00Z",
-  vpnKeys: ["vpn://AAAA", "vpn://BBBB"],
-  activity: [
-    { lastSeenAt: "2026-11-02T10:00:00Z", rxBytes: 1_000_000, txBytes: 500_000 },
-    { rxBytes: 0, txBytes: 0 },
-  ],
-  ...over,
-});
-
 export const diagnosticsSummary = (over: Partial<Schema<"DiagnosticsSummary">> = {}): Schema<"DiagnosticsSummary"> => ({
   id: "r1",
   at: "2026-11-02T10:00:00Z",

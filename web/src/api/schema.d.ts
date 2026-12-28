@@ -664,70 +664,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/admin/test-accounts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Test accounts
-         * @description Owner only: 401 without a session, 403 for other users.
-         */
-        get: operations["getAdminTestAccounts"];
-        put?: never;
-        /**
-         * Create test accounts
-         * @description Owner only: 401 without a session, 403 for other users.
-         */
-        post: operations["postAdminTestAccounts"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/admin/test-accounts/{id}/assign": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Give a test account to someone
-         * @description Owner only: 401 without a session, 403 for other users.
-         */
-        post: operations["postAdminTestAccountsByIdAssign"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/admin/test-accounts/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Delete a test account
-         * @description Owner only: 401 without a session, 403 for other users.
-         */
-        delete: operations["deleteAdminTestAccountsById"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/admin/tariffs": {
         parameters: {
             query?: never;
@@ -2617,14 +2553,6 @@ export interface components {
             url: string;
             expiresAt: string;
         };
-        AssignTestAccountReq: {
-            email: string;
-        };
-        AssignTestAccountRes: {
-            email: string;
-            /** Format: int32 */
-            keys: number;
-        };
         /** @enum {string} */
         AutoMessageAudience: "all_tg" | "active_sub" | "trial_only" | "no_sub" | "past_buyers";
         /** @enum {string} */
@@ -3302,13 +3230,6 @@ export interface components {
             days: number;
             status: string;
             kind: string;
-        };
-        KeyActivity: {
-            lastSeenAt?: string;
-            /** Format: int64 */
-            rxBytes: number;
-            /** Format: int64 */
-            txBytes: number;
         };
         KeyTunnel: {
             config: components["schemas"]["TunnelConfig"];
@@ -4162,31 +4083,6 @@ export interface components {
             bot: string | null;
             lang: string;
             invites: boolean;
-        };
-        TestAccount: {
-            id: string;
-            name: string;
-            email: string;
-            /** Format: int32 */
-            devices: number;
-            expiresAt: string;
-            keys: string[];
-            createdAt: string;
-            vpnKeys: string[];
-            activity: components["schemas"]["KeyActivity"][];
-        };
-        TestAccountReq: {
-            name: string;
-            /** Format: int32 */
-            devices: number;
-        };
-        TestAccountsReq: {
-            accounts: components["schemas"]["TestAccountReq"][];
-            /** Format: int32 */
-            days?: number;
-        };
-        TestAccountsRes: {
-            accounts: components["schemas"]["TestAccount"][];
         };
         TestEmailReq: {
             to: string;
@@ -5345,102 +5241,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BlocklistRes"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    getAdminTestAccounts: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TestAccountsRes"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    postAdminTestAccounts: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TestAccountsReq"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TestAccountsRes"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    postAdminTestAccountsByIdAssign: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AssignTestAccountReq"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssignTestAccountRes"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
-    };
-    deleteAdminTestAccountsById: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OkRes"];
                 };
             };
             default: components["responses"]["Error"];

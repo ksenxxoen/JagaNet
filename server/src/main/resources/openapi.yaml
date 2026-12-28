@@ -684,77 +684,6 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/BlocklistRes'}
         default: {$ref: '#/components/responses/Error'}
-  /v1/admin/test-accounts:
-    get:
-      tags: [owner]
-      summary: Test accounts
-      operationId: getAdminTestAccounts
-      description: 'Owner only: 401 without a session, 403 for other users.'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/TestAccountsRes'}
-        default: {$ref: '#/components/responses/Error'}
-    post:
-      tags: [owner]
-      summary: Create test accounts
-      operationId: postAdminTestAccounts
-      description: 'Owner only: 401 without a session, 403 for other users.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/TestAccountsReq'}
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/TestAccountsRes'}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/admin/test-accounts/{id}/assign:
-    post:
-      tags: [owner]
-      summary: Give a test account to someone
-      operationId: postAdminTestAccountsByIdAssign
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema: {type: string}
-      description: 'Owner only: 401 without a session, 403 for other users.'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/AssignTestAccountReq'}
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/AssignTestAccountRes'}
-        default: {$ref: '#/components/responses/Error'}
-  /v1/admin/test-accounts/{id}:
-    delete:
-      tags: [owner]
-      summary: Delete a test account
-      operationId: deleteAdminTestAccountsById
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema: {type: string}
-      description: 'Owner only: 401 without a session, 403 for other users.'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/OkRes'}
-        default: {$ref: '#/components/responses/Error'}
   /v1/admin/tariffs:
     get:
       tags: [owner]
@@ -2951,19 +2880,6 @@ components:
         expiresAt: {type: string}
       required: [id, secret, code, url, expiresAt]
       x-kotlin: dev.jaganet.api.AppLoginStartRes
-    AssignTestAccountReq:
-      type: object
-      properties:
-        email: {type: string}
-      required: [email]
-      x-kotlin: dev.jaganet.api.AssignTestAccountReq
-    AssignTestAccountRes:
-      type: object
-      properties:
-        email: {type: string}
-        keys: {type: integer, format: int32}
-      required: [email, keys]
-      x-kotlin: dev.jaganet.api.AssignTestAccountRes
     AutoMessageAudience: {type: string, enum: [all_tg, active_sub, trial_only, no_sub, past_buyers], x-kotlin: dev.jaganet.api.AutoMessageAudience}
     AutoMessageButton: {type: string, enum: [renew, guide, support, none], x-kotlin: dev.jaganet.api.AutoMessageButton}
     AutoMessageEstimateReq:
@@ -3813,14 +3729,6 @@ components:
         kind: {type: string}
       required: [at, who, days, status, kind]
       x-kotlin: dev.jaganet.api.InviteReward
-    KeyActivity:
-      type: object
-      properties:
-        lastSeenAt: {type: string}
-        rxBytes: {type: integer, format: int64}
-        txBytes: {type: integer, format: int64}
-      required: [rxBytes, txBytes]
-      x-kotlin: dev.jaganet.api.KeyActivity
     KeyTunnel:
       type: object
       properties:
@@ -4888,50 +4796,6 @@ components:
       required: [linked, username, notify, telegramOnly, botUrl, bot, lang, invites]
       x-kotlin: dev.jaganet.server.http.TelegramStatusRes
       x-explicit-nulls: true
-    TestAccount:
-      type: object
-      properties:
-        id: {type: string}
-        name: {type: string}
-        email: {type: string}
-        devices: {type: integer, format: int32}
-        expiresAt: {type: string}
-        keys:
-          type: array
-          items: {type: string}
-        createdAt: {type: string}
-        vpnKeys:
-          type: array
-          items: {type: string}
-        activity:
-          type: array
-          items: {$ref: '#/components/schemas/KeyActivity'}
-      required: [id, name, email, devices, expiresAt, keys, createdAt, vpnKeys, activity]
-      x-kotlin: dev.jaganet.api.TestAccount
-    TestAccountReq:
-      type: object
-      properties:
-        name: {type: string}
-        devices: {type: integer, format: int32}
-      required: [name, devices]
-      x-kotlin: dev.jaganet.api.TestAccountReq
-    TestAccountsReq:
-      type: object
-      properties:
-        accounts:
-          type: array
-          items: {$ref: '#/components/schemas/TestAccountReq'}
-        days: {type: integer, format: int32}
-      required: [accounts]
-      x-kotlin: dev.jaganet.api.TestAccountsReq
-    TestAccountsRes:
-      type: object
-      properties:
-        accounts:
-          type: array
-          items: {$ref: '#/components/schemas/TestAccount'}
-      required: [accounts]
-      x-kotlin: dev.jaganet.api.TestAccountsRes
     TestEmailReq:
       type: object
       properties:

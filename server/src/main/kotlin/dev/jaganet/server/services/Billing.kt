@@ -33,8 +33,7 @@ class Billing(private val ctx: Ctx, private val tariffs: Tariffs) {
     companion object {
         /**
          * Gift Pro for a new account: [days] from [now], never shortening a longer active subscription.
-         * Stored as source 'test' (not counted as sales) with external_id 'gift:<user id>', so it is
-         * not a test account; at most one per user.
+         * Stored as source 'test' (not counted as sales) with external_id 'gift:<user id>'; at most one per user.
          */
         fun grantSignupPro(sql: Sql, userId: String, days: Int, now: Instant) {
             if (days <= 0) return

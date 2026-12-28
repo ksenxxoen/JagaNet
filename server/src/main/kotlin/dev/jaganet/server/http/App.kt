@@ -105,7 +105,6 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     val vlessKeys = dev.jaganet.server.services.VlessKeys(ctx, ent, tunnels)
     /** Admin control over users, payments and connections (issue #39). */
     val control by lazy { dev.jaganet.server.services.Control(ctx, ent, tunnels, keys, vlessKeys, nodes, ipLimits) }
-    val testAccounts = dev.jaganet.server.services.TestAccounts(ctx, keys, tunnels)
     val settings = Settings(ctx)
     val finance = Finance(ctx)
     /** "Invite a friend, get +14 days" (issue #40): rewards on the invited person's first payment. */

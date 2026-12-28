@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { moveItem } from "@/components/admin/SortableList";
-import { adminNode, testAccount, vlessNode } from "@/test/app";
+import { adminNode, vlessNode } from "@/test/app";
 import { byOrder, moveTargets, nodeBody, nodeValues, sshBody, sshValues, vlessBody, vlessValues } from "../nodes/nodeForm";
 import { planBody, planValues } from "../plans/Plans";
 import { fromMinor, toMinor } from "../plans/money";
 import { alertsBody, wholeOrNull } from "../settings/Alerts";
 import { portFor } from "../settings/Email";
 import { modesBody } from "../settings/Modes";
-import { parseTesters, testersCsv } from "../testers/testers";
 
 describe("nodeBody", () => {
   it("a new node: trimmed fields, upper-case country, defaults", () => {
@@ -127,7 +126,7 @@ describe("SSH access and the order", () => {
   });
 });
 
-describe("plans, test accounts and settings", () => {
+describe("plans and settings", () => {
   it("prices: major units in the field, minor units in the API", () => {
     expect(toMinor("299")).toBe(29900);
     expect(toMinor(" 4,99 ")).toBe(499);
@@ -142,23 +141,6 @@ describe("plans, test accounts and settings", () => {
     const v = { ...planValues(null, 2), name: "X", rub: "100", eur: "1" };
     expect(planBody(v)).toMatchObject({ sort: 3, trafficGb: null, priceRubMinor: 10000, priceEurMinor: 100, badge: null });
     expect(() => planBody({ ...v, eur: "0" })).toThrow("Enter prices as numbers above zero");
-  });
-
-  it("parseTesters reads tab and semicolon rows, with or without a number in front", () => {
-    expect(parseTesters("Игорь + Таня\t5\n3\tЛеня\t2\tx\nno count\n;\nBob;0\nAnn;3")).toEqual([
-      { name: "Игорь + Таня", devices: 5 },
-      { name: "Леня", devices: 2 },
-      { name: "Ann", devices: 3 },
-    ]);
-  });
-
-  it("testersCsv: BOM, semicolons, one column per key", () => {
-    const csv = testersCsv([testAccount(), testAccount({ name: 'A "B"', keys: ["k1"], vpnKeys: [] })]);
-    expect(csv.startsWith("﻿")).toBe(true);
-    const [head, first, second] = csv.slice(1).split("\r\n");
-    expect(head).toBe('"Client";"Email";"Devices";"Valid until";"Key 1";"Key 2";"AmneziaVPN key 1";"AmneziaVPN key 2"');
-    expect(first).toContain('"https://boop.example/k/key-a";"https://boop.example/k/key-b";"vpn://AAAA";"vpn://BBBB"');
-    expect(second).toMatch(/^"A ""B""";.*"k1";"";"";""$/);
   });
 
   it("the SMTP port follows the encryption unless it was changed by hand", () => {

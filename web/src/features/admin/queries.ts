@@ -39,14 +39,6 @@ export const tariffsQuery = queryOptions({ queryKey: keys.admin.tariffs(), query
 
 export const nodesQuery = queryOptions({ queryKey: keys.admin.nodes(), queryFn: () => get("/admin/nodes") });
 
-export const testersQuery = queryOptions({ queryKey: keys.admin.testers(), queryFn: () => get("/admin/test-accounts") });
-
-export const failuresQuery = (server: string, user: string) =>
-  queryOptions({
-    queryKey: keys.admin.failures(server, user),
-    queryFn: () => get("/admin/connection-failures", { query: { ...(server ? { server } : {}), ...(user ? { user } : {}) } }),
-  });
-
 export const reportsQuery = (user: string) =>
   queryOptions({ queryKey: keys.admin.reports(user), queryFn: () => get("/admin/diagnostics", { query: user ? { user } : {} }) });
 
