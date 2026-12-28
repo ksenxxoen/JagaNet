@@ -1,0 +1,82 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSession } from "@/store/session";
+import { mockApi, resetApi } from "@/test/api";
+import { ownerMe, renderApp, siteInfo } from "@/test/app";
+import type { Schema } from "@/api/typed";
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  useSession.setState({ token: null, role: null, site: null });
+  useSession.getState().setToken("tok");
+});
+afterEach(() => {
+  resetApi();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const rule = (over: Partial<Schema<"AutoMessageRule">> = {}): Schema<"AutoMessageRule"> => ({
+  id: "r1",
+  name: "Subscription reminder",
+  enabled: false,
+  triggerType: "expiring_soon",
+  offsetValue: 3,
+  offsetUnit: "days",
+  audienceFilter: "active_sub",
+  frequency: "once_per_period",
+  quietHoursEnabled: true,
+  quietHoursStart: 10,
+  quietHoursEnd: 21,
+  messageText: "Hello, {days_left} days left, {expires_at}.",
+  buttonAction: "renew",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+  sent: 142,
+  blocked: 6,
+  failed: 0,
+  matching: 14,
+  ...over,
+});
+
+describe("#/admin?tab=automessages", () => {
+  it("lists rules, substitutes preview variables and saves", async () => {
+    const user = userEvent.setup();
+    const reqs = mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/auto-messages": { rules: [rule()] },
+      "POST /admin/auto-messages/estimate": { matching: 14 },
+      "PUT /admin/auto-messages/{id}": (req) => ({ ...rule(), ...(req.body as object), matching: 14 }),
+      "POST /admin/auto-messages/{id}/test": { ok: true },
+    });
+    renderApp("/admin?tab=automessages");
+    expect(await screen.findByRole("heading", { name: "Auto-messages bot" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Subscription reminder/ })).toBeInTheDocument();
+    expect(screen.getByText("Hello, 3 days left, 31.12.2026.")).toBeInTheDocument();
+    expect(await screen.findByText("People matching now: 14")).toBeInTheDocument();
+    expect(screen.getByText("142")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(reqs.some((r) => r.method === "put" && r.url === "/admin/auto-messages/r1")).toBe(true));
+
+    await user.click(screen.getByRole("button", { name: "Send a test to yourself in Telegram" }));
+    await waitFor(() => expect(reqs.some((r) => r.method === "post" && r.url === "/admin/auto-messages/r1/test")).toBe(true));
+  });
+
+  it("the admin tab bar wraps and does not scroll", async () => {
+    mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/auto-messages": { rules: [rule()] },
+      "POST /admin/auto-messages/estimate": { matching: 0 },
+    });
+    renderApp("/admin?tab=automessages");
+    const nav = await screen.findByRole("navigation", { name: "Admin panel" });
+    expect(nav.className).toContain("flex-wrap");
+    expect(nav.className).toContain("overflow-visible");
+    expect(within(nav).getByRole("link", { name: "Auto-messages" })).toHaveAttribute("aria-current", "page");
+  });
+});

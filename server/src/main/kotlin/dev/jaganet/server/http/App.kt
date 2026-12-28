@@ -122,6 +122,9 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     }
     /** Set when TELEGRAM_BOT_TOKEN is configured and the bot started. */
     @Volatile var bot: dev.jaganet.server.telegram.TelegramBot? = null
+    /** Bot API used by auto-messages; tests set a fake. */
+    @Volatile var telegramApi: dev.jaganet.server.telegram.TelegramApi? = null
+    val autoMessages = dev.jaganet.server.services.AutoMessages(ctx, referrals)
     val blocklists = dev.jaganet.server.services.Blocklists(ctx)
     /** geoip.dat / geosite.dat on disk, and the optional download from GEO_FILES_SOURCE_URL. */
     val geoFiles = dev.jaganet.server.services.GeoFiles(

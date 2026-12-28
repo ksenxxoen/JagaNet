@@ -46,14 +46,16 @@ describe("API tab", () => {
     expect(screen.getByRole("heading", { name: "API" })).toBeInTheDocument();
   });
 
-  it("the API tab is the last of the admin tabs, and other tabs do not load Swagger UI", async () => {
+  it("the API tab is among the admin tabs, and other tabs do not load Swagger UI", async () => {
     useSession.getState().setToken("owner-token");
     mockApi({ "GET /me": me("owner"), "GET /site": {} as never, "GET /admin/control/audit": { entries: [] } });
     open("/admin?tab=audit");
     const tabs = await screen.findByRole("navigation", { name: "Admin panel" });
     const links = within(tabs).getAllByRole("link");
-    expect(links.at(-1)).toHaveAccessibleName("API");
-    expect(links.at(-1)).toHaveAttribute("href", "/admin?tab=api");
+    expect(links.some((a) => a.textContent === "API")).toBe(true);
+    expect(within(tabs).getByRole("link", { name: "API" })).toHaveAttribute("href", "/admin?tab=api");
+    expect(links.at(-1)).toHaveAccessibleName("Auto-messages");
+    expect(links.at(-1)).toHaveAttribute("href", "/admin?tab=automessages");
     expect(await screen.findByText("No actions yet")).toBeInTheDocument();
     expect(swagger).not.toHaveBeenCalled();
   });

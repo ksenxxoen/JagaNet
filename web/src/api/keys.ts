@@ -50,6 +50,7 @@ export const keys = {
     failures: (server: string, user: string) => ["admin", "failures", server, user] as const,
     reports: (user: string) => ["admin", "reports", user] as const,
     report: (id: string) => ["admin", "report", id] as const,
+    autoMessages: () => ["admin", "auto-messages"] as const,
   },
   status: {
     all: ["status"] as const,

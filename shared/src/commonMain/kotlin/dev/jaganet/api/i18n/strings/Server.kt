@@ -163,4 +163,11 @@ internal val serverStrings: List<S> = listOf(
     S("The report is too large", "Отчёт слишком большой", "Der Bericht ist zu groß"),
     S("Too many reports from this device, try again in an hour", "Слишком много отчётов с этого устройства, попробуйте через час", "Zu viele Berichte von diesem Gerät, versuche es in einer Stunde erneut"),
     S("No such report", "Такого отчёта нет", "Diesen Bericht gibt es nicht"),
+    S("Rule not found", "Правило не найдено", "Regel nicht gefunden"),
+    S("Offset must be 0 or more", "Смещение должно быть 0 или больше", "Der Abstand muss 0 oder größer sein"),
+    S("Quiet hours must be 0 to 23", "Тихие часы должны быть от 0 до 23", "Ruhezeiten müssen zwischen 0 und 23 liegen"),
+    S("Message text must be 1 to 3500 characters", "Текст сообщения должен быть от 1 до 3500 символов", "Der Nachrichtentext muss 1 bis 3500 Zeichen lang sein"),
+    S("Telegram bot is not set up", "Telegram-бот ещё не настроен", "Der Telegram-Bot ist noch nicht eingerichtet"),
+    S("Link Telegram to the owner account first", "Сначала привяжите Telegram к аккаунту владельца", "Verknüpfe zuerst Telegram mit dem Inhaberkonto"),
+    S("Message text is required", "Нужен текст сообщения", "Nachrichtentext ist erforderlich"),
 )

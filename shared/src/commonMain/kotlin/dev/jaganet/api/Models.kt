@@ -1378,3 +1378,126 @@ data class AnalyticsUserRes(
     val servers: List<AnalyticsUserServer>,
     val devices: List<AnalyticsDevice>,
 )
+
+/* ---------------- Telegram auto-messages (owner) ---------------- */
+
+@Serializable
+enum class AutoMessageTrigger {
+    @SerialName("expiring_soon") EXPIRING_SOON,
+    @SerialName("expired_ago") EXPIRED_AGO,
+    @SerialName("trial_expiring_soon") TRIAL_EXPIRING_SOON,
+    @SerialName("trial_expired_ago") TRIAL_EXPIRED_AGO,
+    @SerialName("start_no_purchase") START_NO_PURCHASE,
+    @SerialName("first_payment") FIRST_PAYMENT,
+    @SerialName("renewal_payment") RENEWAL_PAYMENT,
+    @SerialName("pending_payment") PENDING_PAYMENT,
+    @SerialName("paid_not_connected") PAID_NOT_CONNECTED,
+    @SerialName("inactive_days") INACTIVE_DAYS,
+    @SerialName("referral_registered") REFERRAL_REGISTERED,
+    @SerialName("referral_paid") REFERRAL_PAID,
+}
+
+@Serializable
+enum class AutoMessageOffsetUnit {
+    @SerialName("hours") HOURS,
+    @SerialName("days") DAYS,
+}
+
+@Serializable
+enum class AutoMessageAudience {
+    @SerialName("all_tg") ALL_TG,
+    @SerialName("active_sub") ACTIVE_SUB,
+    @SerialName("trial_only") TRIAL_ONLY,
+    @SerialName("no_sub") NO_SUB,
+    @SerialName("past_buyers") PAST_BUYERS,
+}
+
+@Serializable
+enum class AutoMessageFrequency {
+    @SerialName("once_ever") ONCE_EVER,
+    @SerialName("once_per_period") ONCE_PER_PERIOD,
+    @SerialName("once_per_7d") ONCE_PER_7D,
+    @SerialName("once_per_30d") ONCE_PER_30D,
+}
+
+@Serializable
+enum class AutoMessageButton {
+    @SerialName("renew") RENEW,
+    @SerialName("guide") GUIDE,
+    @SerialName("support") SUPPORT,
+    @SerialName("none") NONE,
+}
+
+/** Fields the owner edits. Used to create, update, estimate reach and send a test. */
+@Serializable
+data class AutoMessageRuleReq(
+    val name: String,
+    val enabled: Boolean = false,
+    val triggerType: AutoMessageTrigger,
+    val offsetValue: Int,
+    val offsetUnit: AutoMessageOffsetUnit,
+    val audienceFilter: AutoMessageAudience,
+    val frequency: AutoMessageFrequency,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStart: Int = 10,
+    val quietHoursEnd: Int = 21,
+    val messageText: String,
+    val buttonAction: AutoMessageButton,
+)
+
+@Serializable
+data class AutoMessageRule(
+    val id: String,
+    val name: String,
+    val enabled: Boolean,
+    val triggerType: AutoMessageTrigger,
+    val offsetValue: Int,
+    val offsetUnit: AutoMessageOffsetUnit,
+    val audienceFilter: AutoMessageAudience,
+    val frequency: AutoMessageFrequency,
+    val quietHoursEnabled: Boolean,
+    val quietHoursStart: Int,
+    val quietHoursEnd: Int,
+    val messageText: String,
+    val buttonAction: AutoMessageButton,
+    val createdAt: String,
+    val updatedAt: String,
+    val sent: Int = 0,
+    val blocked: Int = 0,
+    val failed: Int = 0,
+    val matching: Int = 0,
+)
+
+@Serializable
+data class AutoMessagesRes(val rules: List<AutoMessageRule>)
+
+@Serializable
+data class AutoMessageEstimateReq(
+    val triggerType: AutoMessageTrigger,
+    val offsetValue: Int,
+    val offsetUnit: AutoMessageOffsetUnit,
+    val audienceFilter: AutoMessageAudience,
+    val frequency: AutoMessageFrequency,
+    /** When set, skip people this saved rule already reached for the current period. */
+    val ruleId: String? = null,
+)
+
+@Serializable
+data class AutoMessageEstimateRes(val matching: Int)
+
+/** Optional draft: when present, the test uses these fields instead of the saved rule. */
+@Serializable
+data class AutoMessageTestReq(
+    val name: String? = null,
+    val enabled: Boolean? = null,
+    val triggerType: AutoMessageTrigger? = null,
+    val offsetValue: Int? = null,
+    val offsetUnit: AutoMessageOffsetUnit? = null,
+    val audienceFilter: AutoMessageAudience? = null,
+    val frequency: AutoMessageFrequency? = null,
+    val quietHoursEnabled: Boolean? = null,
+    val quietHoursStart: Int? = null,
+    val quietHoursEnd: Int? = null,
+    val messageText: String? = null,
+    val buttonAction: AutoMessageButton? = null,
+)

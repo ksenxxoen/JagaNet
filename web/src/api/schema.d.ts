@@ -772,6 +772,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/auto-messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Telegram auto-message rules
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminAutoMessages"];
+        put?: never;
+        /**
+         * Create an auto-message rule
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        post: operations["postAdminAutoMessages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/auto-messages/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count people who match a draft auto-message rule
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        post: operations["postAdminAutoMessagesEstimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/auto-messages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change an auto-message rule
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        put: operations["putAdminAutoMessagesById"];
+        post?: never;
+        /**
+         * Delete an auto-message rule
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        delete: operations["deleteAdminAutoMessagesById"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/auto-messages/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test auto-message to the owner
+         * @description Owner only. Sends one message to the owner Telegram chat, never to other users.
+         */
+        post: operations["postAdminAutoMessagesByIdTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/finance": {
         parameters: {
             query?: never;
@@ -2353,6 +2441,94 @@ export interface components {
             email: string;
             /** Format: int32 */
             keys: number;
+        };
+        /** @enum {string} */
+        AutoMessageAudience: "all_tg" | "active_sub" | "trial_only" | "no_sub" | "past_buyers";
+        /** @enum {string} */
+        AutoMessageButton: "renew" | "guide" | "support" | "none";
+        AutoMessageEstimateReq: {
+            triggerType: components["schemas"]["AutoMessageTrigger"];
+            /** Format: int32 */
+            offsetValue: number;
+            offsetUnit: components["schemas"]["AutoMessageOffsetUnit"];
+            audienceFilter: components["schemas"]["AutoMessageAudience"];
+            frequency: components["schemas"]["AutoMessageFrequency"];
+            ruleId?: string | null;
+        };
+        AutoMessageEstimateRes: {
+            /** Format: int32 */
+            matching: number;
+        };
+        /** @enum {string} */
+        AutoMessageFrequency: "once_ever" | "once_per_period" | "once_per_7d" | "once_per_30d";
+        /** @enum {string} */
+        AutoMessageOffsetUnit: "hours" | "days";
+        AutoMessageRule: {
+            id: string;
+            name: string;
+            enabled: boolean;
+            triggerType: components["schemas"]["AutoMessageTrigger"];
+            /** Format: int32 */
+            offsetValue: number;
+            offsetUnit: components["schemas"]["AutoMessageOffsetUnit"];
+            audienceFilter: components["schemas"]["AutoMessageAudience"];
+            frequency: components["schemas"]["AutoMessageFrequency"];
+            quietHoursEnabled: boolean;
+            /** Format: int32 */
+            quietHoursStart: number;
+            /** Format: int32 */
+            quietHoursEnd: number;
+            messageText: string;
+            buttonAction: components["schemas"]["AutoMessageButton"];
+            createdAt: string;
+            updatedAt: string;
+            /** Format: int32 */
+            sent: number;
+            /** Format: int32 */
+            blocked: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            matching: number;
+        };
+        AutoMessageRuleReq: {
+            name: string;
+            enabled?: boolean;
+            triggerType: components["schemas"]["AutoMessageTrigger"];
+            /** Format: int32 */
+            offsetValue: number;
+            offsetUnit: components["schemas"]["AutoMessageOffsetUnit"];
+            audienceFilter: components["schemas"]["AutoMessageAudience"];
+            frequency: components["schemas"]["AutoMessageFrequency"];
+            quietHoursEnabled?: boolean;
+            /** Format: int32 */
+            quietHoursStart?: number;
+            /** Format: int32 */
+            quietHoursEnd?: number;
+            messageText: string;
+            buttonAction: components["schemas"]["AutoMessageButton"];
+        };
+        AutoMessageTestReq: {
+            name?: string | null;
+            enabled?: boolean | null;
+            triggerType?: components["schemas"]["AutoMessageTrigger"] | null;
+            /** Format: int32 */
+            offsetValue?: number | null;
+            offsetUnit?: components["schemas"]["AutoMessageOffsetUnit"] | null;
+            audienceFilter?: components["schemas"]["AutoMessageAudience"] | null;
+            frequency?: components["schemas"]["AutoMessageFrequency"] | null;
+            quietHoursEnabled?: boolean | null;
+            /** Format: int32 */
+            quietHoursStart?: number | null;
+            /** Format: int32 */
+            quietHoursEnd?: number | null;
+            messageText?: string | null;
+            buttonAction?: components["schemas"]["AutoMessageButton"] | null;
+        };
+        /** @enum {string} */
+        AutoMessageTrigger: "expiring_soon" | "expired_ago" | "trial_expiring_soon" | "trial_expired_ago" | "start_no_purchase" | "first_payment" | "renewal_payment" | "pending_payment" | "paid_not_connected" | "inactive_days" | "referral_registered" | "referral_paid";
+        AutoMessagesRes: {
+            rules: components["schemas"]["AutoMessageRule"][];
         };
         /** @enum {string} */
         BillingSource: "apple" | "google" | "referral" | "dev" | "web" | "telegram" | "app" | "test";
@@ -5155,6 +5331,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminTariffsRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminAutoMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMessagesRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminAutoMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoMessageRuleReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMessageRule"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminAutoMessagesEstimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoMessageEstimateReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMessageEstimateRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    putAdminAutoMessagesById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoMessageRuleReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMessageRule"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteAdminAutoMessagesById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminAutoMessagesByIdTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoMessageTestReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkRes"];
                 };
             };
             default: components["responses"]["Error"];

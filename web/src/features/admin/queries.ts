@@ -52,3 +52,8 @@ export const reportsQuery = (user: string) =>
 
 export const reportQuery = (id: string) =>
   queryOptions({ queryKey: keys.admin.report(id), queryFn: () => get("/admin/diagnostics/{id}", { params: { id } }) });
+
+export const autoMessagesQuery = queryOptions({
+  queryKey: keys.admin.autoMessages(),
+  queryFn: () => get("/admin/auto-messages"),
+});

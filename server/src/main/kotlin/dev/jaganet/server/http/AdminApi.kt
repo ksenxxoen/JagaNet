@@ -2,6 +2,9 @@ package dev.jaganet.server.http
 
 import dev.jaganet.api.AssignTestAccountReq
 import dev.jaganet.api.AlertSettings
+import dev.jaganet.api.AutoMessageEstimateReq
+import dev.jaganet.api.AutoMessageRuleReq
+import dev.jaganet.api.AutoMessageTestReq
 import dev.jaganet.api.ErrorCode
 import dev.jaganet.api.LinkLoginReq
 import dev.jaganet.api.ModeSettings
@@ -88,6 +91,27 @@ fun Route.adminApi(s: Services) {
         val q = call.request.queryParameters["period"]
         val period = ReferralPeriod.entries.firstOrNull { Protocols.json.encodeToString(ReferralPeriod.serializer(), it).trim('"') == q } ?: ReferralPeriod.D30
         call.respond(s.finance.get(period))
+    }
+    get("/admin/auto-messages") { call.owner(); call.respond(s.autoMessages.list()) }
+    post("/admin/auto-messages") { call.owner(); call.respond(s.autoMessages.create(call.receive<AutoMessageRuleReq>())) }
+    put("/admin/auto-messages/{id}") {
+        call.owner()
+        call.respond(s.autoMessages.update(call.parameters["id"]!!, call.receive<AutoMessageRuleReq>()))
+    }
+    delete("/admin/auto-messages/{id}") {
+        call.owner()
+        s.autoMessages.delete(call.parameters["id"]!!)
+        call.respond(OkRes())
+    }
+    post("/admin/auto-messages/estimate") {
+        call.owner()
+        call.respond(s.autoMessages.estimate(call.receive<AutoMessageEstimateReq>()))
+    }
+    post("/admin/auto-messages/{id}/test") {
+        val owner = call.owner()
+        val draft = runCatching { call.receive<AutoMessageTestReq>() }.getOrNull()
+        s.autoMessages.testSend(owner.user.id, call.parameters["id"]!!, draft, s.telegramApi)
+        call.respond(OkRes())
     }
 }
 
