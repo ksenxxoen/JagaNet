@@ -111,7 +111,7 @@ const status = createRoute({
 const analytics = createRoute({
   getParentRoute: () => rootRoute,
   path: "/analytics",
-  validateSearch: pick("period", "server", "user", "view", "q", "sort", "page"),
+  validateSearch: pick("period", "server", "user", "view", "q", "sort", "page", "plan", "online", "node"),
   beforeLoad: ({ context, location }) => requireOwner(context, `#${location.href}`),
   component: lazyRouteComponent(analyticsScreen, "Analytics"),
 });

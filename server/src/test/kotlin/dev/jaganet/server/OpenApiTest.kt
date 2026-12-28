@@ -206,7 +206,7 @@ class OpenApiTest {
         answers(get, "/v1/admin/analytics", token = owner)
         answers(get, "/v1/admin/analytics", "/v1/admin/analytics?period=24h", token = owner)
         answers(get, "/v1/admin/analytics/servers/{id}", "/v1/admin/analytics/servers/${node.node.id}?period=30d", token = owner)
-        answers(get, "/v1/admin/analytics/users", "/v1/admin/analytics/users?period=90d&q=user", token = owner)
+        answers(get, "/v1/admin/analytics/users", "/v1/admin/analytics/users?period=90d&q=user&plan=free&online=offline&sort=user", token = owner)
         val userId = session.jsonObject["user"]!!.jsonObject["id"]!!.jsonPrimitive.content
         answers(get, "/v1/admin/analytics/users/{id}", "/v1/admin/analytics/users/$userId", token = owner)
         answers(get, "/v1/admin/tariffs", token = owner)

@@ -5,7 +5,8 @@
  *
  * Sorting and the page are kept in the address (?sort=-at&page=2) when `inUrl` is set, so Back and
  * a shared link show the same rows; a screen with several tables keeps them local instead. Without
- * a sort the rows keep the server's order.
+ * a sort the rows keep the server's order. `manualSort` leaves the order to the server (the heading
+ * still writes ?sort=) so a limited list is not re-sorted from the current page only.
  *
  *   <DataTable inUrl columns={[{ key: "at", header: t("Date"), cell: (p) => dateTime(p.at), sort: (p) => p.at }]}
  *              rows={q.data?.payments} rowKey={(p) => p.id} empty={t("No payments")} loading={q.isPending} error={q.error} />
@@ -94,6 +95,7 @@ export function DataTable<T>({
   total,
   defaultSort = "",
   inUrl = false,
+  manualSort = false,
   label,
   rowClassName,
   className,
@@ -114,6 +116,8 @@ export function DataTable<T>({
   defaultSort?: string;
   /** Keep the sort and the page in ?sort= and ?page= (one such table a screen). */
   inUrl?: boolean;
+  /** Rows already arrive in the requested order; headings still change ?sort=. */
+  manualSort?: boolean;
   /** The table's accessible name. */
   label?: string;
   rowClassName?: (row: T) => string | undefined;
@@ -127,9 +131,9 @@ export function DataTable<T>({
 
   const [sortKey, desc] = parseSort(state.sort);
   // Client sort is only valid when every matching row is on this page.
-  const allLoaded = total == null || total <= rows.length;
+  const allLoaded = manualSort || total == null || total <= rows.length;
   const sortCol = allLoaded ? columns.find((c) => c.key === sortKey && c.sort) : undefined;
-  const sorted = sortCol?.sort ? sortRows(rows, sortCol.sort, desc) : [...rows];
+  const sorted = !manualSort && sortCol?.sort ? sortRows(rows, sortCol.sort, desc) : [...rows];
   const count = total ?? sorted.length;
   const pages = pageSize > 0 ? Math.max(1, Math.ceil(count / pageSize)) : 1;
   const page = Math.min(state.page, pages);
