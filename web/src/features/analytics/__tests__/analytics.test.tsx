@@ -90,6 +90,7 @@ describe("#/analytics", () => {
     const user = userEvent.setup();
     const reqs = mockApi({
       ...owner,
+      "GET /admin/nodes": { nodes: [adminNode({ id: "n1", name: "West 1" })], vlessBalancer: false },
       "GET /admin/analytics/users": (r) => ({
         period: "7d",
         users: r.query.q ? [analyticsUser()] : [analyticsUser(), analyticsUser({ id: "u8", name: "Ben", email: "ben@example.test" })],
@@ -99,10 +100,53 @@ describe("#/analytics", () => {
     const table = await screen.findByRole("table", { name: "Users" });
     expect(within(table).getAllByRole("row")).toHaveLength(3);
     expect(screen.getByRole("link", { name: "Users" })).toHaveAttribute("aria-current", "page");
+    expect(asked(reqs, "/admin/analytics/users")[0].query).toEqual({ period: "7d", sort: "-traffic" });
     await user.type(screen.getByRole("searchbox", { name: "Search" }), "anna{Enter}");
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toEqual({ period: "7d", q: "anna" }));
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toEqual({ period: "7d", sort: "-traffic", q: "anna" }));
     expect(router.state.location.search).toMatchObject({ view: "users", q: "anna" });
     await waitFor(() => expect(within(screen.getByRole("table", { name: "Users" })).getAllByRole("row")).toHaveLength(2));
+  });
+
+  it("users: filters, sort and reset stay in the address and go to the server", async () => {
+    const user = userEvent.setup();
+    const reqs = mockApi({
+      ...owner,
+      "GET /admin/nodes": { nodes: [adminNode({ id: "n1", name: "West 1" })], vlessBalancer: false },
+      "GET /admin/analytics/users": { period: "30d", users: [analyticsUser()] },
+    });
+    const { router } = renderApp("/analytics?period=30d&view=users");
+    await screen.findByRole("table", { name: "Users" });
+    expect(screen.getByRole("columnheader", { name: "Traffic" })).toHaveAttribute("aria-sort", "descending");
+    expect(screen.getByRole("button", { name: "Servers" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reset filters" })).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Plan" }), "pro");
+    await waitFor(() =>
+      expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ period: "30d", plan: "pro", sort: "-traffic" }),
+    );
+    expect(router.state.location.search).toMatchObject({ period: "30d", view: "users", plan: "pro" });
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Online" }), "offline");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Server" }), "n1");
+    await waitFor(() =>
+      expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ plan: "pro", online: "offline", node: "n1" }),
+    );
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sort by" }), "seen");
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "-seen" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sort order" }), "asc");
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "seen" }));
+    expect(router.state.location.search).toMatchObject({ sort: "seen", plan: "pro", online: "offline", node: "n1" });
+
+    await user.click(screen.getByRole("button", { name: "User" }));
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "user" }));
+    expect(screen.getByRole("columnheader", { name: "User" })).toHaveAttribute("aria-sort", "ascending");
+
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toEqual({ period: "30d", sort: "user" }));
+    expect(router.state.location.search).toMatchObject({ period: "30d", view: "users", sort: "user" });
+    expect(router.state.location.search).not.toHaveProperty("plan");
+    expect(screen.queryByRole("button", { name: "Reset filters" })).not.toBeInTheDocument();
   });
 
   it("a server's page with the breadcrumbs back and its users", async () => {

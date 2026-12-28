@@ -57,7 +57,17 @@ describe("#/admin?tab=automessages", () => {
     expect(await screen.findByRole("button", { name: /Subscription reminder/ })).toBeInTheDocument();
     expect(screen.getByText("3 days before it ends")).toBeInTheDocument();
     expect(screen.getByText("Hello, 3 days left, 31.12.2026.")).toBeInTheDocument();
-    expect(screen.getByText("The message goes 3 days before the subscription ends.")).toBeInTheDocument();
+    expect(screen.queryByText("The bot writes to people in Telegram when a rule condition matches.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Example with filled-in data")).not.toBeInTheDocument();
+    expect(screen.queryByText("The message goes 3 days before the subscription ends.")).not.toBeInTheDocument();
+    expect(screen.queryByText("The bot replaces words in curly braces with each person's data.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Messages are not sent. Turn the rule on when everything is set.")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Event" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Recipients" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Message text" })).toBeInTheDocument();
+    expect(screen.queryByText("When to send")).not.toBeInTheDocument();
+    expect(screen.queryByText("Who and how often")).not.toBeInTheDocument();
+    expect(screen.queryByText("What to write")).not.toBeInTheDocument();
     expect(await screen.findByText("14")).toBeInTheDocument();
     expect(screen.getByText("people match the condition")).toBeInTheDocument();
     expect(screen.getByText("142")).toBeInTheDocument();
@@ -70,7 +80,9 @@ describe("#/admin?tab=automessages", () => {
     await user.clear(screen.getByLabelText("How far ahead"));
     await user.type(screen.getByLabelText("How far ahead"), "6");
     await user.selectOptions(screen.getByLabelText("Unit"), "hours");
-    expect(screen.getByText("The message goes if the person paid and did not connect within 6 hours.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Event")).toHaveValue("paid_not_connected");
+    expect(screen.getByLabelText("How far ahead")).toHaveValue(6);
+    expect(screen.getByLabelText("Unit")).toHaveValue("hours");
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reqs.some((r) => r.method === "put" && r.url === "/admin/auto-messages/r1")).toBe(true));
@@ -91,5 +103,17 @@ describe("#/admin?tab=automessages", () => {
     expect(nav.className).toContain("flex-wrap");
     expect(nav.className).toContain("overflow-visible");
     expect(within(nav).getByRole("link", { name: "Auto-messages" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("keeps the delivery card free of the empty-state caption", async () => {
+    mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/auto-messages": { rules: [rule({ sent: 0, blocked: 0, failed: 0 })] },
+      "POST /admin/auto-messages/estimate": { matching: 0 },
+    });
+    renderApp("/admin?tab=automessages");
+    expect(await screen.findByRole("heading", { name: "Delivery" })).toBeInTheDocument();
+    expect(screen.queryByText("Figures appear after the first send.")).not.toBeInTheDocument();
   });
 });

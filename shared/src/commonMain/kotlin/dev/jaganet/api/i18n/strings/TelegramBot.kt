@@ -34,6 +34,20 @@ internal val telegramBotStrings: List<S> = listOf(
         "Ваша подписка активна до {date}. Новая оплата продлит её.",
         "Dein Abo ist aktiv bis {date}. Eine neue Zahlung verlängert es.",
     ),
+    S("for {period}", "за {period}", "für {period}"),
+    S(
+        "up to {n} device|up to {n} devices",
+        "до {n} штуки|до {n} штук|до {n} штук",
+        "bis zu {n} Gerät|bis zu {n} Geräte",
+    ),
+    S("Traffic: {traffic}", "Трафик: {traffic}", "Datenvolumen: {traffic}"),
+    S("unlimited traffic", "безлимитный", "unbegrenzt"),
+    S("Access: instantly after payment", "Доступ: мгновенно после оплаты", "Zugang: sofort nach der Zahlung"),
+    S(
+        "Tap the button below to go to payment. The key arrives right in this chat 👇",
+        "Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇",
+        "Tippe unten auf den Button, um zur Zahlung zu gehen. Der Schlüssel kommt direkt in diesen Chat 👇",
+    ),
     // Keys
     S("Your key is off until the subscription is renewed.", "Ключ выключен до продления подписки.", "Dein Schlüssel ist aus, bis das Abo verlängert wird."),
     S("QR code of your subscription. Scan it in the app.", "QR-код вашей подписки. Отсканируйте его в приложении.", "QR-Code deines Abos. Scanne ihn in der App."),

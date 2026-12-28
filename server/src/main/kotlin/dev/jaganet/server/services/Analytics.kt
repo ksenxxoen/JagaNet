@@ -92,11 +92,25 @@ class Analytics(private val ctx: Ctx) {
 
     /**
      * Users with their devices and traffic. serverId: only devices and traffic on that server.
-     * userId: one user. q: part of the e-mail or name.
+     * userId: one user. q: part of the e-mail, name or Telegram. plan / online / node filter the list.
+     * Sort runs after the filters; empty values go last. At most [ANALYTICS_USERS_LIMIT] rows.
      */
-    private fun users(sql: Sql, since: Instant, serverId: String? = null, userId: String? = null, q: String? = null, limit: Int = 500): List<AnalyticsUser> {
+    private fun users(
+        sql: Sql,
+        since: Instant,
+        now: Instant,
+        serverId: String? = null,
+        userId: String? = null,
+        q: String? = null,
+        plan: String? = null,
+        online: String? = null,
+        node: String? = null,
+        sort: String = ANALYTICS_USERS_DEFAULT_SORT,
+        limit: Int = ANALYTICS_USERS_LIMIT,
+    ): List<AnalyticsUser> {
         val like = q?.trim()?.takeIf { it.isNotEmpty() }?.let { "%" + it.lowercase().replace("%", "\\%").replace("_", "\\_") + "%" }
-        return sql.query(
+        val seenAfter = now.minus(NODE_OFFLINE)
+        val rows = sql.query(
             """WITH dev AS (
                  SELECT d.id, d.user_id, t.server_id, t.last_seen_at FROM tunnels t JOIN devices d ON d.id = t.device_id
                  WHERE d.removed_at IS NULL AND (?::text IS NULL OR t.server_id = ?)
@@ -105,20 +119,32 @@ class Analytics(private val ctx: Ctx) {
                  FROM traffic_samples s JOIN devices d ON d.id = s.device_id
                  WHERE s.bucket >= ? AND (?::text IS NULL OR s.server_id = ?) GROUP BY d.user_id
                )
-               SELECT u.id, u.email, u.note, u.tg_username, u.tg_first_name, u.tg_last_name,
-                 (SELECT count(*)::int FROM dev WHERE dev.user_id = u.id) AS devices,
-                 (SELECT max(dev.last_seen_at) FROM dev WHERE dev.user_id = u.id) AS last_seen,
-                 (SELECT string_agg(DISTINCT v.name, '|') FROM dev JOIN servers v ON v.id = dev.server_id WHERE dev.user_id = u.id) AS server_names,
-                 (SELECT p.source FROM subscriptions p WHERE p.user_id = u.id AND p.status = 'active' AND p.expires_at > now()
-                    ORDER BY (p.source = 'test') LIMIT 1) AS paid,
-                 tr.active_devices, tr.down, tr.up, tr.tdown, tr.tup
-               FROM users u LEFT JOIN tr ON tr.user_id = u.id
-               WHERE (?::uuid IS NULL OR u.id = ?::uuid)
-                 AND (tr.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM dev WHERE dev.user_id = u.id))
-                 AND (?::text IS NULL OR lower(u.email) LIKE ? OR lower(coalesce(u.note, '')) LIKE ?)
-               ORDER BY coalesce(tr.down, 0) + coalesce(tr.up, 0) DESC, u.created_at DESC
-               LIMIT $limit""",
-            serverId, serverId, since, serverId, serverId, userId, userId, like, like, like,
+               SELECT * FROM (
+                 SELECT u.id, u.email, u.note, u.tg_username, u.tg_first_name, u.tg_last_name,
+                   (SELECT count(*)::int FROM dev WHERE dev.user_id = u.id) AS devices,
+                   (SELECT max(dev.last_seen_at) FROM dev WHERE dev.user_id = u.id) AS last_seen,
+                   (SELECT string_agg(DISTINCT v.name, '|') FROM dev JOIN servers v ON v.id = dev.server_id WHERE dev.user_id = u.id) AS server_names,
+                   (SELECT p.source FROM subscriptions p WHERE p.user_id = u.id AND p.status = 'active' AND p.expires_at > now()
+                      ORDER BY (p.source = 'test') LIMIT 1) AS paid,
+                   tr.active_devices, tr.down, tr.up, tr.tdown, tr.tup
+                 FROM users u LEFT JOIN tr ON tr.user_id = u.id
+                 WHERE (?::uuid IS NULL OR u.id = ?::uuid)
+                   AND (tr.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM dev WHERE dev.user_id = u.id))
+                   AND (?::text IS NULL OR lower(u.email) LIKE ? OR lower(coalesce(u.note, '')) LIKE ?
+                        OR lower(coalesce(u.tg_username, '')) LIKE ? OR lower(coalesce(u.tg_first_name, '')) LIKE ?
+                        OR lower(coalesce(u.tg_last_name, '')) LIKE ?)
+                   AND (?::text IS NULL OR EXISTS (SELECT 1 FROM dev WHERE dev.user_id = u.id AND dev.server_id = ?))
+               ) x
+               WHERE (?::text IS NULL OR (CASE WHEN paid IS NULL THEN 'free' WHEN paid = 'test' THEN 'test' ELSE 'pro' END) = ?)
+                 AND (?::text IS NULL
+                      OR (? = 'online' AND last_seen > ?)
+                      OR (? = 'offline' AND last_seen IS NOT NULL AND last_seen <= ?)
+                      OR (? = 'never' AND last_seen IS NULL))""",
+            serverId, serverId, since, serverId, serverId, userId, userId,
+            like, like, like, like, like, like,
+            node, node,
+            plan, plan,
+            online, online, seenAfter, online, seenAfter, online,
         ).map { r ->
             AnalyticsUser(
                 id = r.str("id"), name = r.strOrNull("note")?.takeIf { it.isNotBlank() } ?: r.str("email"), email = r.str("email"),
@@ -131,6 +157,7 @@ class Analytics(private val ctx: Ctx) {
                 telegramLastName = r.strOrNull("tg_last_name"),
             )
         }
+        return sortAnalyticsUsers(rows, sort).let { if (userId != null) it else it.take(limit) }
     }
 
     suspend fun overview(periodKey: String?): AnalyticsOverviewRes = ctx.db.run { sql ->
@@ -146,18 +173,27 @@ class Analytics(private val ctx: Ctx) {
     suspend fun server(id: String, periodKey: String?): AnalyticsServerRes = ctx.db.run { sql ->
         val p = period(periodKey); val now = ctx.now(); val since = p.start(now)
         val server = servers(sql, since, now, id).firstOrNull() ?: throw notFound("Node not found")
-        AnalyticsServerRes(p.key, p.bucket, server, points(sql, p, now, "AND s.server_id = ?", id), users(sql, since, serverId = id))
+        AnalyticsServerRes(p.key, p.bucket, server, points(sql, p, now, "AND s.server_id = ?", id), users(sql, since, now, serverId = id))
     }
 
-    suspend fun users(periodKey: String?, q: String?): AnalyticsUsersRes = ctx.db.run { sql ->
+    suspend fun users(
+        periodKey: String?,
+        q: String?,
+        plan: String? = null,
+        online: String? = null,
+        node: String? = null,
+        sort: String? = null,
+    ): AnalyticsUsersRes = ctx.db.run { sql ->
         val p = period(periodKey)
-        AnalyticsUsersRes(p.key, users(sql, p.start(ctx.now()), q = q))
+        val now = ctx.now()
+        val f = parseAnalyticsUsersQuery(q, plan, online, node, sort)
+        AnalyticsUsersRes(p.key, users(sql, p.start(now), now, q = f.q, plan = f.plan, online = f.online, node = f.node, sort = f.sort))
     }
 
     suspend fun user(id: String, periodKey: String?): AnalyticsUserRes = ctx.db.run { sql ->
         if (runCatching { java.util.UUID.fromString(id) }.isFailure) throw notFound("User not found")
         val p = period(periodKey); val now = ctx.now(); val since = p.start(now)
-        val user = users(sql, since, userId = id).firstOrNull()
+        val user = users(sql, since, now, userId = id).firstOrNull()
             ?: sql.one("SELECT id, email, note, tg_username, tg_first_name, tg_last_name FROM users WHERE id = ?::uuid", id)?.let {
                 AnalyticsUser(
                     it.str("id"), it.strOrNull("note")?.takeIf { n -> n.isNotBlank() } ?: it.str("email"), it.str("email"),

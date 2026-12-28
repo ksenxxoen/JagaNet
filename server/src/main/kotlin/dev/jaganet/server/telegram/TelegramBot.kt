@@ -651,8 +651,15 @@ class TelegramBot(
         val until = proUntil(u.userId)
         val text = buildString {
             append("💳 " + u.t("Choose a plan"))
-            for (t in tariffs) { appendLine(); append("• ${t.name}, ${period(t, u.lang)}, ${Format.terms(t.deviceLimit, t.monthlyDataLimitBytes, u.lang)}") }
-            if (until != null) { appendLine(); appendLine(); append(u.t("Your subscription is active until {date}. A new payment adds to it.", "date" to Format.date(until.toString(), u.lang))) }
+            for (t in tariffs) {
+                appendLine(); appendLine()
+                appendLine(t.name)
+                append("${period(t, u.lang)}, ${Format.terms(t.deviceLimit, t.monthlyDataLimitBytes, u.lang)}")
+            }
+            if (until != null) {
+                appendLine(); appendLine()
+                append("🟢 " + u.t("Your subscription is active until {date}. A new payment adds to it.", "date" to Format.date(until.toString(), u.lang)))
+            }
         }
         val gift = rewardDays()?.let { listOf(listOf(Btn("🎁 " + u.tp(it, "{n} day of Pro for a friend|{n} days of Pro for a friend"), "invite"))) }.orEmpty()
         show(
@@ -672,10 +679,16 @@ class TelegramBot(
             return show(u, u.t("Sorry, buying isn't available right now.") + "\n" + translate(u.lang, e.message ?: "", e.args))
         }
         val price = Format.money(tariff.priceMinor, tariff.currency, u.lang)
+        val traffic = tariff.monthlyDataLimitBytes?.let { u.t("{data} a month", "data" to Format.bytes(it, u.lang)) }
+            ?: u.t("unlimited traffic")
         val text = buildString {
-            appendLine(u.t("{product} for {price}", "product" to tariff.name, "price" to price))
-            appendLine("${period(tariff, u.lang)}, ${Format.terms(tariff.deviceLimit, tariff.monthlyDataLimitBytes, u.lang)}")
-            append(u.t("Tap the button to pay. Your VPN key arrives here right after."))
+            appendLine("${tariff.name} - $price ${u.t("for {period}", "period" to period(tariff, u.lang))}")
+            appendLine()
+            appendLine("📱 " + u.t("Devices") + ": " + u.tp(tariff.deviceLimit, "up to {n} device|up to {n} devices"))
+            appendLine("🚀 " + u.t("Traffic: {traffic}", "traffic" to traffic))
+            appendLine("⚡ " + u.t("Access: instantly after payment"))
+            appendLine()
+            append(u.t("Tap the button below to go to payment. The key arrives right in this chat 👇"))
         }
         val url = order.checkoutUrl?.let { withLang(it, u.lang) }
         show(u, text, listOf(listOf(Btn(u.t("Pay {price}", "price" to price), url = url))) + backButtons(u))

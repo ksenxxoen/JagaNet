@@ -1,12 +1,16 @@
 package dev.jaganet.server
 
 import dev.jaganet.api.DeviceInfo
+import dev.jaganet.api.DurationUnit
+import dev.jaganet.api.Format
 import dev.jaganet.api.LinkLoginReq
 import dev.jaganet.api.Platform
 import dev.jaganet.api.Protocols
+import dev.jaganet.api.TariffReq
 import dev.jaganet.api.TunnelProvisionReq
 import dev.jaganet.api.Vless
 import dev.jaganet.api.WireGuard
+import dev.jaganet.api.i18n.Lang
 import dev.jaganet.server.db.Jsonb
 import dev.jaganet.server.telegram.StartPayload
 import dev.jaganet.server.telegram.TelegramAccounts
@@ -1253,5 +1257,146 @@ class TelegramBotTest {
         bot.handle(tgCallback(721, "bc:btn:pay"))
         assertTrue(tg.sent("copyMessage").isEmpty())
         assertTrue(tg.lastScreen().buttons().none { it.second.startsWith("bc") })
+    }
+
+    /* ---------------- tariff and payment screens ---------------- */
+
+    @Test fun `the plan screen leaves a blank line after the title and lists each plan on two lines`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(1101, "/pay"))
+        val text = tg.lastScreen().screenText()
+        assertEquals(
+            """
+            💳 Выберите тариф
+
+            Pro на год
+            12 месяцев, 5 устройств, безлимитный трафик
+
+            Pro на месяц
+            1 месяц, 5 устройств, безлимитный трафик
+            """.trimIndent(),
+            text,
+        )
+        assertFalse("—" in text || "–" in text, text)
+        assertTrue(tg.lastScreen().buttons().any { it.second.startsWith("buy:") })
+    }
+
+    @Test fun `an active subscription on the plan screen starts with a green circle`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(1102, "/start"))
+        val uid = userIdOfTelegram(1102)!!
+        val until = clock.plus(Duration.ofDays(40))
+        subscriptionUntil(uid, until)
+        bot.invalidate(uid)
+        bot.handle(tgMessage(1102, "/pay"))
+        val text = tg.lastScreen().screenText()
+        val date = Format.date(until.toString(), Lang.RU)
+        assertTrue(text.startsWith("💳 Выберите тариф\n\n"), text)
+        assertTrue("\n\n🟢 Ваша подписка активна до $date. Новая оплата продлит её." in text, text)
+        assertFalse("—" in text || "–" in text, text)
+
+        bot.handle(tgCallback(1102, "lang:en", messageId = tg.screenId(), photo = true))
+        bot.handle(tgMessage(1102, "/pay"))
+        val en = tg.lastScreen().screenText()
+        assertTrue(en.startsWith("💳 Choose a plan\n\n"), en)
+        assertTrue("🟢 Your subscription is active until ${Format.date(until.toString(), Lang.EN)}. A new payment adds to it." in en, en)
+
+        bot.handle(tgCallback(1102, "lang:de", messageId = tg.screenId(), photo = true))
+        bot.handle(tgMessage(1102, "/pay"))
+        val de = tg.lastScreen().screenText()
+        assertTrue(de.startsWith("💳 Wähle einen Tarif\n\n"), de)
+        assertTrue("🟢 Dein Abo ist aktiv bis ${Format.date(until.toString(), Lang.DE)}. Eine neue Zahlung verlängert es." in de, de)
+    }
+
+    @Test fun `the payment screen shows the selected plan, devices, traffic and the next step`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(1103, "/pay"))
+        val month = tariff(MONTH)
+        val year = tariff(YEAR)
+        bot.handle(tgCallback(1103, "buy:$month", messageId = tg.screenId(), photo = true))
+        assertEquals(
+            """
+            Pro на месяц - 300 ₽ за 1 месяц
+
+            📱 Устройства: до 5 штук
+            🚀 Трафик: безлимитный
+            ⚡ Доступ: мгновенно после оплаты
+
+            Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
+            """.trimIndent(),
+            tg.lastScreen().screenText(),
+        )
+        assertTrue(tg.lastScreen().buttons().any { it.first == "Оплатить 300 ₽" }, tg.lastScreen().buttons().toString())
+        assertFalse("—" in tg.lastScreen().screenText())
+
+        bot.handle(tgCallback(1103, "pay", messageId = tg.screenId()))
+        bot.handle(tgCallback(1103, "buy:$year", messageId = tg.screenId(), photo = true))
+        assertEquals(
+            """
+            Pro на год - 2${'\u00A0'}500 ₽ за 12 месяцев
+
+            📱 Устройства: до 5 штук
+            🚀 Трафик: безлимитный
+            ⚡ Доступ: мгновенно после оплаты
+
+            Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
+            """.trimIndent(),
+            tg.lastScreen().screenText(),
+        )
+    }
+
+    @Test fun `the payment screen follows the language and a limited traffic plan`() = harness {
+        val owner = signIn("owner@test.dev").api
+        val week = owner.createTariff(TariffReq("Неделя", 7, DurationUnit.DAYS, 9_900, 199, deviceLimit = 1, trafficGb = 50, sort = 5)).tariffs.single { it.name == "Неделя" }
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(1104, "/start"))
+        bot.handle(tgCallback(1104, "buy:${week.id}", messageId = tg.screenId(), photo = true))
+        assertEquals(
+            """
+            Неделя - 99 ₽ за 7 дней
+
+            📱 Устройства: до 1 штуки
+            🚀 Трафик: 50,0 ГБ в месяц
+            ⚡ Доступ: мгновенно после оплаты
+
+            Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
+            """.trimIndent(),
+            tg.lastScreen().screenText(),
+        )
+
+        bot.handle(tgCallback(1104, "lang:en", messageId = tg.screenId()))
+        bot.handle(tgCallback(1104, "buy:${week.id}", messageId = tg.screenId()))
+        assertEquals(
+            """
+            Неделя - ${Format.money(199, "EUR", Lang.EN)} for 7 days
+
+            📱 Devices: up to 1 device
+            🚀 Traffic: ${Format.bytes(50_000_000_000L, Lang.EN)} a month
+            ⚡ Access: instantly after payment
+
+            Tap the button below to go to payment. The key arrives right in this chat 👇
+            """.trimIndent(),
+            tg.lastScreen().screenText(),
+        )
+
+        bot.handle(tgCallback(1104, "lang:de", messageId = tg.screenId()))
+        bot.handle(tgCallback(1104, "buy:${week.id}", messageId = tg.screenId()))
+        assertEquals(
+            """
+            Неделя - ${Format.money(199, "EUR", Lang.DE)} für 7 Tage
+
+            📱 Geräte: bis zu 1 Gerät
+            🚀 Datenvolumen: ${Format.bytes(50_000_000_000L, Lang.DE)} pro Monat
+            ⚡ Zugang: sofort nach der Zahlung
+
+            Tippe unten auf den Button, um zur Zahlung zu gehen. Der Schlüssel kommt direkt in diesen Chat 👇
+            """.trimIndent(),
+            tg.lastScreen().screenText(),
+        )
+        assertFalse("—" in tg.lastScreen().screenText())
     }
 }

@@ -1,11 +1,12 @@
 /**
  * #/analytics: the owner's traffic analytics. The period is ?period=
- * (remembered as anPeriod); the tabs "Servers" and "Users" (?view=users, searched with ?q=); a
- * server's page (?server=) and a person's (?user=) with breadcrumbs back to the list. Every view
- * shows the traffic in numbers, the bars by hour or day (BitTorrent on top of the rest) and a table.
+ * (remembered as anPeriod); the tabs "Servers" and "Users" (?view=users, searched with ?q=,
+ * filtered with ?plan=, ?online= and ?node=, sorted with ?sort=); a server's page (?server=) and a
+ * person's (?user=) with breadcrumbs back to the list. Every view shows the traffic in numbers, the
+ * bars by hour or day (BitTorrent on top of the rest) and a table.
  */
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { keys } from "@/api/keys";
 import { patch, post, type Schema } from "@/api/typed";
@@ -35,6 +36,7 @@ import {
   type Split,
 } from "./model";
 import { nodesQuery, overviewQuery, serverQuery, userQuery, usersQuery } from "./queries";
+import { parseUsersSort, USERS_DEFAULT_SORT, USERS_ONLINE, USERS_PLANS, usersFiltersActive, usersSortValue } from "./usersList";
 
 export function Analytics() {
   const { t } = useI18n();
@@ -225,16 +227,22 @@ function UserTable({
   period,
   withServers,
   inUrl,
+  defaultSort,
+  manualSort,
 }: {
   users: Schema<"AnalyticsUser">[];
   period: AnalyticsPeriod;
   withServers: boolean;
   inUrl?: boolean;
+  defaultSort?: string;
+  manualSort?: boolean;
 }) {
   const { t, bytes } = useI18n();
   return (
     <DataTable
       inUrl={inUrl}
+      defaultSort={defaultSort}
+      manualSort={manualSort}
       label={t("Users")}
       rows={users}
       rowKey={(u) => u.id}
@@ -243,7 +251,7 @@ function UserTable({
         {
           key: "user",
           header: t("User"),
-          sort: (u) => userName(u),
+          sort: (u) => usersSortValue(u, "user"),
           cell: (u) => (
             <>
               <Link to="/analytics" search={{ period, user: u.id }} className="font-semibold text-link">
@@ -253,21 +261,43 @@ function UserTable({
             </>
           ),
         },
-        { key: "plan", header: t("Plan"), optional: true, sort: (u) => u.plan, cell: (u) => <PlanBadge plan={u.plan} /> },
+        {
+          key: "plan",
+          header: t("Plan"),
+          optional: true,
+          sort: (u) => usersSortValue(u, "plan"),
+          cell: (u) => <PlanBadge plan={u.plan} />,
+        },
         {
           key: "devices",
           header: t("Devices"),
           title: t("Active of all"),
           optional: true,
-          sort: (u) => u.activeDevices,
+          sort: (u) => usersSortValue(u, "devices"),
           cell: (u) => devCount(u.activeDevices, u.devices),
         },
         ...(withServers
-          ? [{ key: "servers", header: t("Servers"), optional: true, cell: (u: Schema<"AnalyticsUser">) => u.servers.join(", ") }]
+          ? [
+              {
+                key: "servers",
+                header: t("Servers"),
+                optional: true,
+                sort: (u: Schema<"AnalyticsUser">) => usersSortValue(u, "servers"),
+                cell: (u: Schema<"AnalyticsUser">) => u.servers.join(", "),
+              },
+            ]
           : []),
-        { key: "traffic", header: t("Traffic"), sort: (u) => total(u.traffic), cell: (u) => bytes(total(u.traffic)) },
-        { key: "torrents", header: t("Torrents"), sort: (u) => torrentShare(u.traffic), cell: (u) => <TorrentCell s={u.traffic} /> },
-        { key: "seen", header: t("Last seen"), optional: true, sort: (u) => u.lastSeenAt, cell: (u) => <Seen at={u.lastSeenAt} /> },
+        { key: "traffic", header: t("Traffic"), sort: (u) => usersSortValue(u, "traffic"), cell: (u) => bytes(total(u.traffic)) },
+        { key: "down", header: t("Down"), optional: true, sort: (u) => usersSortValue(u, "down"), cell: (u) => bytes(u.traffic.down) },
+        { key: "up", header: t("Up"), optional: true, sort: (u) => usersSortValue(u, "up"), cell: (u) => bytes(u.traffic.up) },
+        { key: "torrents", header: t("Torrents"), sort: (u) => usersSortValue(u, "torrents"), cell: (u) => <TorrentCell s={u.traffic} /> },
+        {
+          key: "seen",
+          header: t("Last seen"),
+          optional: true,
+          sort: (u) => usersSortValue(u, "seen"),
+          cell: (u) => <Seen at={u.lastSeenAt} />,
+        },
       ]}
     />
   );
@@ -275,14 +305,100 @@ function UserTable({
 
 function UsersView({ period }: { period: AnalyticsPeriod }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as { q?: string; plan?: string; online?: string; node?: string; sort?: string };
   const [query] = usePersistedSearch("q", null, "");
-  const q = useQuery(usersQuery(period, query));
+  const plan = USERS_PLANS.includes(search.plan as (typeof USERS_PLANS)[number]) ? search.plan! : "";
+  const online = USERS_ONLINE.includes(search.online as (typeof USERS_ONLINE)[number]) ? search.online! : "";
+  const node = search.node ?? "";
+  const sort = parseUsersSort(search.sort).value;
+  const filters = { q: query, plan, online, node, sort };
+  const q = useQuery(usersQuery(period, filters));
+  const nodes = useQuery(nodesQuery);
+  const setFilter = (key: "plan" | "online" | "node" | "sort", value: string) =>
+    void navigate({
+      to: ".",
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        [key]: value === "" || (key === "sort" && value === USERS_DEFAULT_SORT) ? undefined : value,
+        page: undefined,
+      })) as never,
+      replace: true,
+    });
+  const reset = () =>
+    void navigate({
+      to: ".",
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        q: undefined,
+        plan: undefined,
+        online: undefined,
+        node: undefined,
+        page: undefined,
+      })) as never,
+      replace: true,
+    });
+  const sortKey = parseUsersSort(sort);
   return (
     <>
       <Toolbar>
-        <SearchBox label={t("Search")} placeholder={t("Name or e-mail")} />
+        <SearchBox label={t("Search")} placeholder={t("Name, e-mail or Telegram")} />
+        <Select aria-label={t("Plan")} value={plan} onChange={(e) => setFilter("plan", e.target.value)} className="sm:w-40">
+          <option value="">{t("All plans")}</option>
+          <option value="pro">{t("Pro")}</option>
+          <option value="test">{t("Test")}</option>
+          <option value="free">{t("Free")}</option>
+        </Select>
+        <Select aria-label={t("Online")} value={online} onChange={(e) => setFilter("online", e.target.value)} className="sm:w-44">
+          <option value="">{t("All activity")}</option>
+          <option value="online">{t("Online")}</option>
+          <option value="offline">{t("Offline")}</option>
+          <option value="never">{t("Never seen")}</option>
+        </Select>
+        <Select aria-label={t("Server")} value={node} onChange={(e) => setFilter("node", e.target.value)} className="sm:w-48">
+          <option value="">{t("All servers")}</option>
+          {(nodes.data?.nodes ?? []).map((n) => (
+            <option key={n.id} value={n.id}>
+              {n.name}
+            </option>
+          ))}
+        </Select>
+        <Select
+          aria-label={t("Sort by")}
+          value={sortKey.key}
+          onChange={(e) => setFilter("sort", sortKey.desc ? `-${e.target.value}` : e.target.value)}
+          className="sm:w-44"
+        >
+          <option value="user">{t("User")}</option>
+          <option value="email">{t("E-mail")}</option>
+          <option value="plan">{t("Plan")}</option>
+          <option value="devices">{t("Devices")}</option>
+          <option value="allDevices">{t("All devices")}</option>
+          <option value="servers">{t("Servers")}</option>
+          <option value="traffic">{t("Traffic")}</option>
+          <option value="down">{t("Down")}</option>
+          <option value="up">{t("Up")}</option>
+          <option value="torrents">{t("Torrents")}</option>
+          <option value="seen">{t("Last seen")}</option>
+        </Select>
+        <Select
+          aria-label={t("Sort order")}
+          value={sortKey.desc ? "desc" : "asc"}
+          onChange={(e) => setFilter("sort", e.target.value === "desc" ? `-${sortKey.key}` : sortKey.key)}
+          className="sm:w-44"
+        >
+          <option value="asc">{t("Ascending")}</option>
+          <option value="desc">{t("Descending")}</option>
+        </Select>
+        {usersFiltersActive(filters) ? (
+          <Button variant="secondary" onClick={reset}>
+            {t("Reset filters")}
+          </Button>
+        ) : null}
       </Toolbar>
-      <Loaded q={q}>{(r) => <UserTable users={r.users} period={period} withServers inUrl />}</Loaded>
+      <Loaded q={q}>
+        {(r) => <UserTable users={r.users} period={period} withServers inUrl defaultSort={USERS_DEFAULT_SORT} manualSort />}
+      </Loaded>
     </>
   );
 }

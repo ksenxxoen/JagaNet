@@ -162,7 +162,9 @@ process behind the Wintun adapter (desktop/ARCHITECTURE.md, "VLESS+Reality").
   every node). Traffic on a replica counts for the device (`vless_replicas.last_*` keep its
   counters; `traffic_samples.server_id` is the node it went through).
 - **Subscription** `/k/<token>/vless`: every location the UUID is on, active, `in_subscription`, and
-  reporting within a day, ordered by `servers.sort_order`, then name. Names: the country flag plus `display_name` (a coded label such as "Нидерланды #1 ⚡" stays after
+  reporting within a day, ordered by `servers.sort_order`, then name. When a balancing entry is
+  listed, only those entries appear; the other locations stay off the list. After the servers the
+  list shows the current plan, the remaining days, and the Telegram contact. Names: the country flag plus `display_name` (a coded label such as "Нидерланды #1 ⚡" stays after
   the flag, e.g. "🇳🇱 Нидерланды #1 ⚡"), else `country_name`, else the country in Russian ("🇫🇮 Финляндия").
   Happ uses the leading flag emoji as the list icon; without it it shows a grey globe. A name
   that already starts with a flag is left as-is. Balancing entries use the owner's display name
