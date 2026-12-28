@@ -106,7 +106,7 @@ class KeysAndSalesTest {
         assertEquals(42L, menu["chat_id"]!!.jsonPrimitive.content.toLong())
         val year = tariff(YEAR)
         assertTrue("buy:$year" in menu["reply_markup"].toString())
-        assertTrue("Pro на год, 12 месяцев, 5 устройств, безлимитный трафик" in menu.screenText())
+        assertTrue("Pro на год\n12 месяцев, 5 устройств, безлимитный трафик" in menu.screenText())
 
         bot.handle(callback(chat = 42, data = "buy:$year", messageId = 100, photo = true))
         val payUrl = tg.lastScreen()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray[0].jsonArray[0].jsonObject["url"]!!.jsonPrimitive.content

@@ -25,11 +25,6 @@ internal val telegramStrings: List<S> = listOf(
     S("Choose a language", "Выберите язык", "Wähle eine Sprache"),
     S("Sorry, buying isn't available right now.", "Извините, покупка сейчас недоступна.", "Kaufen ist gerade leider nicht möglich."),
     S("{product} for {price}", "{product} за {price}", "{product} für {price}"),
-    S(
-        "Tap the button to pay. Your VPN key arrives here right after.",
-        "Нажмите кнопку, чтобы оплатить. VPN-ключ придёт сюда сразу после оплаты.",
-        "Tippe auf den Button, um zu bezahlen. Dein VPN-Schlüssel kommt direkt danach hierher.",
-    ),
     S("Pay {price}", "Оплатить {price}", "{price} bezahlen"),
     S(
         "You don't have an active subscription yet. Choose a plan.",
