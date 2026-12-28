@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clockHour, ruleSummary, whenSentence } from "../copy";
 import { emptyDraft, renderPreview, toReq, type Rule } from "../model";
 
 describe("auto-message preview", () => {
@@ -37,5 +38,15 @@ describe("auto-message preview", () => {
     } as Rule;
     expect(toReq(rule).messageText).toBe("Hi {days_left}");
     expect(toReq(rule).enabled).toBe(true);
+  });
+
+  it("summaries and send-time sentences cover the twelve triggers", () => {
+    expect(ruleSummary("expiring_soon", 3, "days")).toBe("3 days before it ends");
+    expect(ruleSummary("paid_not_connected", 6, "hours")).toBe("Paid, but did not connect in 6 hours");
+    expect(ruleSummary("start_no_purchase", 24, "hours")).toBe("Started the bot and did not buy in 24 hours");
+    expect(ruleSummary("expired_ago", 3, "days")).toBe("3 days after the subscription ended");
+    expect(whenSentence("expiring_soon", 3, "days")).toBe("The message goes 3 days before the subscription ends.");
+    expect(whenSentence("expired_ago", 1, "days")).toBe("The message goes 1 day after the subscription ended.");
+    expect(clockHour(10)).toBe("10:00");
   });
 });

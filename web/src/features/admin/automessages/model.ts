@@ -9,16 +9,16 @@ export type ButtonAction = Schema<"AutoMessageButton">;
 export type OffsetUnit = Schema<"AutoMessageOffsetUnit">;
 
 export const TRIGGERS: { id: Trigger; label: string }[] = [
-  { id: "expiring_soon", label: "Subscription expires in N" },
-  { id: "expired_ago", label: "Subscription expired N ago" },
-  { id: "trial_expiring_soon", label: "Trial expires in N" },
-  { id: "trial_expired_ago", label: "Trial expired N ago" },
-  { id: "start_no_purchase", label: "Started the bot, no purchase" },
+  { id: "expiring_soon", label: "Subscription is about to end" },
+  { id: "expired_ago", label: "Subscription has ended" },
+  { id: "trial_expiring_soon", label: "Trial is about to end" },
+  { id: "trial_expired_ago", label: "Trial has ended" },
+  { id: "start_no_purchase", label: "Started the bot, no purchase yet" },
   { id: "first_payment", label: "First payment" },
   { id: "renewal_payment", label: "Renewal payment" },
   { id: "pending_payment", label: "Payment still pending" },
-  { id: "paid_not_connected", label: "Paid, never connected" },
-  { id: "inactive_days", label: "Inactive for N" },
+  { id: "paid_not_connected", label: "Paid, not connected yet" },
+  { id: "inactive_days", label: "Has not been active" },
   { id: "referral_registered", label: "Referral registered" },
   { id: "referral_paid", label: "Referral paid" },
 ];
@@ -45,7 +45,11 @@ export const BUTTONS: { id: ButtonAction; label: string }[] = [
   { id: "none", label: "No button" },
 ];
 
-export const VARS = ["{days_left}", "{expires_at}", "{ref_link}"] as const;
+export const VARS = [
+  { token: "{days_left}", label: "Days left" },
+  { token: "{expires_at}", label: "End date" },
+  { token: "{ref_link}", label: "Referral link" },
+] as const;
 
 export const SAMPLE = { days_left: "3", expires_at: "31.12.2026", ref_link: "https://t.me/BoopVPN_bot?start=ref_demo" };
 
