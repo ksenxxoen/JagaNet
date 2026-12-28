@@ -111,7 +111,28 @@ const status = createRoute({
 const analytics = createRoute({
   getParentRoute: () => rootRoute,
   path: "/analytics",
-  validateSearch: pick("period", "server", "user", "view", "q", "sort", "page", "plan", "online", "node"),
+  validateSearch: pick(
+    "period",
+    "server",
+    "user",
+    "view",
+    "q",
+    "sort",
+    "page",
+    "mode",
+    "segment",
+    "subStatus",
+    "payment",
+    "source",
+    "activity",
+    "client",
+    "protocol",
+    "ipLimit",
+    "torrent",
+    "online",
+    "plan",
+    "node",
+  ),
   beforeLoad: ({ context, location }) => requireOwner(context, `#${location.href}`),
   component: lazyRouteComponent(analyticsScreen, "Analytics"),
 });
@@ -138,8 +159,10 @@ export const routeTree = rootRoute.addChildren([
   admin,
 ]);
 
+const testRouters: Array<{ state: { status: "pending" | "idle" } }> = [];
+
 export function createAppRouter(queryClient: QueryClient, history: RouterHistory = createHashHistory()) {
-  return createRouter({
+  const router = createRouter({
     routeTree,
     history,
     context: { queryClient },
@@ -148,6 +171,17 @@ export function createAppRouter(queryClient: QueryClient, history: RouterHistory
     defaultPreload: false,
     scrollRestoration: true,
   });
+  if (import.meta.env.MODE === "test") testRouters.push(router);
+  return router;
+}
+
+/** Routers created in this test file, so teardown can wait until each load is idle. */
+export function appRoutersForTests() {
+  return testRouters;
+}
+
+export function resetAppRoutersForTests() {
+  testRouters.length = 0;
 }
 
 declare module "@tanstack/react-router" {

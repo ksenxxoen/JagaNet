@@ -35,6 +35,7 @@ import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
+import kotlinx.coroutines.launch
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -256,6 +257,9 @@ fun Route.website(s: Services) {
             VlessSubscription.Format.XRAY_JSON -> call.respondText(XrayConfigs.subscription(v.locations, lang, options, info), ContentType.Application.Json)
             VlessSubscription.Format.SINGBOX -> call.respondText(VlessSubscription.singBox(v.locations, lang, options, info), ContentType.Application.Json)
             VlessSubscription.Format.CLASH -> call.respondText(VlessSubscription.clash(v.locations, lang, options, info), ContentType("text", "yaml").withCharset(Charsets.UTF_8))
+        }
+        call.application.launch {
+            runCatching { s.analyticsUsers.trackSubscriptionFetch(v.userId, ua) }
         }
     }
     // QR codes: 0.png, 1.png… one per link; sub.png for the subscription URL.

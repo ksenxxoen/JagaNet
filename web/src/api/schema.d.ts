@@ -1023,7 +1023,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Traffic analytics of users
+         * Users analytics, commercial or technical
          * @description Owner only: 401 without a session, 403 for other users.
          */
         get: operations["getAdminAnalyticsUsers"];
@@ -2392,6 +2392,10 @@ export interface components {
             telegramUsername?: string;
             telegramFirstName?: string;
             telegramLastName?: string;
+            createdAt?: string;
+            online: boolean;
+            commercial?: components["schemas"]["AnalyticsUserCommercial"];
+            technical?: components["schemas"]["AnalyticsUserTechnical"];
         };
         AnalyticsUserRes: {
             period: string;
@@ -2400,6 +2404,8 @@ export interface components {
             points: components["schemas"]["TrafficPoint"][];
             servers: components["schemas"]["AnalyticsUserServer"][];
             devices: components["schemas"]["AnalyticsDevice"][];
+            commercial?: components["schemas"]["AnalyticsUserDetailCommercial"];
+            technical?: components["schemas"]["AnalyticsUserDetailTechnical"];
         };
         AnalyticsUserServer: {
             id: string;
@@ -2410,6 +2416,183 @@ export interface components {
         AnalyticsUsersRes: {
             period: string;
             users: components["schemas"]["AnalyticsUser"][];
+            mode: string;
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            pageSize: number;
+            commercialSummary?: components["schemas"]["AnalyticsCommercialSummary"];
+            technicalSummary?: components["schemas"]["AnalyticsTechnicalSummary"];
+        };
+        AnalyticsUserCommercial: {
+            subStatus: string;
+            planName?: string;
+            expiresAt?: string;
+            /** Format: int32 */
+            daysLeft?: number;
+            /** Format: int32 */
+            daysSinceExpiry?: number;
+            /** Format: int64 */
+            ltvMinor: number;
+            /** Format: int32 */
+            paidOrders: number;
+            /** Format: int32 */
+            renewals: number;
+            /** Format: int64 */
+            avgCheckMinor: number;
+            firstPaidAt?: string;
+            lastPaidAt?: string;
+            /** Format: int32 */
+            abandonedOrders: number;
+            /** Format: int64 */
+            abandonedAmountMinor: number;
+            /** Format: int32 */
+            daysToFirstPay?: number;
+            source?: string;
+            referrerName?: string;
+            referrerHandle?: string;
+            /** Format: int32 */
+            referralClicks: number;
+            /** Format: int32 */
+            invitedFriends: number;
+            /** Format: int32 */
+            bonusDays: number;
+            funnelStage: string;
+            lastBotActiveAt?: string;
+            botBlocked: boolean;
+            segments: string[];
+        };
+        AnalyticsUserTechnical: {
+            online: boolean;
+            lastSeenAt?: string;
+            traffic: components["schemas"]["TrafficSplit"];
+            trafficAllTime: components["schemas"]["TrafficSplit"];
+            torrentSharePct?: number;
+            /** Format: int32 */
+            activeDays: number;
+            /** Format: int32 */
+            periodDays: number;
+            client?: string;
+            os?: string;
+            lastSubFetchAt?: string;
+            /** Format: int32 */
+            subFetchCount: number;
+            /** Format: int32 */
+            devices: number;
+            /** Format: int32 */
+            uniqueIps: number;
+            /** Format: int32 */
+            ipLimitRejects: number;
+            /** Format: int32 */
+            ipLimitKicks: number;
+            /** Format: int32 */
+            fingerprintOverlap: number;
+            /** Format: int32 */
+            failures: number;
+            /** Format: int32 */
+            diagnostics: number;
+            lastDiagnosticAt?: string;
+            lastDiagnosticProblem?: string;
+            exitName?: string;
+            protocol?: string;
+        };
+        AnalyticsCommercialSummary: {
+            /** Format: int32 */
+            usersTotal: number;
+            /** Format: int32 */
+            usersNew: number;
+            /** Format: int32 */
+            paidActive: number;
+            paidSharePct: number;
+            /** Format: int32 */
+            trialActive: number;
+            /** Format: int64 */
+            ltvMinor: number;
+            /** Format: int64 */
+            avgCheckMinor: number;
+            /** Format: int32 */
+            paidOrders: number;
+            /** Format: int32 */
+            churnRisk: number;
+            /** Format: int32 */
+            hotLeads: number;
+        };
+        AnalyticsTechnicalSummary: {
+            /** Format: int32 */
+            onlineNow: number;
+            /** Format: int32 */
+            usersTotal: number;
+            traffic: components["schemas"]["TrafficSplit"];
+            torrentSharePct: number;
+            /** Format: int32 */
+            torrentHeavyUsers: number;
+            /** Format: int32 */
+            ipLimitUsers: number;
+        };
+        AnalyticsFunnelStep: {
+            key: string;
+            at?: string;
+            done: boolean;
+        };
+        AnalyticsOrderRow: {
+            id: string;
+            at: string;
+            label: string;
+            /** Format: int64 */
+            amountMinor: number;
+            currency: string;
+            status: string;
+            channel?: string;
+        };
+        AnalyticsCommRow: {
+            at: string;
+            kind: string;
+            label: string;
+            status: string;
+        };
+        AnalyticsDayPoint: {
+            ts: string;
+            /** Format: int64 */
+            down: number;
+            /** Format: int64 */
+            up: number;
+            /** Format: int64 */
+            torrent: number;
+            active: boolean;
+        };
+        AnalyticsNamedCount: {
+            name: string;
+            /** Format: int64 */
+            count: number;
+            sharePct?: number;
+        };
+        AnalyticsUserEvent: {
+            at: string;
+            kind: string;
+            label: string;
+            status?: string;
+        };
+        AnalyticsUserDetailCommercial: {
+            funnel: components["schemas"]["AnalyticsFunnelStep"][];
+            /** Format: int32 */
+            funnelDone: number;
+            /** Format: int32 */
+            funnelTotal: number;
+            orders: components["schemas"]["AnalyticsOrderRow"][];
+            communications: components["schemas"]["AnalyticsCommRow"][];
+            /** Format: int32 */
+            supportOpen: number;
+            /** Format: int32 */
+            supportTotal: number;
+        };
+        AnalyticsUserDetailTechnical: {
+            days: components["schemas"]["AnalyticsDayPoint"][];
+            protocols: components["schemas"]["AnalyticsNamedCount"][];
+            recentIps: components["schemas"]["AnalyticsNamedCount"][];
+            events: components["schemas"]["AnalyticsUserEvent"][];
+            exitKind?: string;
         };
         AppLoginInfo: {
             deviceName: string;
@@ -5656,7 +5839,7 @@ export interface operations {
     getAdminAnalytics: {
         parameters: {
             query?: {
-                period?: "24h" | "7d" | "30d" | "90d";
+                period?: "24h" | "7d" | "30d" | "90d" | "all";
             };
             header?: never;
             path?: never;
@@ -5679,7 +5862,7 @@ export interface operations {
     getAdminAnalyticsServersById: {
         parameters: {
             query?: {
-                period?: "24h" | "7d" | "30d" | "90d";
+                period?: "24h" | "7d" | "30d" | "90d" | "all";
             };
             header?: never;
             path: {
@@ -5704,9 +5887,10 @@ export interface operations {
     getAdminAnalyticsUsers: {
         parameters: {
             query?: {
-                period?: "24h" | "7d" | "30d" | "90d";
+                period?: "24h" | "7d" | "30d" | "90d" | "all";
                 /** @description Search text (e-mail, name or Telegram). */
                 q?: string;
+                mode?: "commercial" | "technical";
                 /** @description Subscription plan. */
                 plan?: "pro" | "test" | "free";
                 /** @description Activity from last seen (online is the last 3 minutes). */
@@ -5714,7 +5898,20 @@ export interface operations {
                 /** @description Only users with a device on this server id. */
                 node?: string;
                 /** @description Column key; a leading minus is descending. Empty values last. */
-                sort?: "user" | "-user" | "email" | "-email" | "plan" | "-plan" | "devices" | "-devices" | "allDevices" | "-allDevices" | "servers" | "-servers" | "traffic" | "-traffic" | "down" | "-down" | "up" | "-up" | "torrents" | "-torrents" | "seen" | "-seen";
+                sort?: string;
+                segment?: string;
+                subStatus?: string;
+                payment?: string;
+                source?: string;
+                activity?: string;
+                client?: string;
+                protocol?: string;
+                ipLimit?: string;
+                torrent?: string;
+                page?: number;
+                pageSize?: number;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -5737,7 +5934,7 @@ export interface operations {
     getAdminAnalyticsUsersById: {
         parameters: {
             query?: {
-                period?: "24h" | "7d" | "30d" | "90d";
+                period?: "24h" | "7d" | "30d" | "90d" | "all";
             };
             header?: never;
             path: {

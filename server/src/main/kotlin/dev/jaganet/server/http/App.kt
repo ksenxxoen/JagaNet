@@ -99,6 +99,7 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
     val referrals = Referrals(ctx) { bot?.username }
     val admin = Admin(ctx)
     val analytics = dev.jaganet.server.services.Analytics(ctx)
+    val analyticsUsers = dev.jaganet.server.services.AnalyticsUsers(ctx)
     val keys = Keys(ctx, tunnels)
     /** One VLESS key per user, outside the device limit (issue #33). */
     val vlessKeys = dev.jaganet.server.services.VlessKeys(ctx, ent, tunnels)

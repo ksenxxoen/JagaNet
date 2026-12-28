@@ -32,6 +32,7 @@ class Analytics(private val ctx: Ctx) {
         "7d" -> Period("7d", ChronoUnit.DAYS, 7)
         "30d" -> Period("30d", ChronoUnit.DAYS, 30)
         "90d" -> Period("90d", ChronoUnit.DAYS, 90)
+        "all" -> Period("all", ChronoUnit.DAYS, 90)
         else -> throw badRequest("Unknown period")
     }
 
@@ -183,12 +184,16 @@ class Analytics(private val ctx: Ctx) {
         online: String? = null,
         node: String? = null,
         sort: String? = null,
-    ): AnalyticsUsersRes = ctx.db.run { sql ->
-        val p = period(periodKey)
-        val now = ctx.now()
-        val f = parseAnalyticsUsersQuery(q, plan, online, node, sort)
-        AnalyticsUsersRes(p.key, users(sql, p.start(now), now, q = f.q, plan = f.plan, online = f.online, node = f.node, sort = f.sort))
-    }
+    ): AnalyticsUsersRes = users(io.ktor.http.Parameters.build {
+        periodKey?.let { append("period", it) }
+        q?.let { append("q", it) }
+        plan?.let { append("plan", it) }
+        online?.let { append("online", it) }
+        node?.let { append("node", it) }
+        sort?.let { append("sort", it) }
+    })
+
+    suspend fun users(params: io.ktor.http.Parameters): AnalyticsUsersRes = AnalyticsUsers(ctx).list(params)
 
     suspend fun user(id: String, periodKey: String?): AnalyticsUserRes = ctx.db.run { sql ->
         if (runCatching { java.util.UUID.fromString(id) }.isFailure) throw notFound("User not found")
@@ -223,6 +228,6 @@ class Analytics(private val ctx: Ctx) {
                 outsideLimit = it.str("kind") != "device",
             )
         }
-        AnalyticsUserRes(p.key, p.bucket, user, points(sql, p, now, "AND d.user_id = ?::uuid", id), servers, devices)
+        AnalyticsUsers(ctx).detail(id, p.key, AnalyticsUserRes(p.key, p.bucket, user, points(sql, p, now, "AND d.user_id = ?::uuid", id), servers, devices))
     }
 }
