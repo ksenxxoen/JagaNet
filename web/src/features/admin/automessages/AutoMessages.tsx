@@ -329,14 +329,13 @@ export default function AutoMessages() {
               </div>
 
               <Step n={3} title={t("Message text")} />
-              <label className="mb-3 block">
-                <Textarea
-                  aria-label={t("Message text")}
-                  rows={5}
-                  value={draft.messageText}
-                  onChange={(e) => setDraft({ ...draft, messageText: e.target.value })}
-                />
-              </label>
+              <Textarea
+                aria-label={t("Message text")}
+                className="mb-3"
+                rows={5}
+                value={draft.messageText}
+                onChange={(e) => setDraft({ ...draft, messageText: e.target.value })}
+              />
               <div className="mb-4 flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted">{t("Insert:")}</span>
                 {VARS.map((item) => (
