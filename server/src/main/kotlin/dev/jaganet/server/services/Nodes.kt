@@ -109,6 +109,11 @@ data class NodePeersRes(
     val ipLimitMode: String? = null,
     /** Source IPs to drop on this node's Xray ports when [ipLimitMode] is enforce. */
     val ipBlocks: List<String> = emptyList(),
+    /**
+     * Sticky per-user exit routing for a cascade entry. Older agents ignore this field.
+     * Present only when sticky balancing is enabled and assignments exist.
+     */
+    val exitRouting: NodeExitRouting? = null,
 )
 
 @Serializable
@@ -145,6 +150,14 @@ data class NodeSystem(
     val classes: String? = null,
     /** The agent's version (issue #39: "2" sends client addresses); older agents leave it out. */
     val agent: String? = null,
+    /** CPU steal, 0..1; older agents leave it out. */
+    val steal: Double? = null,
+    /** Packet loss to the panel, percent; older agents leave it out. */
+    val packetLoss: Double? = null,
+    /** TCP retransmitted segments since the previous report; older agents leave it out. */
+    val tcpRetrans: Long? = null,
+    /** Round trip to the panel, milliseconds; older agents leave it out. */
+    val pingMs: Double? = null,
 )
 
 /**
@@ -152,7 +165,16 @@ data class NodeSystem(
  * (`xray api bi`). [selected] are outbound tags (`boop-exit-<node id>`), [override] a target set by hand.
  */
 @Serializable
-data class NodeBalancerReport(val tag: String = "", val selected: List<String> = emptyList(), val override: String? = null)
+data class NodeBalancerReport(
+    val tag: String = "",
+    val selected: List<String> = emptyList(),
+    val override: String? = null,
+    /** Outbound tags currently in this entry's balancer pool. */
+    val exits: List<String> = emptyList(),
+    val selector: List<String> = emptyList(),
+    /** Optional connection counters from Xray, preserved when the agent sends them. */
+    val connections: kotlinx.serialization.json.JsonObject? = null,
+)
 
 @Serializable
 data class NodeReportReq(
@@ -161,11 +183,22 @@ data class NodeReportReq(
     val system: NodeSystem = NodeSystem(),
     /** Since agent version 3, optional: the balancer's choice on a cascade entry. */
     val balancer: NodeBalancerReport? = null,
+    /** Since agent version 5, optional: one minute of RTT aggregates and host health. */
+    val latency: dev.jaganet.server.monitor.NodeLatencyReport? = null,
+    /** Since agent version 6, optional: the sticky routing revision the agent last applied. */
+    val routingRevision: String? = null,
 )
 
 /** What the agent last said about the machine, plus speeds worked out from the previous report. */
 @Serializable
-internal data class StoredReport(val at: Long, val system: NodeSystem, val rxBps: Long = 0, val txBps: Long = 0, val balancer: NodeBalancerReport? = null)
+internal data class StoredReport(
+    val at: Long,
+    val system: NodeSystem,
+    val rxBps: Long = 0,
+    val txBps: Long = 0,
+    val balancer: NodeBalancerReport? = null,
+    val routingRevision: String? = null,
+)
 
 /** servers.report as stored by [Nodes.report]; null when there is none or it can't be read. */
 internal fun storedReport(r: Row): StoredReport? = r.jsonOrNull("report")?.let { runCatching { Protocols.decode<StoredReport>(it) }.getOrNull() }
@@ -215,6 +248,10 @@ private val IPV4 = Regex("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1
 class Nodes(private val ctx: Ctx) {
     /** Set after construction: the concurrent-IP cap, used in the peer list for VLESS agents. */
     var ipLimits: IpLimits? = null
+    /** Set after construction: stores optional v5 latency samples and runs incident detection. */
+    var latency: dev.jaganet.server.monitor.LatencyMonitor? = null
+    /** Set after construction: sticky per-user exit assignments for cascade entries. */
+    var sticky: StickyBalancerService? = null
     private val speedLimits = SpeedLimits(ctx)
     private val box by lazy { SecretBox("node-keys:${ctx.cfg.authSecret}") }
     /** How installs reach new machines: SSH, or a stand-in in the simulator and tests. */
@@ -730,7 +767,11 @@ class Nodes(private val ctx: Ctx) {
             .take(12).joinToString("") { "%02x".format(it) }
         val iface = when (protocol) { Protocols.AMNEZIAWG -> IFACE_AWG; Protocols.VLESS -> IFACE_XRAY; else -> IFACE_WG }
         val balancer = if (vless && VlessLocations.isBalancingEntry(ctx, s)) XrayBalancer.BALANCER else null
-        NodePeersRes(version, protocol, iface, peers, limit, inbounds, balancer, ipMode, ipBlocks)
+        val exitRouting = if (vless && VlessLocations.isBalancingEntry(ctx, s)) sticky?.routingFor(sql, serverId) else null
+        val versionWithRouting = if (exitRouting == null) version else MessageDigest.getInstance("SHA-256")
+            .digest((version + "|sticky:" + exitRouting.revision).toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+        NodePeersRes(versionWithRouting, protocol, iface, peers, limit, inbounds, balancer, ipMode, ipBlocks, exitRouting)
     }
 
     /**
@@ -749,12 +790,23 @@ class Nodes(private val ctx: Ctx) {
 
     /** Counters and machine health, every minute. */
     suspend fun report(token: String?, req: NodeReportReq) {
-        ctx.db.tx { sql -> record(sql, bySql(sql, token), req) }
+        val id = ctx.db.tx { sql ->
+            val s = bySql(sql, token)
+            record(sql, s, req)
+            s.str("id")
+        }
+        ingestLatency(id, req)
     }
 
     /** The simulator's stand-in agents report through here (no token). */
     suspend fun simulatedReport(id: String, req: NodeReportReq) {
         ctx.db.tx { sql -> record(sql, sql.one("SELECT * FROM servers WHERE id=?", id) ?: throw notFound("Node not found"), req) }
+        ingestLatency(id, req)
+    }
+
+    private suspend fun ingestLatency(id: String, req: NodeReportReq) {
+        val block = req.latency ?: return
+        runCatching { latency?.ingest(id, block, req.system.uptime) }
     }
 
     private fun record(sql: Sql, s: Row, req: NodeReportReq) {
@@ -781,7 +833,13 @@ class Nodes(private val ctx: Ctx) {
         val secs = prev?.let { (now.toEpochMilli() - it.at) / 1000.0 }?.takeIf { it > 0 }
         fun bps(a: Long, b: Long?) = if (secs == null || b == null || a < b) 0L else ((a - b) * 8 / secs).toLong()
         val balancer = req.balancer?.let { b ->
-            b.copy(tag = b.tag.take(64), selected = b.selected.take(32).map { it.take(80) }, override = b.override?.take(80)?.ifEmpty { null })
+            b.copy(
+                tag = b.tag.take(64),
+                selected = b.selected.take(32).map { it.take(80) },
+                override = b.override?.take(80)?.ifEmpty { null },
+                exits = b.exits.take(32).map { it.take(80) },
+                selector = b.selector.take(32).map { it.take(80) },
+            )
         }
         // Event log: back after silence, a restart (uptime went down).
         val lastAt = s.instantOrNull("last_report_at")
@@ -789,7 +847,10 @@ class Nodes(private val ctx: Ctx) {
             event(sql, id, now, "online", mapOf("downMinutes" to Duration.between(lastAt, now).toMinutes().toString()))
         }
         if (prev != null && prev.system.uptime > 0 && req.system.uptime in 1 until prev.system.uptime) event(sql, id, now, "restart")
-        val stored = StoredReport(now.toEpochMilli(), req.system, bps(req.system.rxBytes, prev?.system?.rxBytes), bps(req.system.txBytes, prev?.system?.txBytes), balancer)
+        val stored = StoredReport(
+            now.toEpochMilli(), req.system, bps(req.system.rxBytes, prev?.system?.rxBytes), bps(req.system.txBytes, prev?.system?.txBytes),
+            balancer, req.routingRevision?.take(40),
+        )
         sql.exec("UPDATE servers SET last_report_at=?, report=? WHERE id=?", now, Jsonb(Protocols.encode(stored).toString()), id)
         // One health sample per report for the status page's per-node charts (V24, kept 30 days).
         val online = sql.one("SELECT count(*)::int AS n FROM tunnels WHERE server_id=? AND last_seen_at > ?", id, now.minus(NODE_OFFLINE))!!.int("n")
@@ -806,6 +867,8 @@ class Nodes(private val ctx: Ctx) {
             it.exec("DELETE FROM node_metrics WHERE ts < ?", ctx.now().minus(Duration.ofDays(30)))
             it.exec("DELETE FROM node_events WHERE ts < ?", ctx.now().minus(Duration.ofDays(30)))
         }
+        latency?.prune()
+        sticky?.prune()
     }
 }
 

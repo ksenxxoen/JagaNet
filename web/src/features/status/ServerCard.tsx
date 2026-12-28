@@ -5,6 +5,7 @@
  * maintenance flag (the same request as the button in the node's form). The main server (and a
  * node on the main machine) shows the monitor's checks and charts instead (stMainCharts()).
  */
+import { useState } from "react";
 import { keys } from "@/api/keys";
 import { put, type Schema } from "@/api/typed";
 import { LineChart } from "@/components/charts/LineChart";
@@ -143,6 +144,7 @@ function NodeDetails({ x, d, now }: { x: Server; d: Overview; now: number }) {
       )}
       <h4 className="mb-0 mt-6 text-[15px]">{t("History")}</h4>
       {x.history ? <NodeCharts history={x.history} /> : <Spinner className="py-8" label={t("Loading…")} />}
+      <LatencySection x={x} now={now} />
       {x.events ? (
         <>
           <h4 className="mb-2 mt-6 text-[15px]">{t("Event log")}</h4>
@@ -163,6 +165,167 @@ function NodeDetails({ x, d, now }: { x: Server; d: Overview; now: number }) {
         </>
       ) : null}
     </>
+  );
+}
+
+function legLabel(leg: string, t: (key: string) => string) {
+  if (leg === "client_to_entry") return t("Client to entry");
+  if (leg === "entry_to_exit") return t("Entry to exit");
+  if (leg === "exit_to_internet") return t("Exit to internet");
+  return leg;
+}
+
+function LatencySection({ x, now }: { x: Server; now: number }) {
+  const { t, num } = useI18n();
+  const history = x.latencyHistory;
+  const incidents = x.latencyIncidents;
+  if (!history && !incidents) return <Spinner className="py-8" label={t("Loading…")} />;
+  const pts = (history ?? []).map((p) => ({
+    ts: p.ts,
+    clientP50: p.clientP50Ms ?? null,
+    clientP99: p.clientP99Ms ?? null,
+    entryP50: p.entryP50Ms ?? null,
+    entryP99: p.entryP99Ms ?? null,
+    internetP50: p.internetP50Ms ?? null,
+    internetP99: p.internetP99Ms ?? null,
+    retrans: p.retransPct ?? null,
+    steal: p.cpuStealPct ?? null,
+  }));
+  const last = pts[pts.length - 1];
+  const ms = (v: number) => t("{n} ms", { n: num(v) });
+  return (
+    <div className="min-w-0">
+      <h4 className="mb-2 mt-6 text-[15px]">{t("Network latency (RTT)")}</h4>
+      {pts.some((p) => p.clientP50 != null || p.entryP50 != null || p.internetP50 != null) ? (
+        <>
+          <KpiGrid
+            items={[
+              { label: t("Retransmits"), value: last?.retrans == null ? "-" : `${num(last.retrans)}%` },
+              { label: t("CPU steal"), value: last?.steal == null ? "-" : `${num(last.steal)}%` },
+            ]}
+          />
+          <LineChart
+            title={t("Client to entry, p50 and p99")}
+            points={pts}
+            series={[
+              { key: "clientP50", label: t("p50") },
+              { key: "clientP99", label: t("p99") },
+            ]}
+            format={ms}
+          />
+          <LineChart
+            title={t("Entry to exit, p50 and p99")}
+            points={pts}
+            series={[
+              { key: "entryP50", label: t("p50") },
+              { key: "entryP99", label: t("p99") },
+            ]}
+            format={ms}
+          />
+          <LineChart
+            title={t("Exit to internet, p50 and p99")}
+            points={pts}
+            series={[
+              { key: "internetP50", label: t("p50") },
+              { key: "internetP99", label: t("p99") },
+            ]}
+            format={ms}
+          />
+          <div className="mt-4 grid gap-x-4 md:grid-cols-2">
+            <LineChart
+              small
+              title={t("Retransmits, %")}
+              points={pts}
+              series={[{ key: "retrans", label: t("Retransmits") }]}
+              format={(v) => `${num(v)}%`}
+            />
+            <LineChart
+              small
+              title={t("CPU steal, %")}
+              points={pts}
+              series={[{ key: "steal", label: t("CPU steal") }]}
+              format={(v) => `${num(v)}%`}
+            />
+          </div>
+        </>
+      ) : (
+        <p className="text-muted">{t("No latency samples yet")}</p>
+      )}
+      <h4 className="mb-2 mt-6 text-[15px]">{t("Latency incidents")}</h4>
+      <IncidentFeed incidents={incidents ?? []} now={now} />
+    </div>
+  );
+}
+
+function IncidentFeed({ incidents, now }: { incidents: Schema<"LatencyIncident">[]; now: number }) {
+  const { t, num, lang } = useI18n();
+  if (!incidents.length) return <p className="text-muted">{t("No latency incidents")}</p>;
+  return (
+    <Card className="min-w-0 p-0">
+      <ul className="m-0 list-none p-0">
+        {incidents.map((inc) => (
+          <IncidentRow key={inc.id} inc={inc} now={now} t={t} num={num} lang={lang} />
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function IncidentRow({
+  inc,
+  now,
+  t,
+  num,
+  lang,
+}: {
+  inc: Schema<"LatencyIncident">;
+  now: number;
+  t: ReturnType<typeof useI18n>["t"];
+  num: ReturnType<typeof useI18n>["num"];
+  lang: ReturnType<typeof useI18n>["lang"];
+}) {
+  const [open, setOpen] = useState(false);
+  const started = Date.parse(inc.startedAt);
+  const ended = inc.resolvedAt ? Date.parse(inc.resolvedAt) : now;
+  const span = Number.isFinite(started) ? duration(Math.max(0, ended - started)) : "";
+  const peak = inc.peakP99Ms ?? inc.peakP90Ms;
+  const evidence = inc.evidence && typeof inc.evidence === "object" ? Object.entries(inc.evidence as Record<string, unknown>) : [];
+  return (
+    <li className="min-w-0 border-b border-line-soft px-4 py-3 last:border-b-0">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <Level tone={inc.status === "open" ? "warn" : "ok"}>{inc.status === "open" ? t("Open incident") : t("Resolved incident")}</Level>
+        <span className="text-[13px] text-muted tnum">{fullTime(lang, inc.startedAt)}</span>
+        <span>{legLabel(inc.leg, t)}</span>
+        {inc.target ? <span className="font-mono text-[13px] text-muted">{inc.target}</span> : null}
+        {span ? <span className="text-muted">{span}</span> : null}
+      </div>
+      <p className="mb-0 mt-1">
+        {peak == null ? null : (
+          <>
+            {t("Peak RTT")}: {t("{n} ms", { n: num(peak) })}
+            {". "}
+          </>
+        )}
+        {inc.causeSummary || t("Cause")}
+      </p>
+      {evidence.length ? (
+        <div className="mt-2">
+          <Button size="sm" variant="secondary" onClick={() => setOpen((v) => !v)}>
+            {open ? t("Hide evidence") : t("Show evidence")}
+          </Button>
+          {open ? (
+            <dl className="mt-2 grid min-w-0 gap-1 text-[13px] sm:grid-cols-2">
+              {evidence.map(([k, v]) => (
+                <div key={k} className="min-w-0 break-words">
+                  <dt className="inline text-muted">{k}: </dt>
+                  <dd className="inline">{String(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
   );
 }
 

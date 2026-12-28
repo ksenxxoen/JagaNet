@@ -19,9 +19,9 @@ export default function Users() {
 
 function UserList() {
   const { t } = useI18n();
-  const { q = "", page: pageQ } = useSearch({ strict: false }) as { q?: string; page?: string };
+  const { q = "", page: pageQ, server = "" } = useSearch({ strict: false }) as { q?: string; page?: string; server?: string };
   const page = Math.max(1, Number.parseInt(String(pageQ ?? "1"), 10) || 1);
-  const r = useQuery({ ...usersQuery(q, page), placeholderData: (prev) => prev });
+  const r = useQuery({ ...usersQuery(q, page, server), placeholderData: (prev) => prev });
   const placeholder = r.data?.telegramUsernames
     ? t("E-mail, Telegram id or @name, key UUID, key link, IP")
     : t("E-mail, Telegram id, key UUID, key link, IP");
@@ -30,7 +30,11 @@ function UserList() {
       <Toolbar>
         <SearchBox label={t("Find")} placeholder={placeholder} className="sm:max-w-md" />
       </Toolbar>
-      {q ? null : <p className="mb-3 mt-0 text-muted">{t("Newest users")}</p>}
+      {server ? (
+        <p className="mb-3 mt-0 text-muted">{t("Users online on this node")}</p>
+      ) : q ? null : (
+        <p className="mb-3 mt-0 text-muted">{t("Newest users")}</p>
+      )}
       {r.isError ? (
         <ErrorState error={r.error} onRetry={() => void r.refetch()} />
       ) : !r.data ? (

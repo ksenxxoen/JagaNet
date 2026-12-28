@@ -77,6 +77,9 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
             }
         }
         launch {
+            runCatching { services.hostkey.warm() }.onFailure { log.error("hoster inventory warm-up failed", it) }
+        }
+        launch {
             runCatching { services.tunnels.resyncLocalPeers() }
                 .onSuccess { log.info("VPN peers in place: {}", it) }.onFailure { log.error("peer sync failed", it) }
         }
@@ -117,6 +120,14 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
             while (true) {
                 delay(collectEveryMs)
                 runCatching { services.traffic.collect() }.onFailure { log.error("traffic collection failed", it) }
+            }
+        }
+        if (ctx.cfg.sticky.enabled) launch {
+            val every = ctx.cfg.sticky.intervalSeconds * 1000L
+            delay(every)
+            while (true) {
+                runCatching { services.sticky.tick() }.onFailure { log.error("sticky balancer failed", it) }
+                delay(every)
             }
         }
     }.start(wait = wait)

@@ -46,6 +46,33 @@ class I18nTest {
     private fun keysIn(f: File): List<String> = keyCall.findAll(f.readText())
         .map { it.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n") }.toList()
 
+    @Test fun `topology texts have Russian and do not fall back to the English key`() {
+        val dir = File(root, "web/src/features/status/topology")
+        val keys = dir.walk().filter { it.extension in WEB }.flatMap { keysIn(it) }.distinct().toList()
+        assertTrue(keys.isNotEmpty(), "topology sources have no texts")
+        val known = I18n.all.associate { it.en to it.ru }
+        val bad = keys.mapNotNull { key ->
+            val ru = known[key]
+            when {
+                ru == null -> "$key has no Russian text"
+                ru == key && key != "steal" -> "$key stays English"
+                "short" in ru -> "$key still says short: $ru"
+                else -> null
+            }
+        }
+        assertTrue(bad.isEmpty(), bad.joinToString("\n"))
+        assertEquals("Точка входа", I18n.tr(Lang.RU, "Entry point"))
+        assertEquals("46 польз.", I18n.tr(Lang.RU, "{n} users short", "n" to 46))
+        assertEquals("20 Мбит/с", I18n.tr(Lang.RU, "{n} Mbit/s short", "n" to 20))
+        assertEquals("Нажмите для деталей", I18n.tr(Lang.RU, "Click for details"))
+        assertEquals("Свернуть детали", I18n.tr(Lang.RU, "Hide details"))
+        assertEquals("Выходной сервер", I18n.tr(Lang.RU, "Exit server"))
+        assertEquals("Таймлайн инцидентов за 24 часа", I18n.tr(Lang.RU, "Incident timeline for 24 hours"))
+        assertEquals("Сейчас", I18n.tr(Lang.RU, "Now"))
+        assertEquals("Показать список аварий (2)", I18n.tr(Lang.RU, "Show incident list ({n})", "n" to 2))
+        assertEquals("Скрыть список аварий", I18n.tr(Lang.RU, "Hide incident list"))
+    }
+
     @Test fun `every text in the code has Russian and German`() {
         val known = I18n.all.map { it.en }.toSet()
         val missing = sources.flatMap { f -> keysIn(f).filter { it !in known }.map { "${f.relativeTo(root)}: \"$it\"" } }.distinct()

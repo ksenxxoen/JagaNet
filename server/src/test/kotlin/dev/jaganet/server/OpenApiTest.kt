@@ -191,6 +191,7 @@ class OpenApiTest {
         val nodeToken = node.command.substringAfter("NODE_TOKEN=").substringBefore(' ')
         services.nodes.register(nodeToken, dev.jaganet.server.services.NodeRegisterReq("203.0.113.7", 51821, "amneziawg"))
         answers(get, "/v1/admin/servers/overview", token = owner)
+        answers(get, "/v1/admin/topology", token = owner)
         // An open card: the node's history, inbounds and events are in the answer too (the status page, W-8).
         val open = answers(get, "/v1/admin/servers/overview", "/v1/admin/servers/overview?range=7d&open=${node.node.id}", token = owner)
         val card = open.jsonObject["servers"]!!.jsonArray.map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == node.node.id }

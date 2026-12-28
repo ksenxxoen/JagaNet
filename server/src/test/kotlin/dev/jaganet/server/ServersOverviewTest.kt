@@ -122,7 +122,7 @@ class ServersOverviewTest {
         // The main server's VPN follows the monitor: VPN, database or website down is red, other warnings orange,
         // checks about other machines (nodes, block lists) don't count.
         val local = node(remote = false)
-        val vpnDown = HealthCheck("vpn", CheckLevel.CRITICAL, "The VPN interface doesn't answer")
+        val vpnDown = HealthCheck("vpn", CheckLevel.CRITICAL, "{server}: VPN interface {proto} on {iface} does not answer ({error})")
         val disk = HealthCheck("disk", CheckLevel.WARNING, "{free} free of {total}", mapOf("free" to "3 GB", "total" to "40 GB"))
         val nodes = HealthCheck("nodes", CheckLevel.CRITICAL, "No contact with {names}", mapOf("names" to "Silent"))
         assertEquals("ok", ServersOverview.classify(local, listOf(nodes)).first)

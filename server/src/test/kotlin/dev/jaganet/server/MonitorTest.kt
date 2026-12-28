@@ -77,8 +77,10 @@ class MonitorTest {
         assertTrue(sent.isEmpty(), "two bad minutes are not an alert yet")
         minute(m, p)
         assertEquals(1, sent.size)
-        assertTrue(sent[0].subject.startsWith("[Boop VPN] Проблема"), sent[0].subject)
+        assertTrue(sent[0].subject.startsWith("Проблема"), sent[0].subject)
+        assertTrue("[Boop VPN]" !in sent[0].subject && "BoopVPN" !in sent[0].subject, sent[0].subject)
         assertTrue("1.1.1.1" in sent[0].text && "30" in sent[0].text, sent[0].text)
+        assertTrue("MSK" in sent[0].text && "UTC" !in sent[0].text, sent[0].text)
         repeat(5) { minute(m, p) }
         assertEquals(1, sent.size, "no repeats while it lasts")
         assertEquals(1, m.overview("1h").alerts.count { it.resolvedAt == null })
@@ -86,8 +88,25 @@ class MonitorTest {
         p.loss = 0.0
         repeat(2) { minute(m, p) }
         assertEquals(2, sent.size)
-        assertTrue(sent[1].subject.startsWith("[Boop VPN] Исправлено"), sent[1].subject)
+        assertTrue(sent[1].subject.startsWith("Исправлено"), sent[1].subject)
+        assertTrue("[Boop VPN]" !in sent[1].subject, sent[1].subject)
         assertTrue(m.overview("1h").alerts.single().resolvedAt != null)
+    }
+
+    @Test fun `a warning that becomes critical is announced as worsened`() = harness {
+        val p = FakeProbe(); val sent = mutableListOf<Sent>()
+        val m = monitor(p, sent)
+        minute(m, p)
+        p.loss = 10.0
+        repeat(3) { minute(m, p) }
+        assertEquals(1, sent.size)
+        assertTrue(sent[0].subject.startsWith("Предупреждение"), sent[0].subject)
+        p.loss = 30.0
+        minute(m, p)
+        assertEquals(2, sent.size)
+        assertTrue(sent[1].subject.startsWith("Проблема усугубилась"), sent[1].subject)
+        assertTrue("[Boop VPN]" !in sent[1].subject, sent[1].subject)
+        assertTrue("MSK" in sent[1].text, sent[1].text)
     }
 
     @Test fun `a busy channel and the hosting traffic allowance raise warnings`() = harness {

@@ -31,6 +31,7 @@ import dev.jaganet.server.services.Billing
 import dev.jaganet.server.services.Entitlements
 import dev.jaganet.server.services.EmailSender
 import dev.jaganet.server.monitor.AlertSink
+import dev.jaganet.server.monitor.TelegramAlertSink
 import dev.jaganet.server.monitor.LinuxProbe
 import dev.jaganet.server.monitor.Monitor
 import dev.jaganet.server.monitor.SystemProbe
@@ -132,22 +133,29 @@ class Services(val ctx: Ctx, probe: SystemProbe = LinuxProbe()) {
 
     /** The geo mirror for this subscription request, or null when no mirror URL is configured. */
     fun geoMirror(clientIp: String?) = ctx.cfg.vlessSub.geoMirror(homeCidrs.matches(clientIp))
+    private fun alertSinks(): List<AlertSink> = buildList {
+        val smtp = ctx.live.smtp
+        if (smtp != null && ctx.live.alertEmails.isNotEmpty()) add(AlertSink { subj, text -> EmailSender(smtp).send(ctx.live.alertEmails, subj, text) })
+        bot?.let { b -> ctx.live.alertTelegramChats.forEach { chat -> add(TelegramAlertSink { subj, text -> b.sendText(chat, "$subj\n\n$text") }) } }
+    }
     val monitor = Monitor(
         ctx, probe,
-        sinks = {
-            buildList {
-                val smtp = ctx.live.smtp
-                if (smtp != null && ctx.live.alertEmails.isNotEmpty()) add(AlertSink { subj, text -> EmailSender(smtp).send(ctx.live.alertEmails, subj, text) })
-                bot?.let { b -> ctx.live.alertTelegramChats.forEach { chat -> add(AlertSink { subj, text -> b.sendText(chat, "$subj\n\n$text") }) } }
-            }
-        },
+        sinks = { alertSinks() },
         botAlive = { bot?.lastPollOk },
         botEnabled = ctx.cfg.telegramBotToken != null,
         botStats = { bot?.metrics?.snapshot() },
         blocklists = blocklists,
     )
+    /** Per-node RTT samples, incident detection and latency alerts. */
+    val latency = dev.jaganet.server.monitor.LatencyMonitor(ctx, sinks = { alertSinks() }).also { nodes.latency = it }
+    /** Sticky per-user exit assignments for cascade entries. */
+    val sticky = dev.jaganet.server.services.StickyBalancerService(ctx).also { nodes.sticky = it }
     /** The owner's status page in one answer (GET /admin/servers/overview). */
-    val serversOverview = dev.jaganet.server.services.ServersOverview(ctx, nodes, monitor)
+    val serversOverview = dev.jaganet.server.services.ServersOverview(ctx, nodes, monitor, latency)
+    /** Optional hosting inventory for the topology view. Unset key = empty answers. */
+    val hostkey = dev.jaganet.server.services.HostkeyClient(ctx)
+    /** Live network graph for the admin topology view. */
+    val topology = dev.jaganet.server.services.NetworkTopology(ctx, nodes, serversOverview, hostkey, blocklists, sticky)
 }
 
 @Serializable

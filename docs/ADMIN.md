@@ -78,7 +78,7 @@ keep working, their devices just show no IP. Telegram usernames: the search and 
 `users.telegram_username` (or `tg_username`) column if one exists (issue #38 adds it); without it,
 Telegram search is by numeric id. API (owner only, 403 for others): `GET /v1/admin/control/dashboard`,
 `GET|PUT /v1/admin/control/settings` `{sharingThreshold}`, `GET /v1/admin/control/audit?user=`,
-`GET /v1/admin/users?q=`, `GET /v1/admin/users/{id}`, `POST /v1/admin/users/{id}/extend|grant`
+`GET /v1/admin/users?q=&server=`, `GET /v1/admin/users/{id}`, `POST /v1/admin/users/{id}/extend|grant`
 `{days, tariffId?, comment?}`, `POST …/plan` `{tariffId}`, `POST …/block` `{reason}`,
 `POST …/unblock`, `PUT …/note` `{note}`, `POST …/devices/{device}/reissue`,
 `DELETE …/devices/{device}`, `GET /v1/admin/payments?from=&to=&status=&q=`,
@@ -111,6 +111,7 @@ Telegram search is by numeric id. API (owner only, 403 for others): `GET /v1/adm
   413 above; 5 per device per hour, 429 above), `GET /v1/admin/diagnostics?user=` and
   `GET /v1/admin/diagnostics/{id}` (owner only). Kept 30 days (hourly cleanup). Table `diagnostics`
   (migration V16).
+- **Network topology**: `#/status` draws clients, cascade entries and exit nodes from `GET /v1/admin/topology` (owner only). Only active servers that are reporting appear on the graph; disabled, maintenance and silent servers stay in a collapsed list. Compact boxes show live users, ping and speed; exit nodes also show the hoster location and monthly outgoing quota when `HOSTKEY_API_KEY` is set. A click opens the details; **User list** opens `#/admin?tab=users&server=<id>` with only the users currently active on that node. The hoster client is optional: without the key, or when the hoster is unreachable, the graph still loads. Answers are kept in memory for `HOSTKEY_CACHE_SECONDS` (60 to 120, default 90). The older server table stays under **Show server list**.
 - **Nodes** (status and notes, issue #10): each node's edit form has **In the apps**: a status
   (`ok`; `degraded`: works with problems, the apps pick it last; `blocked`: blocked by some
   networks, "Fastest" skips it but a country picked by hand still connects; `maintenance`: the
@@ -161,11 +162,11 @@ Every minute, kept 30 days, page `#/status`:
 - **Services**: VPN interface (devices, online now), database, website over HTTPS, certificate, Telegram bot.
 - **Resources**: CPU, memory, disk.
 
-The page `#/status` ("Состояние серверов", issue #115) makes one request every 15 seconds,
-`GET /v1/admin/servers/overview?range=1h|24h|7d|30d&open=<server ids>` (owner only). The main screen is
-one list: a summary line ("Всего N · работает X · проблем Y · не отвечают Z"), a filter (all, problems,
-not responding, off) and a search by name, then one row per server, problems first, the main server's
-own row (its site, database, bot…) among them. A row has the name (`display_name`, the technical id in
+The page `#/status` ("Состояние серверов", issue #115) shows the live network topology first, then a
+collapsed server list. The list still uses `GET /v1/admin/servers/overview?range=1h|24h|7d|30d&open=<server ids>`
+every 15 seconds (owner only): a summary line, a filter (all, problems, not responding, off) and a search
+by name, then one row per server, problems first, the main server's own row (its site, database, bot…)
+among them. A row has the name (`display_name`, the technical id in
 small type, the role: entry, exit, hidden from subscription), one **State** column with the status in
 words (`Работает`, `Проблема`, `Не отвечает`, `Отключён (обслуживание)`) and a short reason ("нет отчёта
 12 мин", "CPU 95%"), the last report, online users / connections, CPU, memory, disk and traffic for a
@@ -180,7 +181,12 @@ exits, charts of one color for 1 hour to 30 days (gaps in reports are gaps in th
 down), maintenance on / off. Events are in `node_events` (V26, kept 30 days): "online" and "restart"
 are written when the agent reports, "offline" by the monitor. The main server's card keeps the
 monitoring sections below. Disk of a node comes from agent version 3 built after #115 (older agents
-show "not reported").
+show "not reported"). Agent version 5 also sends an optional `latency` block. The open card then shows
+**Network latency (RTT)** charts by leg (client to entry, entry to exit, exit to internet) and a
+**Latency incidents** feed with the automatic cause. Samples live in `node_latency_samples` and
+incidents in `latency_incidents` (V32, kept 30 days). Older agents omit the block and keep reporting
+as before. Series: `GET /v1/admin/nodes/{id}/latency?range=1h|6h|24h|7d|30d`. Incidents:
+`GET /v1/admin/latency/incidents`.
 
 **Maintenance** (`servers.maintenance`, V26): the button on the card, or
 `PUT /v1/admin/nodes/{id}/maintenance` `{maintenance: true|false}` (owner only), marks a node that is

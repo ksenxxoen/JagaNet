@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -130,8 +131,11 @@ class Control(
      * token (or the whole link), client IP, or the admin's note. Empty: every user, newest first,
      * one page at a time ([page] / [offset] / [limit]).
      */
-    suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null): CtlUsersRes = ctx.db.run { sql ->
+    suspend fun search(query: String?, page: String? = null, offset: String? = null, limit: String? = null, server: String? = null): CtlUsersRes = ctx.db.run { sql ->
         val q = query?.trim().orEmpty().take(200)
+        val node = server?.trim()?.takeIf { it.isNotEmpty() }?.take(80)?.let { key ->
+            ExitPresence.loadContext(sql, now = ctx.now()).resolveKey(key)
+        }
         val (pageNo, pageSize, off) = ctlUsersPage(page, offset, limit)
         val threshold = settings(sql).sharingThreshold
         val uname = usernameColumn(sql)
@@ -139,9 +143,17 @@ class Control(
         val ids: List<String>
         val kinds: Map<String, String?>
         val total: Int
+        val onNode: Set<String>? = node?.let { activeOn(sql, it, now) }
         if (q.isEmpty()) {
-            total = sql.one("SELECT count(*)::int AS n FROM users")!!.int("n")
-            ids = sql.query("SELECT id FROM users ORDER BY created_at DESC, id LIMIT ? OFFSET ?", pageSize, off).map { it.str("id") }
+            if (onNode != null) {
+                val ordered = if (onNode.isEmpty()) emptyList()
+                else sql.query("SELECT id FROM users ORDER BY created_at DESC, id").map { it.str("id") }.filter { it in onNode }
+                total = ordered.size
+                ids = ordered.drop(off).take(pageSize)
+            } else {
+                total = sql.one("SELECT count(*)::int AS n FROM users")!!.int("n")
+                ids = sql.query("SELECT id FROM users ORDER BY created_at DESC, id LIMIT ? OFFSET ?", pageSize, off).map { it.str("id") }
+            }
             kinds = emptyMap()
         } else {
             val found = linkedMapOf<String, String?>()
@@ -171,7 +183,7 @@ class Control(
             }
             add("email", "SELECT id FROM users WHERE email ILIKE ? ORDER BY created_at DESC, id", like(q))
             add("note", "SELECT id FROM users WHERE note ILIKE ? ORDER BY created_at DESC, id", like(q))
-            val all = found.entries.toList()
+            val all = found.entries.filter { onNode == null || it.key in onNode }
             total = all.size
             val slice = all.drop(off).take(pageSize)
             ids = slice.map { it.key }
@@ -186,6 +198,29 @@ class Control(
             pageSize = pageSize,
             offset = off,
         )
+    }
+
+    /** Users with a tunnel or replica seen on [server] in the last few minutes, plus cascade users assigned to that exit. */
+    private fun activeOn(sql: Sql, server: String, now: Instant): Set<String> {
+        val ids = siblingServers(sql, server)
+        return ExitPresence.onlineUsersOn(sql, ids, now) + ExitPresence.loadContext(sql, now).onlineUserIds(server)
+    }
+
+    /** Entry profiles on one physical host count as one balancer, so a user filter covers every profile. */
+    private fun siblingServers(sql: Sql, server: String): List<String> {
+        val rows = sql.query("SELECT id, cascade_role, protocols, endpoint_host FROM servers")
+        val host = rows.firstOrNull { it.str("id") == server }?.let { hostKey(it) } ?: return listOf(server)
+        val role = rows.first { it.str("id") == server }.strOrNull("cascade_role")
+        if (role != CASCADE_ENTRY || host.isBlank()) return listOf(server)
+        return rows.filter { it.strOrNull("cascade_role") == CASCADE_ENTRY && hostKey(it) == host }.map { it.str("id") }.ifEmpty { listOf(server) }
+    }
+
+    private fun hostKey(r: Row): String {
+        val vless = r.json("protocols")["vless"] as? JsonObject
+        val host = (vless?.get("host") as? JsonPrimitive)?.contentOrNull
+            ?: r.strOrNull("endpoint_host")
+            ?: ""
+        return host.substringBefore(':').lowercase()
     }
 
     private fun userRow(sql: Sql, id: String, matched: String?, threshold: Int, now: Instant): CtlUserRow? {
