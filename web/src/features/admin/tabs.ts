@@ -14,6 +14,7 @@ export const ADMIN_TABS = [
   { key: "modes", label: "Test modes" },
   { key: "audit", label: "Admin log" },
   { key: "api", label: "API" },
+  { key: "automessages", label: "Auto-messages" },
 ] as const;
 
 export type AdminTab = (typeof ADMIN_TABS)[number]["key"];

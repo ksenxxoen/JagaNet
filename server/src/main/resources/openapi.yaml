@@ -808,6 +808,117 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AdminTariffsRes'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/auto-messages:
+    get:
+      tags: [owner]
+      summary: Telegram auto-message rules
+      operationId: getAdminAutoMessages
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutoMessagesRes'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [owner]
+      summary: Create an auto-message rule
+      operationId: postAdminAutoMessages
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutoMessageRuleReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutoMessageRule'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/auto-messages/estimate:
+    post:
+      tags: [owner]
+      summary: Count people who match a draft auto-message rule
+      operationId: postAdminAutoMessagesEstimate
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutoMessageEstimateReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutoMessageEstimateRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/auto-messages/{id}:
+    put:
+      tags: [owner]
+      summary: Change an auto-message rule
+      operationId: putAdminAutoMessagesById
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutoMessageRuleReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutoMessageRule'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [owner]
+      summary: Delete an auto-message rule
+      operationId: deleteAdminAutoMessagesById
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OkRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/auto-messages/{id}/test:
+    post:
+      tags: [owner]
+      summary: Send a test auto-message to the owner
+      operationId: postAdminAutoMessagesByIdTest
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      description: 'Owner only. Sends one message to the owner Telegram chat, never to other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutoMessageTestReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OkRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/finance:
     get:
       tags: [owner]
@@ -2607,6 +2718,108 @@ components:
         keys: {type: integer, format: int32}
       required: [email, keys]
       x-kotlin: dev.jaganet.api.AssignTestAccountRes
+    AutoMessageAudience: {type: string, enum: [all_tg, active_sub, trial_only, no_sub, past_buyers], x-kotlin: dev.jaganet.api.AutoMessageAudience}
+    AutoMessageButton: {type: string, enum: [renew, guide, support, none], x-kotlin: dev.jaganet.api.AutoMessageButton}
+    AutoMessageEstimateReq:
+      type: object
+      properties:
+        triggerType: {$ref: '#/components/schemas/AutoMessageTrigger'}
+        offsetValue: {type: integer, format: int32}
+        offsetUnit: {$ref: '#/components/schemas/AutoMessageOffsetUnit'}
+        audienceFilter: {$ref: '#/components/schemas/AutoMessageAudience'}
+        frequency: {$ref: '#/components/schemas/AutoMessageFrequency'}
+        ruleId: {type: [string, 'null']}
+      required: [triggerType, offsetValue, offsetUnit, audienceFilter, frequency]
+      x-kotlin: dev.jaganet.api.AutoMessageEstimateReq
+    AutoMessageEstimateRes:
+      type: object
+      properties:
+        matching: {type: integer, format: int32}
+      required: [matching]
+      x-kotlin: dev.jaganet.api.AutoMessageEstimateRes
+    AutoMessageFrequency: {type: string, enum: [once_ever, once_per_period, once_per_7d, once_per_30d], x-kotlin: dev.jaganet.api.AutoMessageFrequency}
+    AutoMessageOffsetUnit: {type: string, enum: [hours, days], x-kotlin: dev.jaganet.api.AutoMessageOffsetUnit}
+    AutoMessageRule:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        enabled: {type: boolean}
+        triggerType: {$ref: '#/components/schemas/AutoMessageTrigger'}
+        offsetValue: {type: integer, format: int32}
+        offsetUnit: {$ref: '#/components/schemas/AutoMessageOffsetUnit'}
+        audienceFilter: {$ref: '#/components/schemas/AutoMessageAudience'}
+        frequency: {$ref: '#/components/schemas/AutoMessageFrequency'}
+        quietHoursEnabled: {type: boolean}
+        quietHoursStart: {type: integer, format: int32}
+        quietHoursEnd: {type: integer, format: int32}
+        messageText: {type: string}
+        buttonAction: {$ref: '#/components/schemas/AutoMessageButton'}
+        createdAt: {type: string}
+        updatedAt: {type: string}
+        sent: {type: integer, format: int32}
+        blocked: {type: integer, format: int32}
+        failed: {type: integer, format: int32}
+        matching: {type: integer, format: int32}
+      required: [id, name, enabled, triggerType, offsetValue, offsetUnit, audienceFilter, frequency, quietHoursEnabled, quietHoursStart, quietHoursEnd, messageText, buttonAction, createdAt, updatedAt, sent, blocked, failed, matching]
+      x-kotlin: dev.jaganet.api.AutoMessageRule
+    AutoMessageRuleReq:
+      type: object
+      properties:
+        name: {type: string}
+        enabled: {type: boolean}
+        triggerType: {$ref: '#/components/schemas/AutoMessageTrigger'}
+        offsetValue: {type: integer, format: int32}
+        offsetUnit: {$ref: '#/components/schemas/AutoMessageOffsetUnit'}
+        audienceFilter: {$ref: '#/components/schemas/AutoMessageAudience'}
+        frequency: {$ref: '#/components/schemas/AutoMessageFrequency'}
+        quietHoursEnabled: {type: boolean}
+        quietHoursStart: {type: integer, format: int32}
+        quietHoursEnd: {type: integer, format: int32}
+        messageText: {type: string}
+        buttonAction: {$ref: '#/components/schemas/AutoMessageButton'}
+      required: [name, triggerType, offsetValue, offsetUnit, audienceFilter, frequency, messageText, buttonAction]
+      x-kotlin: dev.jaganet.api.AutoMessageRuleReq
+    AutoMessageTestReq:
+      type: object
+      properties:
+        name: {type: [string, 'null']}
+        enabled: {type: [boolean, 'null']}
+        triggerType:
+          anyOf:
+          - {$ref: '#/components/schemas/AutoMessageTrigger'}
+          - {type: 'null'}
+        offsetValue: {type: [integer, 'null'], format: int32}
+        offsetUnit:
+          anyOf:
+          - {$ref: '#/components/schemas/AutoMessageOffsetUnit'}
+          - {type: 'null'}
+        audienceFilter:
+          anyOf:
+          - {$ref: '#/components/schemas/AutoMessageAudience'}
+          - {type: 'null'}
+        frequency:
+          anyOf:
+          - {$ref: '#/components/schemas/AutoMessageFrequency'}
+          - {type: 'null'}
+        quietHoursEnabled: {type: [boolean, 'null']}
+        quietHoursStart: {type: [integer, 'null'], format: int32}
+        quietHoursEnd: {type: [integer, 'null'], format: int32}
+        messageText: {type: [string, 'null']}
+        buttonAction:
+          anyOf:
+          - {$ref: '#/components/schemas/AutoMessageButton'}
+          - {type: 'null'}
+      x-kotlin: dev.jaganet.api.AutoMessageTestReq
+    AutoMessageTrigger: {type: string, enum: [expiring_soon, expired_ago, trial_expiring_soon, trial_expired_ago, start_no_purchase, first_payment, renewal_payment, pending_payment, paid_not_connected, inactive_days, referral_registered, referral_paid], x-kotlin: dev.jaganet.api.AutoMessageTrigger}
+    AutoMessagesRes:
+      type: object
+      properties:
+        rules:
+          type: array
+          items: {$ref: '#/components/schemas/AutoMessageRule'}
+      required: [rules]
+      x-kotlin: dev.jaganet.api.AutoMessagesRes
     BillingSource: {type: string, enum: [apple, google, referral, dev, web, telegram, app, test], x-kotlin: dev.jaganet.api.BillingSource}
     BlocklistHit:
       type: object

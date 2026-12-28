@@ -57,6 +57,7 @@ fun Application.startTelegramBot(s: Services) {
     val api = HttpTelegramApi(token, cfg)
     val bot = TelegramBot(s, api, scope)
     s.bot = bot
+    s.telegramApi = api
     val runner = TelegramRunner(bot, api, cfg, s, scope)
     if (cfg.webhook) {
         val secret = webhookSecret(s)
@@ -81,6 +82,13 @@ fun Application.startTelegramBot(s: Services) {
             // Status cards whose subscription has just ended show it (issue #140).
             runCatching { bot.expireWidgets() }.onFailure { log.warn("Telegram status cards: ${it.message}") }
             delay(10 * 60_000L)
+        }
+    }
+    scope.launch(BackgroundWork) {
+        delay(60_000)
+        while (true) {
+            runCatching { s.autoMessages.tick(api) }.onFailure { log.warn("Telegram auto-messages: ${it.message}") }
+            delay(5 * 60_000L)
         }
     }
 }

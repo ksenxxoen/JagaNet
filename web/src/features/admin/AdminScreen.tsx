@@ -27,6 +27,7 @@ const PANES: Record<AdminTab, React.ComponentType> = {
   modes: lazy(() => import("./settings/Modes")),
   audit: lazy(() => import("./audit/Audit")),
   api: lazy(() => import("./api/ApiDocs")),
+  automessages: lazy(() => import("./automessages/AutoMessages")),
 };
 
 export function AdminScreen() {

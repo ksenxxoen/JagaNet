@@ -74,6 +74,7 @@ describe("#/admin tabs", () => {
       "Test modes",
       "Admin log",
       "API",
+      "Auto-messages",
     ]);
     expect(within(nav).getByRole("link", { name: "Dashboard" })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/admin?tab=nodes");
