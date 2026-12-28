@@ -155,17 +155,41 @@ class ApiClient(
     suspend fun analyticsUsers(
         period: String = "7d",
         q: String? = null,
+        mode: String? = null,
+        sort: String? = null,
+        segment: String? = null,
+        subStatus: String? = null,
+        payment: String? = null,
+        source: String? = null,
+        activity: String? = null,
+        client: String? = null,
+        protocol: String? = null,
+        ipLimit: String? = null,
+        torrent: String? = null,
+        page: Int? = null,
+        pageSize: Int? = null,
         plan: String? = null,
         online: String? = null,
         node: String? = null,
-        sort: String? = null,
     ): AnalyticsUsersRes = get("admin/analytics/users") {
         parameter("period", period)
         if (q != null) parameter("q", q)
+        if (mode != null) parameter("mode", mode)
+        if (sort != null) parameter("sort", sort)
+        if (segment != null) parameter("segment", segment)
+        if (subStatus != null) parameter("subStatus", subStatus)
+        if (payment != null) parameter("payment", payment)
+        if (source != null) parameter("source", source)
+        if (activity != null) parameter("activity", activity)
+        if (client != null) parameter("client", client)
+        if (protocol != null) parameter("protocol", protocol)
+        if (ipLimit != null) parameter("ipLimit", ipLimit)
+        if (torrent != null) parameter("torrent", torrent)
+        if (page != null) parameter("page", page)
+        if (pageSize != null) parameter("pageSize", pageSize)
         if (plan != null) parameter("plan", plan)
         if (online != null) parameter("online", online)
         if (node != null) parameter("node", node)
-        if (sort != null) parameter("sort", sort)
     }
     suspend fun analyticsUser(id: String, period: String = "7d"): AnalyticsUserRes = get("admin/analytics/users/$id") { parameter("period", period) }
     suspend fun testAccounts(): TestAccountsRes = get("admin/test-accounts")

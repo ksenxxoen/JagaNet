@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSession } from "@/store/session";
 import { mockApi, resetApi, type MockRequest } from "@/test/api";
-import { adminNode, analyticsServer, analyticsUser, ownerMe, renderApp, siteInfo, trafficPoints, trafficSplit } from "@/test/app";
+import { analyticsServer, analyticsUser, ownerMe, renderApp, siteInfo, trafficPoints, trafficSplit } from "@/test/app";
 import { devCount, torrentShare, userName } from "../model";
 
 beforeEach(() => {
@@ -34,6 +34,76 @@ const overview = {
     analyticsServer(),
     analyticsServer({ id: "nl", name: "NL 1", classes: "no nDPI" }),
   ],
+};
+
+const commercialUser = analyticsUser({
+  commercial: {
+    subStatus: "active",
+    planName: "Yearly",
+    expiresAt: "2027-01-15T00:00:00Z",
+    daysLeft: 18,
+    ltvMinor: 196000,
+    paidOrders: 4,
+    renewals: 3,
+    avgCheckMinor: 49000,
+    abandonedOrders: 0,
+    abandonedAmountMinor: 0,
+    referralClicks: 18,
+    invitedFriends: 3,
+    bonusDays: 21,
+    funnelStage: "renewed",
+    botBlocked: false,
+    segments: ["vip", "loyal"],
+    source: "referral",
+    referrerHandle: "marina_v",
+  },
+  technical: {
+    online: true,
+    traffic: trafficSplit(),
+    trafficAllTime: trafficSplit(),
+    torrentSharePct: 1,
+    activeDays: 26,
+    periodDays: 30,
+    client: "Happ",
+    os: "iPhone",
+    subFetchCount: 2,
+    devices: 2,
+    uniqueIps: 3,
+    ipLimitRejects: 0,
+    ipLimitKicks: 0,
+    fingerprintOverlap: 0,
+    failures: 0,
+    diagnostics: 1,
+  },
+});
+
+const usersList = {
+  period: "7d",
+  mode: "commercial",
+  total: 1,
+  page: 1,
+  pageSize: 10,
+  users: [commercialUser],
+  commercialSummary: {
+    usersTotal: 1,
+    usersNew: 0,
+    paidActive: 1,
+    paidSharePct: 100,
+    trialActive: 0,
+    ltvMinor: 196000,
+    avgCheckMinor: 49000,
+    paidOrders: 4,
+    churnRisk: 0,
+    hotLeads: 0,
+  },
+  technicalSummary: {
+    onlineNow: 1,
+    usersTotal: 1,
+    traffic: trafficSplit(),
+    torrentSharePct: 10,
+    torrentHeavyUsers: 0,
+    ipLimitUsers: 0,
+  },
 };
 
 describe("analytics helpers", () => {
@@ -86,67 +156,31 @@ describe("#/analytics", () => {
     expect(localStorage.getItem("anPeriod")).toBe("24h");
   });
 
-  it("users: the search goes to ?q= and to the server", async () => {
+  it("users: commercial mode, search and technical switch go to the server", async () => {
     const user = userEvent.setup();
     const reqs = mockApi({
       ...owner,
-      "GET /admin/nodes": { nodes: [adminNode({ id: "n1", name: "West 1" })], vlessBalancer: false },
       "GET /admin/analytics/users": (r) => ({
-        period: "7d",
-        users: r.query.q ? [analyticsUser()] : [analyticsUser(), analyticsUser({ id: "u8", name: "Ben", email: "ben@example.test" })],
+        ...usersList,
+        period: String(r.query.period ?? "7d"),
+        mode: String(r.query.mode ?? "commercial"),
+        users: r.query.q ? [commercialUser] : [commercialUser, analyticsUser({ id: "u8", name: "Ben", email: "ben@example.test" })],
+        total: r.query.q ? 1 : 2,
       }),
     });
     const { router } = renderApp("/analytics?view=users");
-    const table = await screen.findByRole("table", { name: "Users" });
-    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(await screen.findByRole("button", { name: "Commerce and marketing" })).toBeInTheDocument();
+    expect(screen.getByText("Users total")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Users" })).toHaveAttribute("aria-current", "page");
-    expect(asked(reqs, "/admin/analytics/users")[0].query).toEqual({ period: "7d", sort: "-traffic" });
     await user.type(screen.getByRole("searchbox", { name: "Search" }), "anna{Enter}");
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toEqual({ period: "7d", sort: "-traffic", q: "anna" }));
+    await waitFor(() =>
+      expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ period: "7d", q: "anna", mode: "commercial" }),
+    );
     expect(router.state.location.search).toMatchObject({ view: "users", q: "anna" });
-    await waitFor(() => expect(within(screen.getByRole("table", { name: "Users" })).getAllByRole("row")).toHaveLength(2));
-  });
-
-  it("users: filters, sort and reset stay in the address and go to the server", async () => {
-    const user = userEvent.setup();
-    const reqs = mockApi({
-      ...owner,
-      "GET /admin/nodes": { nodes: [adminNode({ id: "n1", name: "West 1" })], vlessBalancer: false },
-      "GET /admin/analytics/users": { period: "30d", users: [analyticsUser()] },
-    });
-    const { router } = renderApp("/analytics?period=30d&view=users");
-    await screen.findByRole("table", { name: "Users" });
-    expect(screen.getByRole("columnheader", { name: "Traffic" })).toHaveAttribute("aria-sort", "descending");
-    expect(screen.getByRole("button", { name: "Servers" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Reset filters" })).not.toBeInTheDocument();
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Plan" }), "pro");
-    await waitFor(() =>
-      expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ period: "30d", plan: "pro", sort: "-traffic" }),
-    );
-    expect(router.state.location.search).toMatchObject({ period: "30d", view: "users", plan: "pro" });
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Online" }), "offline");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Server" }), "n1");
-    await waitFor(() =>
-      expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ plan: "pro", online: "offline", node: "n1" }),
-    );
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Sort by" }), "seen");
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "-seen" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Sort order" }), "asc");
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "seen" }));
-    expect(router.state.location.search).toMatchObject({ sort: "seen", plan: "pro", online: "offline", node: "n1" });
-
-    await user.click(screen.getByRole("button", { name: "User" }));
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ sort: "user" }));
-    expect(screen.getByRole("columnheader", { name: "User" })).toHaveAttribute("aria-sort", "ascending");
-
-    await user.click(screen.getByRole("button", { name: "Reset filters" }));
-    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toEqual({ period: "30d", sort: "user" }));
-    expect(router.state.location.search).toMatchObject({ period: "30d", view: "users", sort: "user" });
-    expect(router.state.location.search).not.toHaveProperty("plan");
-    expect(screen.queryByRole("button", { name: "Reset filters" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Technical" }));
+    await waitFor(() => expect(asked(reqs, "/admin/analytics/users").at(-1)!.query).toMatchObject({ mode: "technical" }));
+    expect(router.state.location.search).toMatchObject({ view: "users", mode: "technical" });
+    expect(await screen.findByText("Currently online")).toBeInTheDocument();
   });
 
   it("a server's page with the breadcrumbs back and its users", async () => {
@@ -170,14 +204,13 @@ describe("#/analytics", () => {
     );
   });
 
-  it("a person's page: servers and devices; a device is renamed and moved from the dialog", async () => {
-    const user = userEvent.setup();
-    const reqs = mockApi({
+  it("a person's page has commercial and technical sections and no servers table", async () => {
+    mockApi({
       ...owner,
       "GET /admin/analytics/users/{id}": {
         period: "7d",
         bucket: "day",
-        user: analyticsUser(),
+        user: commercialUser,
         points: trafficPoints(),
         servers: [{ id: "de-1", name: "Germany 1", countryCode: "DE", traffic: trafficSplit() }],
         devices: [
@@ -191,15 +224,30 @@ describe("#/analytics", () => {
             removed: false,
             outsideLimit: false,
           },
-          { id: "dev2", name: "Old laptop", platform: "windows", traffic: trafficSplit(), removed: true, outsideLimit: false },
         ],
+        commercial: {
+          funnel: [
+            { key: "registered", at: "2023-12-01T00:00:00Z", done: true },
+            { key: "bot", at: "2023-12-01T00:00:00Z", done: true },
+            { key: "key", at: "2023-12-01T00:00:00Z", done: true },
+            { key: "connected", at: "2023-12-02T00:00:00Z", done: true },
+            { key: "paid", at: "2023-12-03T00:00:00Z", done: true },
+            { key: "renewed", at: "2024-01-15T00:00:00Z", done: true },
+          ],
+          funnelDone: 6,
+          funnelTotal: 6,
+          orders: [{ id: "o1", at: "2023-12-03T00:00:00Z", label: "Yearly", amountMinor: 49000, currency: "RUB", status: "paid" }],
+          communications: [],
+          supportOpen: 0,
+          supportTotal: 0,
+        },
+        technical: {
+          days: [{ ts: "2026-11-08T00:00:00Z", down: 3e9, up: 1e9, torrent: 5e8, active: true }],
+          protocols: [{ name: "vless", count: 10, sharePct: 100 }],
+          recentIps: [],
+          events: [],
+        },
       },
-      "GET /admin/nodes": {
-        nodes: [adminNode({ id: "de-1", name: "Germany 1" }), adminNode({ id: "nl-1", name: "NL 1", countryCode: "NL" })],
-        vlessBalancer: false,
-      },
-      "PATCH /admin/devices/{id}": { ok: true },
-      "POST /admin/devices/{id}/move": { ok: true },
     });
     renderApp("/analytics?user=u7");
     expect(await screen.findByRole("heading", { name: "Anna" })).toBeInTheDocument();
@@ -208,26 +256,10 @@ describe("#/analytics", () => {
       "href",
       "/analytics?period=7d&view=users",
     );
-    const devices = screen.getByRole("table", { name: "Devices" });
-    expect(within(devices).getByText("Android")).toBeInTheDocument();
-    expect(within(devices).getAllByRole("button", { name: "Edit" })).toHaveLength(1);
-
-    await user.click(within(devices).getByRole("button", { name: "Edit" }));
-    const dialog = await screen.findByRole("dialog");
-    const name = within(dialog).getByRole("textbox", { name: "Name" });
-    await user.clear(name);
-    await user.type(name, "Work phone");
-    await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(reqs.find((r) => r.method === "patch")).toMatchObject({ url: "/admin/devices/dev1", body: { name: "Work phone" } }),
-    );
-    // The device's own server is not offered.
-    expect(within(dialog).getByRole("combobox", { name: "Server" })).toHaveTextContent("NL 1, NL");
-    expect(within(dialog).getByRole("combobox", { name: "Server" })).not.toHaveTextContent("Germany 1");
-    await user.click(within(dialog).getByRole("button", { name: "Move" }));
-    await waitFor(() =>
-      expect(reqs.find((r) => r.method === "post")).toMatchObject({ url: "/admin/devices/dev1/move", body: { to: "nl-1" } }),
-    );
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("heading", { name: "Commerce and marketing" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Technical data" })).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "By server" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open in Clients" })).toHaveAttribute("href", "/admin?tab=users&id=u7");
+    expect(screen.getByText("Pixel")).toBeInTheDocument();
   });
 });

@@ -61,8 +61,8 @@ export const keys = {
     all: ["analytics"] as const,
     overview: (period: string) => ["analytics", "overview", period] as const,
     server: (id: string, period: string) => ["analytics", "server", id, period] as const,
-    users: (period: string, q: string, plan: string, online: string, node: string, sort: string) =>
-      ["analytics", "users", period, q, plan, online, node, sort] as const,
+    users: (period: string, q: string) => ["analytics", "users", period, q] as const,
+    usersList: (f: Record<string, unknown>) => ["analytics", "users", f] as const,
     user: (id: string, period: string) => ["analytics", "user", id, period] as const,
   },
   auth: {

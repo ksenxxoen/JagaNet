@@ -599,6 +599,7 @@ export const analyticsUser = (over: Partial<Schema<"AnalyticsUser">> = {}): Sche
   servers: ["Germany 1"],
   traffic: trafficSplit(),
   lastSeenAt: "2026-11-08T10:00:00Z",
+  online: false,
   ...over,
 });
 

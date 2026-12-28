@@ -482,7 +482,7 @@ describe("test accounts", () => {
     const reqs = mockApi({
       ...owner,
       "GET /admin/test-accounts": { accounts: [testAccount()] },
-      "GET /admin/analytics/users": { period: "7d", users: [] } as never,
+      "GET /admin/analytics/users": { period: "7d", users: [], mode: "commercial", total: 0, page: 1, pageSize: 500 },
       "POST /admin/test-accounts/{id}/assign": { email: "anna@example.com", keys: 2 },
     });
     renderApp("/admin?tab=testers");

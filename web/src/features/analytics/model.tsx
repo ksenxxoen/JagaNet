@@ -6,14 +6,18 @@ import { t } from "@/i18n";
 export type Split = Schema<"TrafficSplit">;
 
 /** The periods the server accepts in ?period= of the analytics. */
-export const ANALYTICS_PERIODS = ["24h", "7d", "30d", "90d"] as const;
+export const ANALYTICS_PERIODS = ["24h", "7d", "30d", "90d", "all"] as const;
 export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number];
 export const analyticsPeriods = () => [
   { key: "24h" as const, label: t("24 hours") },
   { key: "7d" as const, label: t("7 days") },
   { key: "30d" as const, label: t("30 days") },
   { key: "90d" as const, label: t("90 days") },
+  { key: "all" as const, label: t("All time") },
 ];
+
+export const USER_MODES = ["commercial", "technical"] as const;
+export type UserMode = (typeof USER_MODES)[number];
 
 export const total = (s: Split) => s.down + s.up;
 
@@ -53,4 +57,42 @@ const PLANS: Record<string, ["ok" | "warn" | "neutral", string]> = {
 export function PlanBadge({ plan }: { plan: string }) {
   const [tone, label] = PLANS[plan] ?? ["neutral", plan];
   return <StatusBadge tone={tone}>{t(label)}</StatusBadge>;
+}
+
+export function segmentLabel(seg: string) {
+  return (
+    (
+      {
+        vip: t("VIP"),
+        loyal: t("Loyal"),
+        churn_risk: t("Churn risk"),
+        hot_lead: t("Hot lead"),
+        abuse: t("Abuse"),
+        new: t("New"),
+      } as Record<string, string>
+    )[seg] ?? seg
+  );
+}
+
+export function subStatusLabel(status: string) {
+  return (
+    (
+      {
+        active: t("Active"),
+        trial: t("Trial"),
+        expiring_soon: t("Expiring soon"),
+        expired: t("Expired"),
+        free: t("Free"),
+        none: t("No subscription"),
+      } as Record<string, string>
+    )[status] ?? status
+  );
+}
+
+export function sourceLabel(source?: string | null, handle?: string | null) {
+  if (source === "referral") return handle ? t("Referral from @{h}", { h: handle.replace(/^@/, "") }) : t("Referral");
+  if (source === "ads") return t("Telegram, ads");
+  if (source === "telegram") return t("Telegram, organic");
+  if (source === "web") return t("Website BoopVPN");
+  return source || t("no data");
 }

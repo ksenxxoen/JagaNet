@@ -1053,7 +1053,7 @@ paths:
       parameters:
       - name: period
         in: query
-        schema: {type: string, enum: [24h, 7d, 30d, 90d], default: 7d}
+        schema: {type: string, enum: [24h, 7d, 30d, 90d, all], default: 7d}
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
         '200':
@@ -1074,7 +1074,7 @@ paths:
         schema: {type: string}
       - name: period
         in: query
-        schema: {type: string, enum: [24h, 7d, 30d, 90d], default: 7d}
+        schema: {type: string, enum: [24h, 7d, 30d, 90d, all], default: 7d}
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
         '200':
@@ -1086,16 +1086,19 @@ paths:
   /v1/admin/analytics/users:
     get:
       tags: [owner]
-      summary: Traffic analytics of users
+      summary: Users analytics, commercial or technical
       operationId: getAdminAnalyticsUsers
       parameters:
       - name: period
         in: query
-        schema: {type: string, enum: [24h, 7d, 30d, 90d], default: 7d}
+        schema: {type: string, enum: [24h, 7d, 30d, 90d, all], default: 7d}
       - name: q
         in: query
         schema: {type: string}
         description: Search text (e-mail, name or Telegram).
+      - name: mode
+        in: query
+        schema: {type: string, enum: [commercial, technical], default: commercial}
       - name: plan
         in: query
         schema: {type: string, enum: [pro, test, free]}
@@ -1110,8 +1113,47 @@ paths:
         description: Only users with a device on this server id.
       - name: sort
         in: query
-        schema: {type: string, enum: [user, -user, email, -email, plan, -plan, devices, -devices, allDevices, -allDevices, servers, -servers, traffic, -traffic, down, -down, up, -up, torrents, -torrents, seen, -seen], default: -traffic}
+        schema: {type: string}
         description: Column key; a leading minus is descending. Empty values last.
+      - name: segment
+        in: query
+        schema: {type: string}
+      - name: subStatus
+        in: query
+        schema: {type: string}
+      - name: payment
+        in: query
+        schema: {type: string}
+      - name: source
+        in: query
+        schema: {type: string}
+      - name: activity
+        in: query
+        schema: {type: string}
+      - name: client
+        in: query
+        schema: {type: string}
+      - name: protocol
+        in: query
+        schema: {type: string}
+      - name: ipLimit
+        in: query
+        schema: {type: string}
+      - name: torrent
+        in: query
+        schema: {type: string}
+      - name: page
+        in: query
+        schema: {type: integer}
+      - name: pageSize
+        in: query
+        schema: {type: integer}
+      - name: limit
+        in: query
+        schema: {type: integer}
+      - name: offset
+        in: query
+        schema: {type: integer}
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
         '200':
@@ -1132,7 +1174,7 @@ paths:
         schema: {type: string}
       - name: period
         in: query
-        schema: {type: string, enum: [24h, 7d, 30d, 90d], default: 7d}
+        schema: {type: string, enum: [24h, 7d, 30d, 90d, all], default: 7d}
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
         '200':
@@ -2647,7 +2689,11 @@ components:
         telegramUsername: {type: string}
         telegramFirstName: {type: string}
         telegramLastName: {type: string}
-      required: [id, name, email, plan, devices, activeDevices, servers, traffic]
+        createdAt: {type: string}
+        online: {type: boolean}
+        commercial: {$ref: '#/components/schemas/AnalyticsUserCommercial'}
+        technical: {$ref: '#/components/schemas/AnalyticsUserTechnical'}
+      required: [id, name, email, plan, devices, activeDevices, servers, traffic, online]
       x-kotlin: dev.jaganet.api.AnalyticsUser
     AnalyticsUserRes:
       type: object
@@ -2664,6 +2710,8 @@ components:
         devices:
           type: array
           items: {$ref: '#/components/schemas/AnalyticsDevice'}
+        commercial: {$ref: '#/components/schemas/AnalyticsUserDetailCommercial'}
+        technical: {$ref: '#/components/schemas/AnalyticsUserDetailTechnical'}
       required: [period, bucket, user, points, servers, devices]
       x-kotlin: dev.jaganet.api.AnalyticsUserRes
     AnalyticsUserServer:
@@ -2682,8 +2730,190 @@ components:
         users:
           type: array
           items: {$ref: '#/components/schemas/AnalyticsUser'}
-      required: [period, users]
+        mode: {type: string}
+        total: {type: integer, format: int32}
+        page: {type: integer, format: int32}
+        pageSize: {type: integer, format: int32}
+        commercialSummary: {$ref: '#/components/schemas/AnalyticsCommercialSummary'}
+        technicalSummary: {$ref: '#/components/schemas/AnalyticsTechnicalSummary'}
+      required: [period, users, mode, total, page, pageSize]
       x-kotlin: dev.jaganet.api.AnalyticsUsersRes
+    AnalyticsUserCommercial:
+      type: object
+      properties:
+        subStatus: {type: string}
+        planName: {type: string}
+        expiresAt: {type: string}
+        daysLeft: {type: integer, format: int32}
+        daysSinceExpiry: {type: integer, format: int32}
+        ltvMinor: {type: integer, format: int64}
+        paidOrders: {type: integer, format: int32}
+        renewals: {type: integer, format: int32}
+        avgCheckMinor: {type: integer, format: int64}
+        firstPaidAt: {type: string}
+        lastPaidAt: {type: string}
+        abandonedOrders: {type: integer, format: int32}
+        abandonedAmountMinor: {type: integer, format: int64}
+        daysToFirstPay: {type: integer, format: int32}
+        source: {type: string}
+        referrerName: {type: string}
+        referrerHandle: {type: string}
+        referralClicks: {type: integer, format: int32}
+        invitedFriends: {type: integer, format: int32}
+        bonusDays: {type: integer, format: int32}
+        funnelStage: {type: string}
+        lastBotActiveAt: {type: string}
+        botBlocked: {type: boolean}
+        segments:
+          type: array
+          items: {type: string}
+      required: [subStatus, ltvMinor, paidOrders, renewals, avgCheckMinor, abandonedOrders, abandonedAmountMinor, referralClicks, invitedFriends, bonusDays, funnelStage, botBlocked, segments]
+      x-kotlin: dev.jaganet.api.AnalyticsUserCommercial
+    AnalyticsUserTechnical:
+      type: object
+      properties:
+        online: {type: boolean}
+        lastSeenAt: {type: string}
+        traffic: {$ref: '#/components/schemas/TrafficSplit'}
+        trafficAllTime: {$ref: '#/components/schemas/TrafficSplit'}
+        torrentSharePct: {type: number}
+        activeDays: {type: integer, format: int32}
+        periodDays: {type: integer, format: int32}
+        client: {type: string}
+        os: {type: string}
+        lastSubFetchAt: {type: string}
+        subFetchCount: {type: integer, format: int32}
+        devices: {type: integer, format: int32}
+        uniqueIps: {type: integer, format: int32}
+        ipLimitRejects: {type: integer, format: int32}
+        ipLimitKicks: {type: integer, format: int32}
+        fingerprintOverlap: {type: integer, format: int32}
+        failures: {type: integer, format: int32}
+        diagnostics: {type: integer, format: int32}
+        lastDiagnosticAt: {type: string}
+        lastDiagnosticProblem: {type: string}
+        exitName: {type: string}
+        protocol: {type: string}
+      required: [online, traffic, trafficAllTime, activeDays, periodDays, subFetchCount, devices, uniqueIps, ipLimitRejects, ipLimitKicks, fingerprintOverlap, failures, diagnostics]
+      x-kotlin: dev.jaganet.api.AnalyticsUserTechnical
+    AnalyticsCommercialSummary:
+      type: object
+      properties:
+        usersTotal: {type: integer, format: int32}
+        usersNew: {type: integer, format: int32}
+        paidActive: {type: integer, format: int32}
+        paidSharePct: {type: number}
+        trialActive: {type: integer, format: int32}
+        ltvMinor: {type: integer, format: int64}
+        avgCheckMinor: {type: integer, format: int64}
+        paidOrders: {type: integer, format: int32}
+        churnRisk: {type: integer, format: int32}
+        hotLeads: {type: integer, format: int32}
+      required: [usersTotal, usersNew, paidActive, paidSharePct, trialActive, ltvMinor, avgCheckMinor, paidOrders, churnRisk, hotLeads]
+      x-kotlin: dev.jaganet.api.AnalyticsCommercialSummary
+    AnalyticsTechnicalSummary:
+      type: object
+      properties:
+        onlineNow: {type: integer, format: int32}
+        usersTotal: {type: integer, format: int32}
+        traffic: {$ref: '#/components/schemas/TrafficSplit'}
+        torrentSharePct: {type: number}
+        torrentHeavyUsers: {type: integer, format: int32}
+        ipLimitUsers: {type: integer, format: int32}
+      required: [onlineNow, usersTotal, traffic, torrentSharePct, torrentHeavyUsers, ipLimitUsers]
+      x-kotlin: dev.jaganet.api.AnalyticsTechnicalSummary
+    AnalyticsFunnelStep:
+      type: object
+      properties:
+        key: {type: string}
+        at: {type: string}
+        done: {type: boolean}
+      required: [key, done]
+      x-kotlin: dev.jaganet.api.AnalyticsFunnelStep
+    AnalyticsOrderRow:
+      type: object
+      properties:
+        id: {type: string}
+        at: {type: string}
+        label: {type: string}
+        amountMinor: {type: integer, format: int64}
+        currency: {type: string}
+        status: {type: string}
+        channel: {type: string}
+      required: [id, at, label, amountMinor, currency, status]
+      x-kotlin: dev.jaganet.api.AnalyticsOrderRow
+    AnalyticsCommRow:
+      type: object
+      properties:
+        at: {type: string}
+        kind: {type: string}
+        label: {type: string}
+        status: {type: string}
+      required: [at, kind, label, status]
+      x-kotlin: dev.jaganet.api.AnalyticsCommRow
+    AnalyticsDayPoint:
+      type: object
+      properties:
+        ts: {type: string}
+        down: {type: integer, format: int64}
+        up: {type: integer, format: int64}
+        torrent: {type: integer, format: int64}
+        active: {type: boolean}
+      required: [ts, down, up, torrent, active]
+      x-kotlin: dev.jaganet.api.AnalyticsDayPoint
+    AnalyticsNamedCount:
+      type: object
+      properties:
+        name: {type: string}
+        count: {type: integer, format: int64}
+        sharePct: {type: number}
+      required: [name, count]
+      x-kotlin: dev.jaganet.api.AnalyticsNamedCount
+    AnalyticsUserEvent:
+      type: object
+      properties:
+        at: {type: string}
+        kind: {type: string}
+        label: {type: string}
+        status: {type: string}
+      required: [at, kind, label]
+      x-kotlin: dev.jaganet.api.AnalyticsUserEvent
+    AnalyticsUserDetailCommercial:
+      type: object
+      properties:
+        funnel:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsFunnelStep'}
+        funnelDone: {type: integer, format: int32}
+        funnelTotal: {type: integer, format: int32}
+        orders:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsOrderRow'}
+        communications:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsCommRow'}
+        supportOpen: {type: integer, format: int32}
+        supportTotal: {type: integer, format: int32}
+      required: [funnel, funnelDone, funnelTotal, orders, communications, supportOpen, supportTotal]
+      x-kotlin: dev.jaganet.api.AnalyticsUserDetailCommercial
+    AnalyticsUserDetailTechnical:
+      type: object
+      properties:
+        days:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsDayPoint'}
+        protocols:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsNamedCount'}
+        recentIps:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsNamedCount'}
+        events:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsUserEvent'}
+        exitKind: {type: string}
+      required: [days, protocols, recentIps, events]
+      x-kotlin: dev.jaganet.api.AnalyticsUserDetailTechnical
     AppLoginInfo:
       type: object
       properties:

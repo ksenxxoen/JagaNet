@@ -1331,6 +1331,88 @@ data class AnalyticsUser(
     val telegramUsername: String? = null,
     val telegramFirstName: String? = null,
     val telegramLastName: String? = null,
+    val createdAt: String? = null,
+    val online: Boolean = false,
+    val commercial: AnalyticsUserCommercial? = null,
+    val technical: AnalyticsUserTechnical? = null,
+)
+
+@Serializable
+data class AnalyticsUserCommercial(
+    val subStatus: String,
+    val planName: String? = null,
+    val expiresAt: String? = null,
+    val daysLeft: Int? = null,
+    val daysSinceExpiry: Int? = null,
+    val ltvMinor: Long = 0,
+    val paidOrders: Int = 0,
+    val renewals: Int = 0,
+    val avgCheckMinor: Long = 0,
+    val firstPaidAt: String? = null,
+    val lastPaidAt: String? = null,
+    val abandonedOrders: Int = 0,
+    val abandonedAmountMinor: Long = 0,
+    val daysToFirstPay: Int? = null,
+    val source: String? = null,
+    val referrerName: String? = null,
+    val referrerHandle: String? = null,
+    val referralClicks: Int = 0,
+    val invitedFriends: Int = 0,
+    val bonusDays: Int = 0,
+    val funnelStage: String,
+    val lastBotActiveAt: String? = null,
+    val botBlocked: Boolean = false,
+    val segments: List<String> = emptyList(),
+)
+
+@Serializable
+data class AnalyticsUserTechnical(
+    val online: Boolean = false,
+    val lastSeenAt: String? = null,
+    val traffic: TrafficSplit = TrafficSplit(),
+    val trafficAllTime: TrafficSplit = TrafficSplit(),
+    val torrentSharePct: Double? = null,
+    val activeDays: Int = 0,
+    val periodDays: Int = 0,
+    val client: String? = null,
+    val os: String? = null,
+    val lastSubFetchAt: String? = null,
+    val subFetchCount: Int = 0,
+    val devices: Int = 0,
+    val uniqueIps: Int = 0,
+    val ipLimitRejects: Int = 0,
+    val ipLimitKicks: Int = 0,
+    val fingerprintOverlap: Int = 0,
+    val failures: Int = 0,
+    val diagnostics: Int = 0,
+    val lastDiagnosticAt: String? = null,
+    val lastDiagnosticProblem: String? = null,
+    val exitName: String? = null,
+    val protocol: String? = null,
+)
+
+@Serializable
+data class AnalyticsCommercialSummary(
+    val usersTotal: Int,
+    val usersNew: Int,
+    val paidActive: Int,
+    val paidSharePct: Double,
+    val trialActive: Int,
+    val ltvMinor: Long,
+    val avgCheckMinor: Long,
+    val paidOrders: Int,
+    val churnRisk: Int,
+    val hotLeads: Int,
+)
+
+@Serializable
+data class AnalyticsTechnicalSummary(
+    val onlineNow: Int,
+    val usersTotal: Int,
+    val traffic: TrafficSplit,
+    val torrentSharePct: Double,
+    val torrentHeavyUsers: Int,
+    val ipLimitUsers: Int,
 )
 
 @Serializable
@@ -1350,7 +1432,16 @@ data class AnalyticsOverviewRes(
 data class AnalyticsServerRes(val period: String, val bucket: String, val server: AnalyticsServer, val points: List<TrafficPoint>, val users: List<AnalyticsUser>)
 
 @Serializable
-data class AnalyticsUsersRes(val period: String, val users: List<AnalyticsUser>)
+data class AnalyticsUsersRes(
+    val period: String,
+    val users: List<AnalyticsUser>,
+    val mode: String = "commercial",
+    val total: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 500,
+    val commercialSummary: AnalyticsCommercialSummary? = null,
+    val technicalSummary: AnalyticsTechnicalSummary? = null,
+)
 
 @Serializable
 data class AnalyticsUserServer(val id: String, val name: String, val countryCode: String, val traffic: TrafficSplit)
@@ -1370,6 +1461,63 @@ data class AnalyticsDevice(
 )
 
 @Serializable
+data class AnalyticsFunnelStep(val key: String, val at: String? = null, val done: Boolean = false)
+
+@Serializable
+data class AnalyticsOrderRow(
+    val id: String,
+    val at: String,
+    val label: String,
+    val amountMinor: Long,
+    val currency: String,
+    val status: String,
+    val channel: String? = null,
+)
+
+@Serializable
+data class AnalyticsCommRow(
+    val at: String,
+    val kind: String,
+    val label: String,
+    val status: String,
+)
+
+@Serializable
+data class AnalyticsDayPoint(
+    val ts: String,
+    val down: Long,
+    val up: Long,
+    val torrent: Long,
+    val active: Boolean = false,
+)
+
+@Serializable
+data class AnalyticsNamedCount(val name: String, val count: Long, val sharePct: Double? = null)
+
+@Serializable
+data class AnalyticsUserEvent(val at: String, val kind: String, val label: String, val status: String? = null)
+
+@Serializable
+data class AnalyticsUserDetailCommercial(
+    val funnel: List<AnalyticsFunnelStep> = emptyList(),
+    val funnelDone: Int = 0,
+    val funnelTotal: Int = 6,
+    val orders: List<AnalyticsOrderRow> = emptyList(),
+    val communications: List<AnalyticsCommRow> = emptyList(),
+    val supportOpen: Int = 0,
+    val supportTotal: Int = 0,
+)
+
+@Serializable
+data class AnalyticsUserDetailTechnical(
+    val days: List<AnalyticsDayPoint> = emptyList(),
+    val protocols: List<AnalyticsNamedCount> = emptyList(),
+    val recentIps: List<AnalyticsNamedCount> = emptyList(),
+    val events: List<AnalyticsUserEvent> = emptyList(),
+    val exitKind: String? = null,
+)
+
+@Serializable
 data class AnalyticsUserRes(
     val period: String,
     val bucket: String,
@@ -1377,6 +1525,8 @@ data class AnalyticsUserRes(
     val points: List<TrafficPoint>,
     val servers: List<AnalyticsUserServer>,
     val devices: List<AnalyticsDevice>,
+    val commercial: AnalyticsUserDetailCommercial? = null,
+    val technical: AnalyticsUserDetailTechnical? = null,
 )
 
 /* ---------------- Telegram auto-messages (owner) ---------------- */

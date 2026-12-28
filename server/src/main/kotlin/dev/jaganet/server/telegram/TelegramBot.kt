@@ -91,6 +91,7 @@ class TelegramBot(
     val metrics = BotMetrics({ ctx.now() })
     private val api: TelegramApi = WelcomeResetOnGoneChat(MeteredTelegramApi(rawApi, metrics)) { telegramId ->
         forgetWelcome(telegramId)
+        runCatching { s.analyticsUsers.markBotBlocked(telegramId) }
     }
     /** What the menu shows about a user, for a few seconds (issue #160); dropped on payments, admin changes and devices. */
     private val accountCache = TtlCache<String, Account>(java.time.Duration.ofSeconds(15))
@@ -222,6 +223,7 @@ class TelegramBot(
                 update["widget_query"]?.jsonObject?.let { onWidgetQuery(it) }
                 update["my_chat_member"]?.jsonObject?.let { onMyChatMember(it) }
             }
+            telegramIdOf(update)?.let { id -> runCatching { s.analyticsUsers.touchBot(id) } }
         } finally {
             val ms = (System.nanoTime() - started) / 1_000_000L
             metrics.update(ms, trace.slowest)
@@ -1296,6 +1298,13 @@ class TelegramBot(
     )
 
     /** The account for this Telegram user (made on first contact) and their language. */
+    private fun telegramIdOf(update: JsonObject): Long? {
+        update["message"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+        update["callback_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+        update["widget_query"]?.jsonObject?.get("from")?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull?.let { return it }
+        return null
+    }
+
     private suspend fun who(tg: TgUser, chat: Long, ref: String? = null): Who {
         val acc = accounts.findOrCreate(tg, ref)
         return Who(acc.userId, chat, acc.lang ?: Lang.DEFAULT, tg.id)
