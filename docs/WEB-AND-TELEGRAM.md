@@ -106,6 +106,15 @@ for a new user it comes with the welcome message.
 Commands: `/start` (menu), `/keys`, `/pay`, `/devices`, `/support`, `/help`, `/login`, plus the older
 `/key`, `/app`, `/status`, `/language`, `/invite`, `/myid`. Everything is also on inline buttons.
 
+The owner (`users.role = owner` with a linked Telegram id) can send a broadcast with `/broadcast`
+or the «Рассылка» button on the owner menu. The bot asks for the audience (everyone with a
+Telegram chat, active subscription, or no active subscription), then the message (text or a
+photo with a caption), shows a preview and the recipient count, and sends only after Confirm.
+Delivery runs in the background, one broadcast at a time, about 22 messages a second, and
+retries 429 with `retry_after`. Blocked or missing chats are counted and skipped. The owner
+gets a short report: targeted, delivered, blocked or unreachable, other errors. Other users
+never see the button; `/broadcast` and the callbacks do nothing for them.
+
 - **Accounts.** The first message makes an account bound to the Telegram id (placeholder e-mail
   `tg<id>@telegram.invalid`). `users.telegram_id` is unique, so there is one account per Telegram.
 - **Linking an e-mail account.** Account page on the website, "Link Telegram": a one-time link
