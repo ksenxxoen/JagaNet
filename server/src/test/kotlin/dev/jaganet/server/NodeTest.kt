@@ -206,7 +206,7 @@ class NodeTest {
 
     @Test fun `all devices of a blocked node move to another node and their key links follow`() = harness {
         val owner = signIn("owner@test.dev").api
-        val made = owner.createTestAccounts(dev.jaganet.api.TestAccountsReq(listOf(dev.jaganet.api.TestAccountReq("Igor", 2)))).accounts.single()
+        val keys = List(2) { owner.createKey() }
         val id = owner.createNode(NodeReq("Germany 1", "Nuremberg", "DE")).node.id
         services.nodes.runner = RemoteRunner { target, _, env, _ ->
             services.nodes.register(env["NODE_TOKEN"], NodeRegisterReq(target.host, 40701, "amneziawg")); 0
@@ -214,7 +214,7 @@ class NodeTest {
         owner.installNode(id, NodeSshReq("45.148.118.88", password = "pw"))
         services.nodes.installs[id]?.join()
         val raw = b.createClient {}
-        val conf = made.keys[0].substringAfter(cfg.publicUrl.trimEnd('/')) + "/BoopVPN.conf"
+        val conf = keys[0].pageUrl.substringAfter(cfg.publicUrl.trimEnd('/')) + "/BoopVPN.conf"
         assertTrue("Endpoint = n1:51821" in raw.get(conf).bodyAsText())
 
         assertEquals("BAD_REQUEST", code { owner.moveNodeDevices("n1", "n1") })
@@ -234,13 +234,13 @@ class NodeTest {
 
     @Test fun `the main server takes a host name too and can drop it again`() = harness {
         val owner = signIn("owner@test.dev").api
-        val made = owner.createTestAccounts(dev.jaganet.api.TestAccountsReq(listOf(dev.jaganet.api.TestAccountReq("Igor", 1)))).accounts.single()
+        val key = owner.createKey()
         // As the installer writes it: only "ip:port".
         services.ctx.db.run {
             it.exec("UPDATE servers SET protocols = jsonb_set(protocols, '{amneziawg,endpoint}', '\"151.243.177.167:51985\"') WHERE id='n1'")
         }
         val raw = b.createClient {}
-        val conf = made.keys[0].substringAfter(cfg.publicUrl.trimEnd('/')) + "/BoopVPN.conf"
+        val conf = key.pageUrl.substringAfter(cfg.publicUrl.trimEnd('/')) + "/BoopVPN.conf"
         assertTrue("Endpoint = 151.243.177.167:51985" in raw.get(conf).bodyAsText())
 
         owner.updateNode("n1", NodeReq("Amsterdam", "Amsterdam", "NL", maxPeers = 5, hostname = "nl1.boopvpn.app"))

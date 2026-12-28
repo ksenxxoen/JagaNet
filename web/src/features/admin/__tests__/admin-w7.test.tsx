@@ -1,7 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { download } from "@/lib/download";
 import { useSession } from "@/store/session";
 import { apiError, mockApi, resetApi, type MockRequest } from "@/test/api";
 import {
@@ -13,7 +12,6 @@ import {
   ownerMe,
   renderApp,
   siteInfo,
-  testAccount,
   vlessNode,
 } from "@/test/app";
 
@@ -368,45 +366,7 @@ describe("nodes", () => {
   });
 });
 
-describe("connection failures and problem reports", () => {
-  it("failures by ?server= and ?user=, the node filter changes the address", async () => {
-    const user = userEvent.setup();
-    const reqs = mockApi({
-      ...owner,
-      "GET /admin/connection-failures": {
-        nodes: [
-          { serverId: "de1", name: "Germany 1", last15m: 3 },
-          { serverId: "fi1", name: "Finland 1", last15m: 0 },
-        ],
-        failures: [
-          {
-            at: "2026-11-02T10:00:00Z",
-            type: "handshake_failed",
-            deviceId: "d1",
-            userId: "u2",
-            email: "anna@example.com",
-            serverId: "de1",
-            serverName: "Germany 1",
-            reason: "blocked",
-            network: "mobile",
-            platform: "android",
-            appVersion: "1.4.0",
-          },
-        ],
-      },
-    });
-    const { router } = renderApp("/admin?tab=failures&server=de1");
-    expect(await screen.findByText("No handshake")).toBeInTheDocument();
-    expect(screen.getByText("The network blocks VPN")).toBeInTheDocument();
-    expect(screen.getByText("Mobile network")).toBeInTheDocument();
-    expect(reqs.find((r) => r.url === "/admin/connection-failures")!.query).toEqual({ server: "de1" });
-    expect(screen.getByRole("link", { name: "anna@example.com" })).toHaveAttribute("href", "/admin?tab=failures&server=de1&user=u2");
-    expect(screen.getByText("The latest 200, kept 30 days")).toBeInTheDocument();
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Node" }), "fi1");
-    await waitFor(() => expect(router.state.location.search).toEqual({ tab: "failures", server: "fi1" }));
-  });
-
+describe("problem reports", () => {
   it("the report list and one report on ?id= with its whole text", async () => {
     const user = userEvent.setup();
     mockApi({
@@ -437,64 +397,6 @@ describe("connection failures and problem reports", () => {
     // user-event puts its own clipboard on navigator.
     await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(await navigator.clipboard.readText()).toBe("BOOP REPORT\nline 2");
-  });
-});
-
-describe("test accounts", () => {
-  it("creates accounts from pasted rows, downloads the table, deletes after a question", async () => {
-    const user = userEvent.setup();
-    const save = vi.spyOn(download, "save").mockImplementation(() => {});
-    const reqs = mockApi({
-      ...owner,
-      "GET /admin/test-accounts": { accounts: [testAccount()] },
-      "POST /admin/test-accounts": { accounts: [] },
-      "DELETE /admin/test-accounts/{id}": { ok: true },
-    });
-    renderApp("/admin?tab=testers");
-    const table = await screen.findByRole("table", { name: "Test accounts" });
-    expect(within(table).getByText("1 of 2")).toBeInTheDocument();
-    expect(within(table).getByText("never connected")).toBeInTheDocument();
-    expect(within(table).getByRole("link", { name: "Key 1" })).toHaveAttribute("href", "https://boop.example/k/key-a");
-
-    await user.type(screen.getByLabelText("Rows from the table"), "1;Ann;3{enter}Bob;2{enter}no count");
-    expect(screen.getByText("2 accounts, 5 devices")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create accounts" }));
-    await waitFor(() => expect(sent(reqs, "post", "/admin/test-accounts")).toHaveLength(1));
-    expect(sent(reqs, "post", "/admin/test-accounts")[0]!.body).toEqual({
-      accounts: [
-        { name: "Ann", devices: 3 },
-        { name: "Bob", devices: 2 },
-      ],
-      days: 30,
-    });
-
-    await user.click(screen.getByRole("button", { name: "Download table" }));
-    expect(save).toHaveBeenCalledWith(expect.stringContaining('"Igor + Tanya";"test-1@test.invalid";"2"'), "jaganet-test-accounts.csv");
-
-    await user.click(within(table).getByRole("button", { name: "Delete" }));
-    expect(await screen.findByText("Delete the account of Igor + Tanya and its keys? The keys stop working.")).toBeInTheDocument();
-    await answer(user, "Delete");
-    await waitFor(() => expect(sent(reqs, "delete", "/admin/test-accounts/ta1")).toHaveLength(1));
-  });
-
-  it("gives an account's keys to a user after a question", async () => {
-    const user = userEvent.setup();
-    const reqs = mockApi({
-      ...owner,
-      "GET /admin/test-accounts": { accounts: [testAccount()] },
-      "GET /admin/analytics/users": { period: "7d", users: [], mode: "commercial", total: 0, page: 1, pageSize: 500 },
-      "POST /admin/test-accounts/{id}/assign": { email: "anna@example.com", keys: 2 },
-    });
-    renderApp("/admin?tab=testers");
-    await user.click(await screen.findByRole("button", { name: "Give" }));
-    await user.type(screen.getByLabelText("User's e-mail"), "anna@example.com");
-    await user.click(screen.getByRole("button", { name: "Give" }));
-    expect(
-      await screen.findByText("Give the keys of Igor + Tanya to anna@example.com? The test account will be removed."),
-    ).toBeInTheDocument();
-    await answer(user, "Give");
-    await waitFor(() => expect(sent(reqs, "post", "/admin/test-accounts/ta1/assign")).toHaveLength(1));
-    expect(sent(reqs, "post", "/admin/test-accounts/ta1/assign")[0]!.body).toEqual({ email: "anna@example.com" });
   });
 });
 

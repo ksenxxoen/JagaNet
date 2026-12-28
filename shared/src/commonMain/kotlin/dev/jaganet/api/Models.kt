@@ -1229,54 +1229,6 @@ data class NodeInstall(
     val log: String = "",
 )
 
-/* ---------- test accounts (owner) ---------- */
-
-@Serializable
-data class TestAccountReq(
-    /** Who it is for, e.g. "Igor + Tanya". */
-    val name: String,
-    /** Devices allowed; one key link is made per device. */
-    val devices: Int,
-)
-
-@Serializable
-data class TestAccountsReq(val accounts: List<TestAccountReq>, val days: Int = 30)
-
-@Serializable
-data class TestAccount(
-    val id: String,
-    val name: String,
-    /** Made up (…@jaganet.invalid): testers don't sign in, they use the key links. */
-    val email: String,
-    val devices: Int,
-    val expiresAt: String,
-    /** Key pages, one per device: QR code, config file and setup steps. */
-    val keys: List<String>,
-    val createdAt: String,
-    /** The same keys as AmneziaVPN "vpn://" text, pasted in the app. */
-    val vpnKeys: List<String> = emptyList(),
-    /** Per key, in the same order: has it ever reached the server, and how much it used. */
-    val activity: List<KeyActivity> = emptyList(),
-)
-
-@Serializable
-data class KeyActivity(
-    /** Last handshake with the server; null = this key never connected. */
-    val lastSeenAt: String? = null,
-    val rxBytes: Long = 0,
-    val txBytes: Long = 0,
-)
-
-@Serializable
-data class TestAccountsRes(val accounts: List<TestAccount>)
-
-/** Hands a test account to a registered user: its keys and test period move to them. */
-@Serializable
-data class AssignTestAccountReq(val email: String)
-
-@Serializable
-data class AssignTestAccountRes(val email: String, val keys: Int)
-
 /** Moves every device of a node to another node (e.g. when the node's address is blocked). */
 @Serializable
 data class MoveDevicesReq(val to: String)
@@ -1317,7 +1269,7 @@ data class AnalyticsServer(
 @Serializable
 data class AnalyticsUser(
     val id: String,
-    /** The test account's name, else the e-mail. */
+    /** The note, else the e-mail. */
     val name: String,
     val email: String,
     /** "pro", "test" or "free". */

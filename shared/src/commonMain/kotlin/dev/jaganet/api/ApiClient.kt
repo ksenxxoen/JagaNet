@@ -192,10 +192,6 @@ class ApiClient(
         if (node != null) parameter("node", node)
     }
     suspend fun analyticsUser(id: String, period: String = "7d"): AnalyticsUserRes = get("admin/analytics/users/$id") { parameter("period", period) }
-    suspend fun testAccounts(): TestAccountsRes = get("admin/test-accounts")
-    suspend fun createTestAccounts(req: TestAccountsReq): TestAccountsRes = post("admin/test-accounts", req)
-    suspend fun deleteTestAccount(id: String): OkRes = delete("admin/test-accounts/$id")
-    suspend fun assignTestAccount(id: String, email: String): AssignTestAccountRes = post("admin/test-accounts/$id/assign", AssignTestAccountReq(email))
     suspend fun adminTariffs(): AdminTariffsRes = get("admin/tariffs")
     suspend fun createTariff(req: TariffReq): AdminTariffsRes = post("admin/tariffs", req)
     suspend fun updateTariff(id: String, req: TariffReq): AdminTariffsRes = put("admin/tariffs/$id", req)

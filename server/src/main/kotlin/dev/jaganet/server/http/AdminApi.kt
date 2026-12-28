@@ -1,6 +1,5 @@
 package dev.jaganet.server.http
 
-import dev.jaganet.api.AssignTestAccountReq
 import dev.jaganet.api.AlertSettings
 import dev.jaganet.api.AutoMessageEstimateReq
 import dev.jaganet.api.AutoMessageRuleReq
@@ -19,8 +18,6 @@ import dev.jaganet.api.AdminTariffsRes
 import dev.jaganet.api.TariffReq
 import dev.jaganet.api.SmtpSettings
 import dev.jaganet.api.TestEmailReq
-import dev.jaganet.api.TestAccountsReq
-import dev.jaganet.api.TestAccountsRes
 import dev.jaganet.api.i18n.I18n
 import dev.jaganet.server.AppError
 import dev.jaganet.server.badRequest
@@ -76,13 +73,6 @@ fun Route.adminApi(s: Services) {
         if (host.isEmpty() || host.length > 253) throw badRequest("Enter an address")
         call.respond(dev.jaganet.server.services.BlocklistRes(s.blocklists.loaded, s.blocklists.updatedAt?.toString(), s.blocklists.checkHost(host)))
     }
-    get("/admin/test-accounts") { call.owner(); call.respond(TestAccountsRes(s.testAccounts.list())) }
-    post("/admin/test-accounts") { call.owner(); call.respond(TestAccountsRes(s.testAccounts.create(call.receive<TestAccountsReq>()))) }
-    post("/admin/test-accounts/{id}/assign") {
-        call.owner()
-        call.respond(s.testAccounts.assign(call.parameters["id"]!!, call.receive<AssignTestAccountReq>().email))
-    }
-    delete("/admin/test-accounts/{id}") { call.owner(); s.testAccounts.delete(call.parameters["id"]!!); call.respond(OkRes()) }
     get("/admin/tariffs") { call.owner(); call.respond(AdminTariffsRes(s.tariffs.all())) }
     post("/admin/tariffs") { call.owner(); s.tariffs.create(call.receive<TariffReq>()); s.bot?.tariffsChanged(); call.respond(AdminTariffsRes(s.tariffs.all())) }
     put("/admin/tariffs/{id}") { call.owner(); s.tariffs.update(call.parameters["id"]!!, call.receive<TariffReq>()); s.bot?.tariffsChanged(); call.respond(AdminTariffsRes(s.tariffs.all())) }
