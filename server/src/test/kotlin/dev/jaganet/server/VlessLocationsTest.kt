@@ -4,6 +4,7 @@ import dev.jaganet.api.NodeReq
 import dev.jaganet.api.Protocols
 import dev.jaganet.api.TunnelProvisionReq
 import dev.jaganet.api.Vless
+import dev.jaganet.api.i18n.Lang
 import dev.jaganet.server.services.NodePeerCounter
 import dev.jaganet.server.services.NodeRegisterReq
 import dev.jaganet.server.services.NodeReportReq
@@ -64,6 +65,9 @@ class VlessLocationsTest {
     private suspend fun Harness.sub(token: String, query: String = "", ua: String? = null): HttpResponse =
         b.createClient {}.get("/k/$token/vless$query") { ua?.let { header("User-Agent", it) } }
 
+    private suspend fun Harness.subInfo(userId: String, lang: Lang = Lang.DEFAULT) =
+        ctx.db.run { SubscriptionLayout.placeholders(services.ent.entitlement(it, userId), clock, lang) }
+
     @Test fun `the UUID is on every active VLESS node, a new node gets everyone, a switched off one loses them`() = harness {
         val fi = node("FI", "fi.example.com")
         val nl = node("NL", "nl.example.com")
@@ -81,7 +85,7 @@ class VlessLocationsTest {
         // A third node: everyone is on it as soon as the owner creates it, before the next timer run.
         val de = node("DE", "de.example.com")
         assertEquals(listOf(ua, ub).sorted(), peersOf(de))
-        assertEquals(3, (names(sub(tokenOf(a.session.user.id)).bodyAsText()).size - SubscriptionLayout.PLACEHOLDERS.size) / 2)
+        assertEquals(3, (names(sub(tokenOf(a.session.user.id)).bodyAsText()).size - subInfo(a.session.user.id).size) / 2)
 
         // Switched off: its agent drops the replicas at once (only keys whose home it is stay until
         // the timer moves them), and it leaves the subscription.
@@ -95,7 +99,7 @@ class VlessLocationsTest {
         assertEquals(listOf(ua, ub).sorted(), peersOf(de))
         val list = names(sub(tokenOf(a.session.user.id)).bodyAsText())
         assertTrue(list.none { "Нидерланды" in it }, list.toString())
-        assertEquals(4 + SubscriptionLayout.PLACEHOLDERS.size, list.size)
+        assertEquals(4 + subInfo(a.session.user.id).size, list.size)
         // Same UUID everywhere, still.
         assertEquals(ua, uuidOf(a.session.user.id))
 
@@ -154,8 +158,9 @@ class VlessLocationsTest {
         val token = tokenOf(u.session.user.id)
         val res = sub(token, ua = "v2rayNG/1.10.5")
         assertEquals(HttpStatusCode.OK, res.status)
+        val info = subInfo(u.session.user.id)
         assertEquals(
-            SubscriptionLayout.PLACEHOLDERS + listOf("🇳🇱 Амстердам", "🇳🇱 Амстердам XHTTP", "🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP"),
+            listOf("🇳🇱 Амстердам", "🇳🇱 Амстердам XHTTP", "🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP") + info,
             names(res.bodyAsText()),
         )
         val links = String(Base64.getDecoder().decode(res.bodyAsText())).split("\n")
@@ -163,7 +168,8 @@ class VlessLocationsTest {
         assertEquals(4, real.size, links.toString())
         assertTrue(real[0].contains("@nl.example.com:443?") && "type=tcp" in real[0] && "flow=xtls-rprx-vision" in real[0])
         assertTrue(real[1].contains("@nl.example.com:8443?") && "type=xhttp" in real[1])
-        assertTrue(links.take(2).all { it.startsWith("vless://${SubscriptionLayout.DUMMY_UUID}@127.0.0.1:1?") }, links.toString())
+        assertTrue(links.takeLast(info.size).all { it.startsWith("vless://${SubscriptionLayout.DUMMY_UUID}@127.0.0.1:1?") }, links.toString())
+        assertTrue(names(res.bodyAsText()).none { "Резервные" in it }, names(res.bodyAsText()).toString())
         // Hidden: not in the subscription and not in the apps' list, but still gets the full user list (issue #112).
         assertEquals(listOf(uuid), peersOf(hidden))
         assertTrue(u.api.servers(listOf("amneziawg", "vless")).servers.none { it.id == hidden.id })
@@ -185,7 +191,7 @@ class VlessLocationsTest {
         assertEquals(real, u.api.keys(listOf("vless")).vless!!.links)
         assertEquals("🇳🇱 Амстердам", u.api.keys(listOf("vless")).vless!!.name)
         // XHTTP is the transport name, the same in every language.
-        assertEquals("🇫🇮 Финляндия XHTTP", names(sub(token, "?lang=de").bodyAsText())[5])
+        assertEquals("🇫🇮 Финляндия XHTTP", names(sub(token, "?lang=de").bodyAsText())[3])
         assertTrue(fi.id.isNotEmpty())
     }
 
@@ -244,16 +250,17 @@ class VlessLocationsTest {
             val outbounds = doc["outbounds"]!!.jsonArray.map { it.jsonObject }
             val select = outbounds.first()
             assertEquals("selector", select["type"]!!.jsonPrimitive.content)
-            assertEquals(listOf("✅ Самый быстрый", "💬 Наш ТГ @boop_vpn", "⬇️ Резервные сервера ⬇️", "🇫🇮 Финляндия", "🇳🇱 Нидерланды"), select["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content })
+            val info = subInfo(u.session.user.id)
+            assertEquals(listOf("✅ Самый быстрый", "🇫🇮 Финляндия", "🇳🇱 Нидерланды") + info, select["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content })
             val auto = outbounds.single { it["type"]!!.jsonPrimitive.content == "urltest" }
             assertEquals("✅ Самый быстрый", auto["tag"]!!.jsonPrimitive.content)
             assertEquals(listOf("🇫🇮 Финляндия", "🇳🇱 Нидерланды"), auto["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content })
-            assertTrue(auto["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content }.none { it in SubscriptionLayout.PLACEHOLDERS })
+            assertTrue(auto["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content }.none { it in info })
             // Vision only (sing-box has no XHTTP), each with Reality and the user's UUID; placeholders are a separate dummy outbound.
             val vless = outbounds.filter { it["type"]!!.jsonPrimitive.content == "vless" }
             val realVless = vless.filter { it["server"]!!.jsonPrimitive.content != SubscriptionLayout.DUMMY_HOST }
             assertEquals(2, realVless.size)
-            assertEquals(SubscriptionLayout.PLACEHOLDERS.toSet(), vless.filter { it["server"]!!.jsonPrimitive.content == SubscriptionLayout.DUMMY_HOST }.map { it["tag"]!!.jsonPrimitive.content }.toSet())
+            assertEquals(info.toSet(), vless.filter { it["server"]!!.jsonPrimitive.content == SubscriptionLayout.DUMMY_HOST }.map { it["tag"]!!.jsonPrimitive.content }.toSet())
             for (o in realVless) {
                 assertEquals(uuid, o["uuid"]!!.jsonPrimitive.content)
                 assertEquals("xtls-rprx-vision", o["flow"]!!.jsonPrimitive.content)
@@ -275,7 +282,9 @@ class VlessLocationsTest {
             assertTrue("proxies:\n  - name: \"🇫🇮 Финляндия\"\n    type: vless\n    server: \"fi.example.com\"\n    port: 443\n    uuid: \"$uuid\"" in y, y)
             assertTrue("    reality-opts:\n      public-key: \"$pbk\"\n      short-id: \"a1b2c3d4\"" in y, y)
             assertTrue("  - name: \"✅ Самый быстрый\"\n    type: url-test\n    proxies: [\"🇫🇮 Финляндия\", \"🇳🇱 Нидерланды\"]" in y, y)
-            assertTrue("    type: select\n    proxies: [\"✅ Самый быстрый\", \"💬 Наш ТГ @boop_vpn\", \"⬇️ Резервные сервера ⬇️\", \"🇫🇮 Финляндия\", \"🇳🇱 Нидерланды\"]" in y, y)
+            val info = subInfo(u.session.user.id)
+            assertTrue("    type: select\n    proxies: [\"✅ Самый быстрый\", \"🇫🇮 Финляндия\", \"🇳🇱 Нидерланды\", ${info.joinToString(", ") { "\"$it\"" }}]" in y, y)
+            assertFalse("Резервные" in y)
             assertTrue(y.trimEnd().endsWith("- \"MATCH,Boop VPN\""), y)
             assertFalse("xhttp" in y)
         }
@@ -283,7 +292,7 @@ class VlessLocationsTest {
         // v2rayNG, Hiddify and unknown clients: base64 with XHTTP too; ?format=base64 wins over the User-Agent (Happ and v2RayTun: VlessSubscriptionClientsTest).
         for (res in listOf(sub(token, "?format=base64", ua = "Happ/3.1"), sub(token, ua = "v2rayNG/1.9"), sub(token, "?format=links", ua = "v2RayTun/5"), sub(token, ua = "HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box"), sub(token), sub(token, "?format=base64", ua = "mihomo/1.19"))) {
             assertTrue(res.headers["Content-Type"]!!.startsWith("text/plain"))
-            assertEquals(6, String(Base64.getDecoder().decode(res.bodyAsText())).split("\n").size)
+            assertEquals(4 + subInfo(u.session.user.id).size, String(Base64.getDecoder().decode(res.bodyAsText())).split("\n").size)
         }
         assertEquals(VlessSubscription.Format.SINGBOX, VlessSubscription.format("sing-box", "Happ"))
         assertEquals(VlessSubscription.Format.BASE64, VlessSubscription.format(null, null))
@@ -297,7 +306,7 @@ class VlessLocationsTest {
         val lines = String(Base64.getDecoder().decode(sub(tokenOf(u.session.user.id)).bodyAsText())).split("\n")
         val real = lines.filter { it.startsWith("vless://$uuid@") }
         assertEquals(Vless.links(settings(fi.host).params(uuid), "x").map { it.substringBefore('#') }, real.map { it.substringBefore('#') })
-        assertEquals(SubscriptionLayout.PLACEHOLDERS + listOf("🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP"), lines.map { java.net.URLDecoder.decode(it.substringAfter('#'), "UTF-8") })
+        assertEquals(listOf("🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP") + subInfo(u.session.user.id), lines.map { java.net.URLDecoder.decode(it.substringAfter('#'), "UTF-8") })
         assertEquals(0, ctx.db.run { it.one("SELECT count(*)::int AS n FROM vless_replicas")!!.int("n") })
         assertEquals(listOf(uuid), peersOf(fi))
     }
@@ -350,7 +359,8 @@ class VlessLocationsTest {
         // The subscription: "Auto" (the entry) first, then the listed exits; the hidden exit is not there.
         val u = signIn("u@example.com")
         services.vlessKeys.sync()
-        assertEquals(listOf("✅ ⚡ Авто", "✅ ⚡ Авто XHTTP") + SubscriptionLayout.PLACEHOLDERS + listOf("🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP"), names(sub(tokenOf(u.session.user.id)).bodyAsText()))
+        assertEquals(listOf("✅ ⚡ Авто", "✅ ⚡ Авто XHTTP") + subInfo(u.session.user.id), names(sub(tokenOf(u.session.user.id)).bodyAsText()))
+        assertTrue(names(sub(tokenOf(u.session.user.id)).bodyAsText()).none { "Финляндия" in it || "Резервные" in it })
         assertEquals("Авто", u.api.servers(listOf("vless")).servers.first { it.id == entry.id }.countryName)
 
         // An entry no more: its user leaves the exits; a node that is not an entry has no fragment.
@@ -401,10 +411,10 @@ class VlessLocationsTest {
         services.vlessKeys.sync()
         val token = tokenOf(u.session.user.id)
         val expected = listOf("🇳🇱 Нидерланды #1 ⚡", "🇳🇱 Нидерланды #1 ⚡ XHTTP")
-        assertEquals(SubscriptionLayout.PLACEHOLDERS + expected, names(sub(token, ua = "v2rayNG/1.10.5").bodyAsText()))
+        assertEquals(expected + subInfo(u.session.user.id), names(sub(token, ua = "v2rayNG/1.10.5").bodyAsText()))
         val happ = Json.parseToJsonElement(sub(token, ua = "Happ/1.63.1").bodyAsText()).jsonArray
         assertEquals("✅ Самый быстрый", happ[0].jsonObject["remarks"]!!.jsonPrimitive.content)
-        assertEquals(SubscriptionLayout.PLACEHOLDERS + expected, happ.drop(1).map { it.jsonObject["remarks"]!!.jsonPrimitive.content })
+        assertEquals(expected + subInfo(u.session.user.id), happ.drop(1).map { it.jsonObject["remarks"]!!.jsonPrimitive.content })
         assertEquals(listOf("NL"), u.api.servers(listOf("amneziawg", "vless")).servers.filter { Protocols.VLESS in it.protocols }.map { it.countryCode })
     }
 
@@ -412,7 +422,7 @@ class VlessLocationsTest {
         node("NL", "nl.example.com", displayName = "🇳🇱 Нидерланды #1 ⚡")
         val u = signIn("flagged@example.com")
         services.vlessKeys.sync()
-        assertEquals(SubscriptionLayout.PLACEHOLDERS + listOf("🇳🇱 Нидерланды #1 ⚡", "🇳🇱 Нидерланды #1 ⚡ XHTTP"), names(sub(tokenOf(u.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText()))
+        assertEquals(listOf("🇳🇱 Нидерланды #1 ⚡", "🇳🇱 Нидерланды #1 ⚡ XHTTP") + subInfo(u.session.user.id), names(sub(tokenOf(u.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText()))
     }
 
     @Test fun `a balancing entry keeps its display name without a country flag`() = harness(mapOf("PUBLIC_URL" to "https://boop.example", "VLESS_BALANCER" to "1")) {
@@ -422,9 +432,10 @@ class VlessLocationsTest {
         services.vlessKeys.sync()
         val list = names(sub(tokenOf(u.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText())
         assertEquals(
-            listOf("✅ Самый надёжный 🚀", "✅ Самый надёжный 🚀 XHTTP") + SubscriptionLayout.PLACEHOLDERS + listOf("🇳🇱 Нидерланды #1 ⚡", "🇳🇱 Нидерланды #1 ⚡ XHTTP"),
+            listOf("✅ Самый надёжный 🚀", "✅ Самый надёжный 🚀 XHTTP") + subInfo(u.session.user.id),
             list,
         )
+        assertTrue(list.none { "Нидерланды" in it || "Резервные" in it }, list.toString())
         assertTrue(list.none { it.startsWith("🇷🇺") }, list.toString())
     }
 
@@ -447,9 +458,10 @@ class VlessLocationsTest {
         assertEquals("leastPing", balancer["strategy"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals(listOf("proxy"), balancer["selector"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("proxy"), auto["observatory"]!!.jsonObject["subjectSelector"]!!.jsonArray.map { it.jsonPrimitive.content })
-        // The exit keeps its own entries after the group.
+        // The other location stays off the list while a balancing entry is present.
         val rest = happ.drop(1).map { it.jsonObject }
-        assertTrue(rest.any { e -> e["outbounds"]!!.jsonArray.any { o -> o.jsonObject["protocol"]!!.jsonPrimitive.content == "vless" && runCatching { hostOf(o.jsonObject) }.getOrNull() == "nl.example.com" } })
+        assertTrue(rest.none { e -> e["outbounds"]!!.jsonArray.any { o -> o.jsonObject["protocol"]!!.jsonPrimitive.content == "vless" && runCatching { hostOf(o.jsonObject) }.getOrNull() == "nl.example.com" } })
+        assertTrue(happ.map { it.jsonObject["remarks"]!!.jsonPrimitive.content }.none { "Резервные" in it })
     }
 
     @Test fun `Happ JSON without an entry still balances over every location's Vision link`() = harness(mapOf("PUBLIC_URL" to "https://boop.example")) {
@@ -486,5 +498,50 @@ class VlessLocationsTest {
         assertNull(dev.jaganet.server.services.SubscriptionOptions.parseAnnounce("off"))
         assertNull(dev.jaganet.server.services.SubscriptionOptions.parseAnnounce(""))
         assertNull(dev.jaganet.server.services.SubscriptionOptions.parseAnnounce(null))
+    }
+
+    @Test fun `the subscription lists the plan and remaining days and no reserve section`() = harness(mapOf("PUBLIC_URL" to "https://boop.example", "FREE_DAYS" to "14")) {
+        node("FI", "fi.example.com")
+        val trial = signIn("trial@example.com")
+        services.vlessKeys.sync()
+        val trialNames = names(sub(tokenOf(trial.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText())
+        assertEquals(listOf("💎 Тариф: Пробный период", "⏳ Осталось 14 дней", "💬 Наш ТГ @boop_vpn"), trialNames.takeLast(3))
+        assertTrue(trialNames.none { "Резервные" in it }, trialNames.toString())
+
+        val paid = signIn("paid@example.com")
+        buy(paid.api)
+        services.vlessKeys.sync()
+        val paidNames = names(sub(tokenOf(paid.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText())
+        assertEquals("💎 Тариф: $MONTH", paidNames[paidNames.size - 3])
+        assertEquals("⏳ Остался 31 день", paidNames[paidNames.size - 2])
+        assertEquals("💬 Наш ТГ @boop_vpn", paidNames.last())
+
+        val owner = signIn("owner@test.dev")
+        services.vlessKeys.sync()
+        val ownerNames = names(sub(tokenOf(owner.session.user.id), ua = "v2rayNG/1.10.5").bodyAsText())
+        assertEquals(listOf("💎 Тариф: Pro", "⏳ Без срока", "💬 Наш ТГ @boop_vpn"), ownerNames.takeLast(3))
+
+        val happ = Json.parseToJsonElement(sub(tokenOf(paid.session.user.id), ua = "Happ/1.63.1").bodyAsText()).jsonArray
+        val remarks = happ.map { it.jsonObject["remarks"]!!.jsonPrimitive.content }
+        assertTrue(remarks.any { it.startsWith("💎 Тариф:") })
+        assertTrue(remarks.any { it.startsWith("⏳ ") })
+        assertTrue(remarks.none { "Резервные" in it }, remarks.toString())
+    }
+
+    @Test fun `plan and remaining-days rows cover trial, paid, owner and ended access`() {
+        val now = java.time.Instant.parse("2026-10-15T12:00:00Z")
+        val trial = dev.jaganet.api.Entitlement(dev.jaganet.api.PlanId.FREE, expiresAt = "2026-10-29T12:00:00Z", deviceLimit = 1)
+        assertEquals(listOf("💎 Тариф: Пробный период", "⏳ Осталось 14 дней"), SubscriptionLayout.infoRows(trial, now))
+        val paid = dev.jaganet.api.Entitlement(dev.jaganet.api.PlanId.PRO, tariffName = MONTH, expiresAt = "2026-10-16T12:00:00Z", deviceLimit = 5)
+        assertEquals(listOf("💎 Тариф: $MONTH", "⏳ Остался 1 день"), SubscriptionLayout.infoRows(paid, now))
+        val owner = dev.jaganet.api.Entitlement(dev.jaganet.api.PlanId.PRO, deviceLimit = 20)
+        assertEquals(listOf("💎 Тариф: Pro", "⏳ Без срока"), SubscriptionLayout.infoRows(owner, now))
+        val ended = trial.copy(freeEnded = true)
+        assertEquals(listOf("💎 Тариф: Пробный период", "⏳ Подписка закончилась"), SubscriptionLayout.infoRows(ended, now))
+        val expiredPaid = paid.copy(expiresAt = "2026-10-14T12:00:00Z")
+        assertEquals("⏳ Подписка закончилась", SubscriptionLayout.daysRow(expiredPaid, now))
+        val few = paid.copy(expiresAt = "2026-10-18T12:00:00Z")
+        assertEquals("⏳ Осталось 3 дня", SubscriptionLayout.daysRow(few, now))
+        assertTrue(SubscriptionLayout.infoRows(trial, now).none { '—' in it || '–' in it })
     }
 }

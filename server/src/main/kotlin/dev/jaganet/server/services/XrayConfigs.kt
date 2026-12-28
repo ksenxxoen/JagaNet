@@ -22,8 +22,8 @@ import kotlinx.serialization.json.putJsonObject
  * First "✅ Самый быстрый": an Xray `leastPing` balancer with the `observatory` over every variant
  * (XHTTP included) of the balancing entries, or, without an entry, over every location's Vision
  * (TCP) link, as the sing-box and Clash profiles have it ([VlessSubscription.balanced]); then one config per link of
- * the base64 list, in its order and with its names (XHTTP backups included, placeholders after a
- * balancing entry and before the other locations). Placeholders are not in the balancer.
+ * the base64 list, in its order and with its names (XHTTP backups included, info rows after the
+ * listed locations). Placeholders are not in the balancer.
  *
  * Each config has:
  *  - `dns`: DNS over HTTPS from VLESS_SUB_DNS, `queryStrategy` UseIPv4, no fake DNS. `hosts`
@@ -51,16 +51,26 @@ object XrayConfigs {
 
     private val pretty = Json { prettyPrint = true }
 
-    fun subscription(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): String =
-        pretty.encodeToString(JsonElement.serializer(), configs(locations, lang, options)) + "\n"
+    fun subscription(
+        locations: List<VlessLocation>,
+        lang: Lang = Lang.DEFAULT,
+        options: SubscriptionOptions = SubscriptionOptions(),
+        info: List<String> = SubscriptionLayout.STATIC_PLACEHOLDERS,
+    ): String =
+        pretty.encodeToString(JsonElement.serializer(), configs(locations, lang, options, info)) + "\n"
 
-    fun configs(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): JsonArray = buildJsonArray {
+    fun configs(
+        locations: List<VlessLocation>,
+        lang: Lang = Lang.DEFAULT,
+        options: SubscriptionOptions = SubscriptionOptions(),
+        info: List<String> = SubscriptionLayout.STATIC_PLACEHOLDERS,
+    ): JsonArray = buildJsonArray {
         val members = VlessSubscription.balanced(locations, lang)
         if (members.isNotEmpty()) {
             val outbounds = members.mapIndexed { i, (uuid, _, v) -> outbound(if (i == 0) PROXY else "$PROXY-${i + 1}", uuid, v) }
             add(config(VlessSubscription.autoName(lang), outbounds, balanced = true, options))
         }
-        for (item in SubscriptionLayout.items(locations, lang)) when (item) {
+        for (item in SubscriptionLayout.items(locations, lang, info)) when (item) {
             is SubscriptionLayout.Item.Location -> add(config(item.name, listOf(outbound(PROXY, item.uuid, item.variant)), balanced = false, options))
             is SubscriptionLayout.Item.Placeholder -> add(config(item.name, listOf(dummyOutbound()), balanced = false, options))
         }

@@ -127,12 +127,17 @@ class VlessSubscriptionClientsTest {
             if (VlessSubscription.client(ua) == VlessSubscription.Client.OTHER) assertNull(res.headers["routing"])
             else assertNotNull(res.headers["routing"])
             val configs = Json.parseToJsonElement(res.bodyAsText()).jsonArray.map { it.jsonObject }
-            // "✅ Самый быстрый", then the placeholders, then the base64 list's links in its order and names.
+            val info = ctx.db.run { sql ->
+                val userId = sql.one("SELECT user_id FROM vless_keys WHERE link_token=?", token)!!.str("user_id")
+                SubscriptionLayout.placeholders(services.ent.entitlement(sql, userId), clock)
+            }
+            // "✅ Самый быстрый", then the listed locations, then the info rows.
             assertEquals(
-                listOf("✅ Самый быстрый", "💬 Наш ТГ @boop_vpn", "⬇️ Резервные сервера ⬇️", "🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP", "🇳🇱 Нидерланды", "🇳🇱 Нидерланды XHTTP"),
+                listOf("✅ Самый быстрый", "🇫🇮 Финляндия", "🇫🇮 Финляндия XHTTP", "🇳🇱 Нидерланды", "🇳🇱 Нидерланды XHTTP") + info,
                 configs.map { it.str("remarks") },
             )
-            val real = configs.filter { it.str("remarks") !in SubscriptionLayout.PLACEHOLDERS }
+            assertTrue(configs.none { "Резервные" in it.str("remarks") })
+            val real = configs.filter { it.str("remarks") !in info }
             for (c in real) {
                 val dns = c["dns"]!!.jsonObject
                 assertEquals(SubscriptionOptions.DEFAULT_DNS, dns.strs("servers"))
@@ -169,14 +174,14 @@ class VlessSubscriptionClientsTest {
             assertEquals(listOf("proxy"), balancer.strs("selector"))
             assertEquals("auto", routing.arr("rules").last().str("balancerTag"))
             assertEquals(listOf("proxy"), auto["observatory"]!!.jsonObject.strs("subjectSelector"))
-            // A backup is the XHTTP link (after the auto group and the two placeholders).
-            val backup = configs[4].arr("outbounds").first()
+            // A backup is the XHTTP link (after the auto group and the location's Vision link).
+            val backup = configs[2].arr("outbounds").first()
             assertEquals("xhttp", backup["streamSettings"]!!.jsonObject.str("network"))
             assertEquals("/p", backup["streamSettings"]!!.jsonObject["xhttpSettings"]!!.jsonObject.str("path"))
             assertEquals(8443, backup["settings"]!!.jsonObject.arr("vnext").single()["port"]!!.jsonPrimitive.content.toInt())
-            assertFalse("balancers" in configs[4]["routing"]!!.jsonObject)
+            assertFalse("balancers" in configs[2]["routing"]!!.jsonObject)
             // Placeholders never carry the user's UUID or Reality keys and are not in the auto balancer.
-            for (c in configs.filter { it.str("remarks") in SubscriptionLayout.PLACEHOLDERS }) {
+            for (c in configs.filter { it.str("remarks") in info }) {
                 val vnext = c.arr("outbounds").first()["settings"]!!.jsonObject.arr("vnext").single()
                 assertEquals(SubscriptionLayout.DUMMY_HOST, vnext.str("address"))
                 assertEquals(SubscriptionLayout.DUMMY_PORT, vnext["port"]!!.jsonPrimitive.content.toInt())
@@ -189,7 +194,11 @@ class VlessSubscriptionClientsTest {
         // Everyone else keeps the plain links, without a routing header.
         val plain = sub(token, ua = "v2rayNG/1.10.5")
         assertTrue(plain.headers["Content-Type"]!!.startsWith("text/plain"))
-        assertEquals(6, String(Base64.getDecoder().decode(plain.bodyAsText())).split("\n").size)
+        val plainInfo = ctx.db.run { sql ->
+            val userId = sql.one("SELECT user_id FROM vless_keys WHERE link_token=?", token)!!.str("user_id")
+            SubscriptionLayout.placeholders(services.ent.entitlement(sql, userId), clock)
+        }
+        assertEquals(4 + plainInfo.size, String(Base64.getDecoder().decode(plain.bodyAsText())).split("\n").size)
         assertNull(plain.headers["routing"])
     }
 
@@ -208,7 +217,11 @@ class VlessSubscriptionClientsTest {
         // Happ: a routing profile with the remote DNS, no fake DNS.
         val happ = sub(token, ua = "Happ/3.7.0")
         assertTrue(happ.headers["Content-Type"]!!.startsWith("text/plain"))
-        assertEquals(6, String(Base64.getDecoder().decode(happ.bodyAsText())).split("\n").size)
+        val happInfo = ctx.db.run { sql ->
+            val userId = sql.one("SELECT user_id FROM vless_keys WHERE link_token=?", token)!!.str("user_id")
+            SubscriptionLayout.placeholders(services.ent.entitlement(sql, userId), clock)
+        }
+        assertEquals(4 + happInfo.size, String(Base64.getDecoder().decode(happ.bodyAsText())).split("\n").size)
         val link = happ.headers["routing"]!!
         assertTrue(link.startsWith("happ://routing/onadd/"), link)
         val profile = Json.parseToJsonElement(String(Base64.getDecoder().decode(link.removePrefix("happ://routing/onadd/")))).jsonObject
@@ -310,7 +323,7 @@ class VlessSubscriptionClientsTest {
         val y2 = VlessSubscription.clash(locations, options = named)
         assertTrue("  default-nameserver: " in y2)
         assertFalse("REJECT" in y2)
-        assertEquals(1 + 4 + SubscriptionLayout.PLACEHOLDERS.size, XrayConfigs.configs(locations, options = named).size)
+        assertEquals(1 + 4 + SubscriptionLayout.STATIC_PLACEHOLDERS.size, XrayConfigs.configs(locations, options = named).size)
     }
 
     @Test fun `the entry fragment blocks UDP 443 unless VLESS_ENTRY_BLOCK_QUIC=0`() {

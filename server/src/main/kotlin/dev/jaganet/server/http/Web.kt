@@ -225,6 +225,8 @@ fun Route.website(s: Services) {
         if (v.links.isEmpty()) throw notFound("This key is off until access is renewed")
         val expire = v.expiresAt?.let { runCatching { java.time.Instant.parse(it).epochSecond }.getOrNull() } ?: 0
         val (up, down) = s.vlessKeys.usage(v.userId)
+        val entitlement = s.ctx.db.run { sql -> s.ent.entitlement(sql, v.userId) }
+        val info = SubscriptionLayout.placeholders(entitlement, s.ctx.now(), lang)
         val base = s.ctx.cfg.publicUrl.trimEnd('/')
         call.response.header("profile-title", "base64:" + java.util.Base64.getEncoder().encodeToString("Boop VPN".toByteArray()))
         call.response.header("profile-update-interval", s.ctx.cfg.subscriptionUpdateIntervalHours.toString())
@@ -249,11 +251,11 @@ fun Route.website(s: Services) {
         }
         when (format) {
             VlessSubscription.Format.BASE64 -> {
-                call.respondText(VlessKeys.subscription(SubscriptionLayout.links(v.locations, lang)), ContentType.Text.Plain)
+                call.respondText(VlessKeys.subscription(SubscriptionLayout.links(v.locations, lang, info)), ContentType.Text.Plain)
             }
-            VlessSubscription.Format.XRAY_JSON -> call.respondText(XrayConfigs.subscription(v.locations, lang, options), ContentType.Application.Json)
-            VlessSubscription.Format.SINGBOX -> call.respondText(VlessSubscription.singBox(v.locations, lang, options), ContentType.Application.Json)
-            VlessSubscription.Format.CLASH -> call.respondText(VlessSubscription.clash(v.locations, lang, options), ContentType("text", "yaml").withCharset(Charsets.UTF_8))
+            VlessSubscription.Format.XRAY_JSON -> call.respondText(XrayConfigs.subscription(v.locations, lang, options, info), ContentType.Application.Json)
+            VlessSubscription.Format.SINGBOX -> call.respondText(VlessSubscription.singBox(v.locations, lang, options, info), ContentType.Application.Json)
+            VlessSubscription.Format.CLASH -> call.respondText(VlessSubscription.clash(v.locations, lang, options, info), ContentType("text", "yaml").withCharset(Charsets.UTF_8))
         }
     }
     // QR codes: 0.png, 1.png… one per link; sub.png for the subscription URL.

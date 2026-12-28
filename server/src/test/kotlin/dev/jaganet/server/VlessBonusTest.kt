@@ -174,7 +174,9 @@ class VlessBonusTest {
             "vless://$uuid@ru1.vpn.example.com:443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=ru1.vpn.example.com&fp=firefox&type=tcp&flow=xtls-rprx-vision#$name",
             "vless://$uuid@ru1.vpn.example.com:8443?encryption=none&security=reality&pbk=$pbk&sid=a1b2c3d4&sni=ru1.vpn.example.com&fp=firefox&type=xhttp&path=%2Fs3cr3t&mode=auto#${Vless.encode("🇫🇮 Финляндия XHTTP")}",
         )
-        assertEquals(SubscriptionLayout.PLACEHOLDERS.map { SubscriptionLayout.dummyLink(it) } + real, lines)
+        val info = ctx.db.run { SubscriptionLayout.placeholders(services.ent.entitlement(it, u.session.user.id), clock) }
+        assertEquals(real + info.map { SubscriptionLayout.dummyLink(it) }, lines)
+        assertTrue(lines.none { "Резервные" in java.net.URLDecoder.decode(it.substringAfter('#'), "UTF-8") })
         // The VLESS key's own token: the same subscription, its page and QR codes.
         assertEquals(res.bodyAsText(), raw.get("/k/$vt/vless").bodyAsText())
         val page = raw.get("/k/$vt").bodyAsText()

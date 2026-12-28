@@ -136,7 +136,7 @@ data class SubscriptionOptions(
  *    take DNS and routing this way (and still get their `routing` header, consistent with the
  *    configs).
  *  - [Format.SINGBOX]: a sing-box (1.12+) profile: TUN, a selector with "✅ Самый быстрый" (urltest
- *    over every real location) first, then the locations and the two placeholder rows.
+ *    over every listed location) first, then the locations and the info rows.
  *  - [Format.CLASH]: a Clash Meta (mihomo) profile with the same two groups.
  * sing-box has no XHTTP and no VLESS Encryption, and older mihomo builds refuse XHTTP, so
  * sing-box carries Reality Vision (TCP) links only. Clash Meta carries those plus VLESS
@@ -243,14 +243,14 @@ object VlessSubscription {
      * TCP link is one of those: the profile would have no real outbound, and the base64 list is sent.
      */
     fun hasSingBoxGroups(locations: List<VlessLocation>): Boolean =
-        locations.any { l -> l.params.variants.any { it.transport == Vless.TCP && it.encryption == "none" } }
+        SubscriptionLayout.listed(locations).any { l -> l.params.variants.any { it.transport == Vless.TCP && it.encryption == "none" } }
 
     /**
      * mihomo has no Xray `finalmask`. False when every TCP link sets one: the profile would have
      * no real outbound, and the base64 list is sent.
      */
     fun hasClashGroups(locations: List<VlessLocation>): Boolean =
-        locations.any { l -> l.params.variants.any { it.transport == Vless.TCP && it.finalmask == null } }
+        SubscriptionLayout.listed(locations).any { l -> l.params.variants.any { it.transport == Vless.TCP && it.finalmask == null } }
 
     /** The urltest/selector group: a leading check mark, then the translated "Fastest". */
     fun autoName(lang: Lang) = SubscriptionLayout.autoName(lang)
@@ -262,19 +262,22 @@ object VlessSubscription {
     private val SINGBOX_FALLBACK_DNS = DohServer.parse(SubscriptionOptions.DEFAULT_DNS.first())
 
     /** A sing-box profile (sing-box 1.12 and newer). */
-    fun singBox(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): String {
+    fun singBox(
+        locations: List<VlessLocation>,
+        lang: Lang = Lang.DEFAULT,
+        options: SubscriptionOptions = SubscriptionOptions(),
+        info: List<String> = SubscriptionLayout.STATIC_PLACEHOLDERS,
+    ): String {
         val auto = autoName(lang)
         val singBoxTcp: (Vless.Variant) -> Boolean = { it.encryption == "none" }
-        val entryTcp = tcp(locations.filter { it.entry }, lang, singBoxTcp)
-        val restTcp = tcp(locations.filter { !it.entry }, lang, singBoxTcp)
-        val named = (entryTcp + restTcp).let { list ->
+        val listed = SubscriptionLayout.listed(locations)
+        val named = tcp(listed, lang, singBoxTcp).let { list ->
             val uniq = VlessLocations.unique(list.map { it.second })
             list.zip(uniq) { t, n -> t.copy(second = n) }
         }
-        val entryNames = named.take(entryTcp.size).map { it.second }
-        val restNames = named.drop(entryTcp.size).map { it.second }
-        val selectNames = entryNames + SubscriptionLayout.PLACEHOLDERS + restNames
-        val testNames = entryNames + restNames
+        val names = named.map { it.second }
+        val selectNames = names + info
+        val testNames = names
         // sing-box asks one server (the route's final); the first of VLESS_SUB_DNS.
         val doh = options.dns.firstOrNull() ?: SINGBOX_FALLBACK_DNS
         val doc = buildJsonObject {
@@ -321,7 +324,7 @@ object VlessSubscription {
                         putJsonObject("reality") { put("enabled", true); put("public_key", v.pbk); put("short_id", v.sid) }
                     }
                 }
-                for (name in SubscriptionLayout.PLACEHOLDERS) addJsonObject {
+                for (name in info) addJsonObject {
                     put("type", "vless"); put("tag", name)
                     put("server", SubscriptionLayout.DUMMY_HOST); put("server_port", SubscriptionLayout.DUMMY_PORT)
                     put("uuid", SubscriptionLayout.DUMMY_UUID)
@@ -350,20 +353,23 @@ object VlessSubscription {
     }
 
     /** A Clash Meta (mihomo) profile. Strings are written JSON-quoted, which YAML reads as they are. */
-    fun clash(locations: List<VlessLocation>, lang: Lang = Lang.DEFAULT, options: SubscriptionOptions = SubscriptionOptions()): String {
+    fun clash(
+        locations: List<VlessLocation>,
+        lang: Lang = Lang.DEFAULT,
+        options: SubscriptionOptions = SubscriptionOptions(),
+        info: List<String> = SubscriptionLayout.STATIC_PLACEHOLDERS,
+    ): String {
         val auto = autoName(lang)
         // mihomo has no finalmask, so a transport that sets one is left out (it would not connect).
         val clashTcp: (Vless.Variant) -> Boolean = { it.finalmask == null }
-        val entryTcp = tcp(locations.filter { it.entry }, lang, clashTcp)
-        val restTcp = tcp(locations.filter { !it.entry }, lang, clashTcp)
-        val proxies = (entryTcp + restTcp).let { list ->
+        val listed = SubscriptionLayout.listed(locations)
+        val proxies = tcp(listed, lang, clashTcp).let { list ->
             val uniq = VlessLocations.unique(list.map { it.second })
             list.zip(uniq) { t, n -> t.copy(second = n) }
         }
-        val entryNames = proxies.take(entryTcp.size).map { it.second }
-        val restNames = proxies.drop(entryTcp.size).map { it.second }
-        val selectNames = entryNames + SubscriptionLayout.PLACEHOLDERS + restNames
-        val testNames = entryNames + restNames
+        val names = proxies.map { it.second }
+        val selectNames = names + info
+        val testNames = names
         fun q(s: String) = JsonPrimitive(s).toString()
         fun list(items: List<String>) = items.joinToString(", ", "[", "]") { q(it) }
         return buildString {
@@ -409,7 +415,7 @@ object VlessSubscription {
                     appendLine("      short-id: ${q(v.sid)}")
                 }
             }
-            for (name in SubscriptionLayout.PLACEHOLDERS) {
+            for (name in info) {
                 appendLine("  - name: ${q(name)}")
                 appendLine("    type: vless")
                 appendLine("    server: ${q(SubscriptionLayout.DUMMY_HOST)}")
