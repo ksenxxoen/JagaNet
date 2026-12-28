@@ -55,9 +55,22 @@ describe("#/admin?tab=automessages", () => {
     renderApp("/admin?tab=automessages");
     expect(await screen.findByRole("heading", { name: "Auto-messages bot" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Subscription reminder/ })).toBeInTheDocument();
+    expect(screen.getByText("3 days before it ends")).toBeInTheDocument();
     expect(screen.getByText("Hello, 3 days left, 31.12.2026.")).toBeInTheDocument();
-    expect(await screen.findByText("People matching now: 14")).toBeInTheDocument();
+    expect(screen.getByText("The message goes 3 days before the subscription ends.")).toBeInTheDocument();
+    expect(await screen.findByText("14")).toBeInTheDocument();
+    expect(screen.getByText("people match the condition")).toBeInTheDocument();
     expect(screen.getByText("142")).toBeInTheDocument();
+    expect(screen.getByText("Rule is off")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Insert Days left" }));
+    expect(screen.getByLabelText("Message text")).toHaveValue("Hello, {days_left} days left, {expires_at}. {days_left}");
+
+    await user.selectOptions(screen.getByLabelText("Event"), "paid_not_connected");
+    await user.clear(screen.getByLabelText("How far ahead"));
+    await user.type(screen.getByLabelText("How far ahead"), "6");
+    await user.selectOptions(screen.getByLabelText("Unit"), "hours");
+    expect(screen.getByText("The message goes if the person paid and did not connect within 6 hours.")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reqs.some((r) => r.method === "put" && r.url === "/admin/auto-messages/r1")).toBe(true));
