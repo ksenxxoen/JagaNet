@@ -5705,8 +5705,16 @@ export interface operations {
         parameters: {
             query?: {
                 period?: "24h" | "7d" | "30d" | "90d";
-                /** @description Search text. */
+                /** @description Search text (e-mail, name or Telegram). */
                 q?: string;
+                /** @description Subscription plan. */
+                plan?: "pro" | "test" | "free";
+                /** @description Activity from last seen (online is the last 3 minutes). */
+                online?: "online" | "offline" | "never";
+                /** @description Only users with a device on this server id. */
+                node?: string;
+                /** @description Column key; a leading minus is descending. Empty values last. */
+                sort?: "user" | "-user" | "email" | "-email" | "plan" | "-plan" | "devices" | "-devices" | "allDevices" | "-allDevices" | "servers" | "-servers" | "traffic" | "-traffic" | "down" | "-down" | "up" | "-up" | "torrents" | "-torrents" | "seen" | "-seen";
             };
             header?: never;
             path?: never;

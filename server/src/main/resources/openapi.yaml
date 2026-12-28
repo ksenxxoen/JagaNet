@@ -1095,7 +1095,23 @@ paths:
       - name: q
         in: query
         schema: {type: string}
-        description: Search text.
+        description: Search text (e-mail, name or Telegram).
+      - name: plan
+        in: query
+        schema: {type: string, enum: [pro, test, free]}
+        description: Subscription plan.
+      - name: online
+        in: query
+        schema: {type: string, enum: [online, offline, never]}
+        description: Activity from last seen (online is the last 3 minutes).
+      - name: node
+        in: query
+        schema: {type: string}
+        description: Only users with a device on this server id.
+      - name: sort
+        in: query
+        schema: {type: string, enum: [user, -user, email, -email, plan, -plan, devices, -devices, allDevices, -allDevices, servers, -servers, traffic, -traffic, down, -down, up, -up, torrents, -torrents, seen, -seen], default: -traffic}
+        description: Column key; a leading minus is descending. Empty values last.
       description: 'Owner only: 401 without a session, 403 for other users.'
       responses:
         '200':

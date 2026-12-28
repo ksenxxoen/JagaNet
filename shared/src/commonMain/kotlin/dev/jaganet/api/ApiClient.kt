@@ -152,7 +152,21 @@ class ApiClient(
     suspend fun adminDiagnosticsReport(id: String): DiagnosticsReport = get("admin/diagnostics/$id")
     suspend fun analytics(period: String = "7d"): AnalyticsOverviewRes = get("admin/analytics") { parameter("period", period) }
     suspend fun analyticsServer(id: String, period: String = "7d"): AnalyticsServerRes = get("admin/analytics/servers/$id") { parameter("period", period) }
-    suspend fun analyticsUsers(period: String = "7d", q: String? = null): AnalyticsUsersRes = get("admin/analytics/users") { parameter("period", period); if (q != null) parameter("q", q) }
+    suspend fun analyticsUsers(
+        period: String = "7d",
+        q: String? = null,
+        plan: String? = null,
+        online: String? = null,
+        node: String? = null,
+        sort: String? = null,
+    ): AnalyticsUsersRes = get("admin/analytics/users") {
+        parameter("period", period)
+        if (q != null) parameter("q", q)
+        if (plan != null) parameter("plan", plan)
+        if (online != null) parameter("online", online)
+        if (node != null) parameter("node", node)
+        if (sort != null) parameter("sort", sort)
+    }
     suspend fun analyticsUser(id: String, period: String = "7d"): AnalyticsUserRes = get("admin/analytics/users/$id") { parameter("period", period) }
     suspend fun testAccounts(): TestAccountsRes = get("admin/test-accounts")
     suspend fun createTestAccounts(req: TestAccountsReq): TestAccountsRes = post("admin/test-accounts", req)
