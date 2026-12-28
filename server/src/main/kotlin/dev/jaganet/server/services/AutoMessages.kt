@@ -443,25 +443,13 @@ class AutoMessages(
         AutoMessageButton.NONE -> null
         AutoMessageButton.RENEW -> keyboard(I18n.tr(lang, "Extend subscription"), "pay")
         AutoMessageButton.GUIDE -> keyboard(I18n.tr(lang, "Connect VPN"), "connect")
-        AutoMessageButton.SUPPORT -> {
-            val url = ctx.cfg.telegram.supportUrl
-            if (url != null) keyboardUrl(I18n.tr(lang, "Write to support"), url)
-            else keyboard(I18n.tr(lang, "Write to support"), "support")
-        }
+        AutoMessageButton.SUPPORT -> keyboard(I18n.tr(lang, "Write to support"), "support")
     }
 
     private fun keyboard(label: String, data: String) = buildJsonObject {
         putJsonArray("inline_keyboard") {
             add(buildJsonArray {
                 add(buildJsonObject { put("text", label); put("callback_data", data) })
-            })
-        }
-    }
-
-    private fun keyboardUrl(label: String, url: String) = buildJsonObject {
-        putJsonArray("inline_keyboard") {
-            add(buildJsonArray {
-                add(buildJsonObject { put("text", label); put("url", url) })
             })
         }
     }
