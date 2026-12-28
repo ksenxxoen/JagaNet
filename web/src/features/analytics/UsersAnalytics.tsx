@@ -1,11 +1,12 @@
 /** Users list of the analytics: commercial or technical mode, filters, KPIs and server-side pages. */
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Card, ErrorState, Select, Spinner, StatusBadge, Table, Td, Th } from "@/components/ui";
+import { Card, ErrorState, Select, Spinner, Table, Td, Th } from "@/components/ui";
 import { SearchBox } from "@/components/SearchBox";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/cn";
-import { isOnline, segmentLabel, torrentShare, total, userName, type AnalyticsPeriod, type UserMode } from "./model";
+import { SegmentBadge } from "./SegmentBadge";
+import { isOnline, torrentShare, total, userName, type AnalyticsPeriod, type UserMode } from "./model";
 import { usersAnalyticsQuery } from "./queries";
 import type { Schema } from "@/api/typed";
 
@@ -430,9 +431,7 @@ function UserCell({ u, period, mode }: { u: User; period: AnalyticsPeriod; mode:
         <div className="mt-1 flex flex-wrap gap-1">
           <span className={cn("text-xs", online ? "text-green-text" : "text-muted")}>{online ? t("online") : t("offline")}</span>
           {(u.commercial?.segments ?? []).slice(0, 2).map((seg) => (
-            <StatusBadge key={seg} tone={seg === "vip" ? "danger" : seg === "abuse" || seg === "churn_risk" ? "warn" : "ok"}>
-              {segmentLabel(seg)}
-            </StatusBadge>
+            <SegmentBadge key={seg} seg={seg} tone={seg === "vip" ? "danger" : seg === "abuse" || seg === "churn_risk" ? "warn" : "ok"} />
           ))}
         </div>
       </div>

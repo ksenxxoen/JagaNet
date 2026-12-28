@@ -74,6 +74,22 @@ export function segmentLabel(seg: string) {
   );
 }
 
+/** What a segment means, with the same thresholds as AnalyticsUsersRules.segments. */
+export function segmentHint(seg: string) {
+  return (
+    (
+      {
+        vip: t("Paid 1 500 ₽ or more in total, or renewed the subscription 3 or more times"),
+        loyal: t("Active paid subscription and at least 1 renewal, or with the service for 90 days or more"),
+        churn_risk: t("Active paid subscription, but no traffic for 5 or more days, or 3 days or fewer until it ends"),
+        hot_lead: t("No active paid subscription, but used the VPN in the last 7 days or has an unpaid order"),
+        abuse: t("Torrent share of 20% or more, IP limit rejects or kicks, or a fingerprint shared with another account"),
+        new: t("Registered in the last 7 days"),
+      } as Record<string, string>
+    )[seg] ?? ""
+  );
+}
+
 export function subStatusLabel(status: string) {
   return (
     (

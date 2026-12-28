@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSession } from "@/store/session";
 import { mockApi, resetApi, type MockRequest } from "@/test/api";
 import { analyticsServer, analyticsUser, ownerMe, renderApp, siteInfo, trafficPoints, trafficSplit } from "@/test/app";
-import { devCount, torrentShare, userName } from "../model";
+import { devCount, segmentHint, torrentShare, userName } from "../model";
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -183,6 +183,24 @@ describe("#/analytics", () => {
     expect(await screen.findByText("Currently online")).toBeInTheDocument();
   });
 
+  it("a segment pill shows what the status means on hover", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      ...owner,
+      "GET /admin/analytics/users": usersList,
+    });
+    renderApp("/analytics?view=users");
+    const pill = await screen.findByLabelText(`VIP. ${segmentHint("vip")}`);
+    expect(pill).toHaveAttribute("title", segmentHint("vip"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.hover(pill);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(segmentHint("vip"));
+    expect(segmentHint("abuse")).toBe(
+      "Torrent share of 20% or more, IP limit rejects or kicks, or a fingerprint shared with another account",
+    );
+    expect(segmentHint("new")).toBe("Registered in the last 7 days");
+  });
+
   it("a server's page with the breadcrumbs back and its users", async () => {
     mockApi({
       ...owner,
@@ -261,5 +279,7 @@ describe("#/analytics", () => {
     expect(screen.queryByRole("table", { name: "By server" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open in Clients" })).toHaveAttribute("href", "/admin?tab=users&id=u7");
     expect(screen.getByText("Pixel")).toBeInTheDocument();
+    const pill = screen.getByLabelText(`Loyal. ${segmentHint("loyal")}`);
+    expect(pill).toHaveAttribute("title", segmentHint("loyal"));
   });
 });

@@ -3,11 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { DayBars } from "@/components/charts/DayBars";
-import { Button, Card, ErrorState, Spinner, StatusBadge } from "@/components/ui";
+import { Button, Card, ErrorState, Spinner } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { formatShortDate, localDay } from "@/i18n/format";
 import { platformName } from "@/lib/platforms";
-import { isOnline, segmentLabel, sourceLabel, subStatusLabel, total, userName, type AnalyticsPeriod } from "./model";
+import { SegmentBadge } from "./SegmentBadge";
+import { isOnline, sourceLabel, subStatusLabel, total, userName, type AnalyticsPeriod } from "./model";
 import { userQuery } from "./queries";
 
 export function UserAnalyticsCard({ id, period }: { id: string; period: AnalyticsPeriod }) {
@@ -39,9 +40,11 @@ export function UserAnalyticsCard({ id, period }: { id: string; period: Analytic
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="m-0 text-[22px]">{userName(u)}</h2>
               {(c?.segments ?? []).map((seg) => (
-                <StatusBadge key={seg} tone={seg === "vip" ? "danger" : "ok"}>
-                  {segmentLabel(seg)}
-                </StatusBadge>
+                <SegmentBadge
+                  key={seg}
+                  seg={seg}
+                  tone={seg === "vip" ? "danger" : seg === "abuse" || seg === "churn_risk" ? "warn" : "ok"}
+                />
               ))}
               <span className={online ? "text-green-text" : "text-muted"}>{online ? t("online") : t("offline")}</span>
             </div>
@@ -71,7 +74,7 @@ export function UserAnalyticsCard({ id, period }: { id: string; period: Analytic
 
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Kpi
-          label="LTV"
+          label={t("LTV")}
           value={c ? money(c.ltvMinor, "RUB") : t("no data")}
           note={c ? t("{n} payments, {r} renewals", { n: c.paidOrders, r: c.renewals }) : t("no data")}
         />
