@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One button: opens a URL, opens the mini app at [webApp] (issue #87), copies [copy] to the clipboard
@@ -80,6 +81,9 @@ class TelegramBot(
     private val scope: CoroutineScope? = null,
     /** The banners and the welcome animation; tests pass their own files. */
     val media: BotMedia = BotMedia(s.ctx),
+    /** Pause between broadcast copies and after 429; tests can shorten it. */
+    private val broadcastPause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    private val broadcastPaceMs: Long = TelegramBroadcast.PACE_MS,
 ) {
     private val log = LoggerFactory.getLogger("telegram")
     private val ctx = s.ctx
@@ -104,6 +108,18 @@ class TelegramBot(
     private val lastNav = ConcurrentHashMap<Long, Nav>()
     /** Users whose chat has the «Меню» reply keyboard (also kept in users.tg_keyboard_at). */
     private val keyboardReady = ConcurrentHashMap.newKeySet<String>()
+    /** Owner broadcast drafts, keyed by Telegram id. */
+    private val broadcastDrafts = ConcurrentHashMap<Long, BroadcastDraft>()
+    private val broadcastRunning = AtomicBoolean(false)
+    private val broadcasts = TelegramBroadcast(ctx, api, broadcastPause, broadcastPaceMs)
+
+    private enum class BroadcastStep { AUDIENCE, MESSAGE, CONFIRM }
+    private data class BroadcastDraft(
+        val step: BroadcastStep,
+        val audience: BroadcastAudience? = null,
+        val fromChat: Long? = null,
+        val messageId: Long? = null,
+    )
 
     private data class Nav(val id: Long, val media: Boolean)
 
@@ -252,6 +268,8 @@ class TelegramBot(
         // Blocked by the admin (issue #39): only support is left, as on the site (every request gets 403).
         if (isBlocked(who) && !(cmd == "/support" || (cmd == null && (supportMode[tg.id] ?: Instant.MIN) > ctx.now()))) return blockedNotice(who)
 
+        if (broadcastIncoming(who, m, cmd, text)) return
+
         // Persistent reply keyboard «Меню», and stale section labels from the old five-button keyboard. Not forwarded to support.
         val tap = if (cmd == null) replyTap(text) else null
         if (cmd == "/menu" || tap != null) {
@@ -288,6 +306,7 @@ class TelegramBot(
             "/invite" -> inviteAction(who)
             "/language" -> languageAction(who)
             "/notifications" -> notifyAction(who)
+            "/broadcast" -> if (account(who.userId).owner) broadcastStart(who) else menu(who)
             else -> menu(who)
         }
     }
@@ -306,6 +325,7 @@ class TelegramBot(
         val data = q["data"]?.jsonPrimitive?.content.orEmpty()
         if (isBlocked(who) && data != "support") return blockedNotice(who)
         if (data != "support") supportMode.remove(tg.id)
+        if (data == "bc" || data.startsWith("bc:")) return broadcastCallback(who, data)
         when {
             data.startsWith("lang:") -> {
                 val lang = Lang.of(data.removePrefix("lang:")) ?: Lang.DEFAULT
@@ -404,7 +424,7 @@ class TelegramBot(
         val acc = account(u.userId)
         val text = menuText(u, acc, head)
         if (sendCard(u, text)) return ensureKeyboard(u)
-        val buttons = mainButtons(u)
+        val buttons = mainButtons(u, acc.owner)
         if (fresh) showNew(u, text, buttons, BotMedia.MENU) else show(u, text, buttons, BotMedia.MENU)
         ensureKeyboard(u)
     }
@@ -439,12 +459,13 @@ class TelegramBot(
      * The main menu's buttons: connect, pay (the order flow starts here), the website and the news,
      * settings and help, and the invite entry while invite rewards are on.
      */
-    private fun mainButtons(u: Who): List<List<Btn>> = buildList {
+    private fun mainButtons(u: Who, owner: Boolean = false): List<List<Btn>> = buildList {
         add(listOf(Btn("🔑 " + u.t("Connect VPN"), "connect")))
         add(listOf(Btn("💳 " + u.t("Extend subscription"), "pay")))
         add(listOfNotNull(Btn("🌐 " + u.t("Website"), url = siteUrl(u)), ctx.cfg.telegram.newsUrl?.let { Btn("📰 " + u.t("News"), url = it) }))
         add(listOf(Btn("⚙️ " + u.t("Settings"), "section:settings"), Btn("🆘 " + u.t("Help"), "help")))
         rewardDays()?.let { add(listOf(Btn("🎁 " + u.tp(it, "Get {n} day free|Get {n} days free"), "invite"))) }
+        if (owner) add(listOf(Btn("📢 " + u.t("Broadcast"), "bc")))
     }
 
     private fun siteUrl(u: Who) = "${ctx.cfg.publicUrl.trimEnd('/')}/?lang=${u.lang.code}"
@@ -1117,7 +1138,7 @@ class TelegramBot(
     }
 
     /** The same buttons as the text menu (buy / extend and the sections), under the card. The mini app stays on the chat menu button. */
-    private fun cardButtons(u: Who) = mainButtons(u)
+    private suspend fun cardButtons(u: Who) = mainButtons(u, account(u.userId).owner)
 
     /**
      * Sends the status card with [caption] (what older Telegram apps show instead) when the card is on
@@ -1436,6 +1457,149 @@ class TelegramBot(
 
     private suspend fun deleteLater(chat: Long, messageId: Long) = detach {
         api.call("deleteMessage", buildJsonObject { put("chat_id", chat); put("message_id", messageId) })
+    }
+
+    /* ---------------- owner broadcast ---------------- */
+
+    private suspend fun broadcastStart(u: Who) {
+        if (!account(u.userId).owner) return menu(u)
+        supportMode.remove(u.tgId)
+        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.AUDIENCE)
+        show(
+            u,
+            "📢 " + u.t("Broadcast") + "\n\n" + u.t("Choose who should get the message."),
+            listOf(
+                listOf(Btn(u.t("All bot users"), "bc:all")),
+                listOf(Btn(u.t("Users with an active subscription"), "bc:paid")),
+                listOf(Btn(u.t("Users without an active subscription"), "bc:free")),
+                listOf(Btn(u.t("Cancel"), "bc:cancel")),
+            ),
+        )
+    }
+
+    private suspend fun broadcastCallback(u: Who, data: String) {
+        if (!account(u.userId).owner) return menu(u)
+        when (data) {
+            "bc" -> broadcastStart(u)
+            "bc:cancel" -> broadcastCancel(u)
+            "bc:all" -> broadcastAudience(u, BroadcastAudience.ALL)
+            "bc:paid" -> broadcastAudience(u, BroadcastAudience.PAID)
+            "bc:free" -> broadcastAudience(u, BroadcastAudience.UNPAID)
+            "bc:ok" -> broadcastConfirm(u)
+            else -> broadcastStart(u)
+        }
+    }
+
+    private suspend fun broadcastAudience(u: Who, audience: BroadcastAudience) {
+        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.MESSAGE, audience)
+        show(
+            u,
+            u.t("Send the message to broadcast. Text or a photo with a caption."),
+            listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))),
+        )
+    }
+
+    private suspend fun broadcastCancel(u: Who) {
+        broadcastDrafts.remove(u.tgId)
+        menu(u, u.t("Broadcast cancelled."))
+    }
+
+    /**
+     * Owner messages while a draft is open. Returns true when the update is consumed.
+     * Non-owners never have a draft; a leftover draft is dropped.
+     */
+    private suspend fun broadcastIncoming(u: Who, m: JsonObject, cmd: String?, text: String): Boolean {
+        val draft = broadcastDrafts[u.tgId] ?: return false
+        if (!account(u.userId).owner) {
+            broadcastDrafts.remove(u.tgId)
+            return false
+        }
+        if (cmd == "/broadcast") {
+            broadcastStart(u)
+            return true
+        }
+        if (cmd == "/menu" || cmd == "/start") {
+            broadcastDrafts.remove(u.tgId)
+            return false
+        }
+        if (cmd != null) {
+            broadcastDrafts.remove(u.tgId)
+            return false
+        }
+        if (replyTap(text) != null) {
+            broadcastDrafts.remove(u.tgId)
+            return false
+        }
+        if (draft.step != BroadcastStep.MESSAGE) {
+            show(u, u.t("Choose who should get the message."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
+            return true
+        }
+        val photo = m["photo"] != null
+        val body = m["text"] != null || photo
+        if (!body || (text.isEmpty() && !photo)) {
+            show(u, u.t("Send a text or a photo."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
+            return true
+        }
+        val messageId = m["message_id"]?.jsonPrimitive?.longOrNull ?: return true
+        broadcastPreview(u, draft.audience ?: BroadcastAudience.ALL, u.chat, messageId)
+        return true
+    }
+
+    private suspend fun broadcastPreview(u: Who, audience: BroadcastAudience, fromChat: Long, messageId: Long) {
+        try {
+            api.call("copyMessage", buildJsonObject {
+                put("chat_id", u.chat)
+                put("from_chat_id", fromChat)
+                put("message_id", messageId)
+            })
+        } catch (e: TelegramException) {
+            if (e.chatGone) throw e
+            show(u, u.t("Couldn't copy the message. Send it again."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
+            return
+        }
+        val n = broadcasts.count(audience)
+        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.CONFIRM, audience, fromChat, messageId)
+        val confirm = if (n > 0) listOf(Btn(u.t("Confirm"), "bc:ok"), Btn(u.t("Cancel"), "bc:cancel"))
+        else listOf(Btn(u.t("Cancel"), "bc:cancel"))
+        val text = buildString {
+            appendLine(u.t("Preview of the broadcast"))
+            appendLine(u.tp(n, "{n} recipient|{n} recipients"))
+            if (n == 0) appendLine(u.t("No recipients in this group."))
+            append(u.t("Nothing is sent until you confirm."))
+        }
+        show(u, text, listOf(confirm))
+    }
+
+    private suspend fun broadcastConfirm(u: Who) {
+        val draft = broadcastDrafts[u.tgId]
+        if (draft == null || draft.step != BroadcastStep.CONFIRM || draft.audience == null || draft.fromChat == null || draft.messageId == null) {
+            return broadcastStart(u)
+        }
+        if (!broadcastRunning.compareAndSet(false, true)) {
+            show(u, u.t("A broadcast is already running."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
+            return
+        }
+        broadcastDrafts.remove(u.tgId)
+        show(u, u.t("Broadcast started."))
+        val audience = draft.audience
+        val fromChat = draft.fromChat
+        val messageId = draft.messageId
+        background(lowPriority = true) {
+            try {
+                val report = broadcasts.send(fromChat, messageId, audience) { userId -> markBlocked(userId) }
+                send(u, broadcastReport(u, report))
+            } finally {
+                broadcastRunning.set(false)
+            }
+        }
+    }
+
+    private fun broadcastReport(u: Who, r: BroadcastReport) = buildString {
+        appendLine(u.t("Broadcast finished."))
+        appendLine(u.t("Targeted {n}", "n" to r.targeted))
+        appendLine(u.t("Delivered {n}", "n" to r.delivered))
+        appendLine(u.t("Blocked or unreachable {n}", "n" to r.blocked))
+        append(u.t("Other errors {n}", "n" to r.other))
     }
 
     /** A new message (payments, reminders, support). Does not replace the last menu message. */

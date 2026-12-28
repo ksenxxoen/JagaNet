@@ -46,8 +46,14 @@ interface TelegramApi {
 /**
  * [code] is Telegram's error_code (403 = the user blocked the bot), 0 when there was no answer,
  * -1 when the connection could not be made (nothing was sent). [timeout]: no answer in time.
+ * [retryAfter] is Telegram's wait in seconds on 429, when it sent one.
  */
-open class TelegramException(message: String, val code: Int = 0, val timeout: Boolean = false) : Exception(message) {
+open class TelegramException(
+    message: String,
+    val code: Int = 0,
+    val timeout: Boolean = false,
+    val retryAfter: Long? = null,
+) : Exception(message) {
     /** The chat is gone for good: blocked, deleted, never started. Retrying won't help. */
     val chatGone get() = code == 403 || (code == 400 && "chat not found" in (message ?: ""))
 }
@@ -140,7 +146,7 @@ class HttpTelegramApi(
                     retryAfter != null -> retryAfter <= 5
                     else -> e.code == -1 || e.code >= 500
                 }
-                if (!retry) throw if (e is RetryLater) TelegramException(e.message ?: method, 429) else e
+                if (!retry) throw e
                 delay(if (retryAfter != null) retryAfter * 1_000L else timing.retryPause.toMillis())
             }
         }
@@ -170,7 +176,7 @@ class HttpTelegramApi(
         if (late.isSuccess) late.getOrThrow() else winner.getOrThrow()
     }
 
-    private class RetryLater(message: String, val seconds: Long) : TelegramException(message, 429)
+    private class RetryLater(message: String, val seconds: Long) : TelegramException(message, 429, retryAfter = seconds)
 
     private suspend fun once(http: HttpClient, method: String, params: JsonObject, upload: Upload?, timeout: Duration): JsonElement {
         val req = HttpRequest.newBuilder(URI.create(base + method)).timeout(timeout)

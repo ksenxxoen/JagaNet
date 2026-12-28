@@ -63,6 +63,10 @@ class NumberedTelegram : TelegramApi {
     val fail = java.util.concurrent.ConcurrentHashMap<String, TelegramException>()
     /** Errors to throw once, then the method works again. */
     val failOnce = java.util.concurrent.ConcurrentHashMap<String, TelegramException>()
+    /** Errors for every call whose chat_id is this chat. */
+    val failChat = java.util.concurrent.ConcurrentHashMap<Long, TelegramException>()
+    /** Errors for the next call whose chat_id is this chat. */
+    val failOnceChat = java.util.concurrent.ConcurrentHashMap<Long, TelegramException>()
     /** Milliseconds a method takes; "*" for every method. */
     val delays = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val next = java.util.concurrent.atomic.AtomicLong(100L)
@@ -105,6 +109,10 @@ class NumberedTelegram : TelegramApi {
         calls += method to params
         fail[method]?.let { throw it }
         failOnce.remove(method)?.let { throw it }
+        params["chat_id"]?.jsonPrimitive?.content?.toLongOrNull()?.let { chat ->
+            failChat[chat]?.let { throw it }
+            failOnceChat.remove(chat)?.let { throw it }
+        }
         upload?.let { uploads += method to it }
         return when (method) {
             "getMe" -> buildJsonObject { put("username", "boop_test_bot") }
@@ -153,6 +161,15 @@ fun tgMyChatMember(chat: Long, status: String, type: String = "private") = build
         put("date", 1)
         putJsonObject("old_chat_member") { put("status", "member") }
         putJsonObject("new_chat_member") { put("status", status) }
+    }
+}
+
+fun tgPhoto(chat: Long, caption: String? = null, messageId: Long = 1) = buildJsonObject {
+    put("update_id", updateId++)
+    putJsonObject("message") {
+        put("message_id", messageId); put("from", from(chat)); putJsonObject("chat") { put("id", chat); put("type", "private") }
+        putJsonArray("photo") { addJsonObject { put("file_id", "pic") } }
+        caption?.let { put("caption", it) }
     }
 }
 
