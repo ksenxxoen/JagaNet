@@ -109,7 +109,10 @@ Commands: `/start` (menu), `/keys`, `/pay`, `/devices`, `/support`, `/help`, `/l
 The owner (`users.role = owner` with a linked Telegram id) can send a broadcast with `/broadcast`
 or the «Рассылка» button on the owner menu. The bot asks for the audience (everyone with a
 Telegram chat, active subscription, or no active subscription), then the message (text or a
-photo with a caption), shows a preview and the recipient count, and sends only after Confirm.
+photo with a caption), then which buttons to attach (none, pay, connect, invite, support, or
+the regular-user main menu without the owner-only broadcast button). It shows a preview with
+the audience, recipient count and chosen buttons, and sends only after Confirm. Each copy
+carries the chosen keyboard in the recipient's language.
 Delivery runs in the background, one broadcast at a time, about 22 messages a second, and
 retries 429 with `retry_after`. Blocked or missing chats are counted and skipped. The owner
 gets a short report: targeted, delivered, blocked or unreachable, other errors. Other users

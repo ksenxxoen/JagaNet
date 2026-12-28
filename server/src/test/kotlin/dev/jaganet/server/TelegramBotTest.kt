@@ -1198,4 +1198,60 @@ class TelegramBotTest {
         val data = dev.jaganet.server.telegram.StatusWidget.chatData(dev.jaganet.server.telegram.StatusWidget.State("active", Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2026-11-01T00:00:00Z"), 2, 5), 17)
         assertEquals("""{"v":1,"st":"active","exp":"2026-12-01T00:00:00Z","from":"2026-11-01T00:00:00Z","dev":[2,5],"r":17}""", data)
     }
+
+    @Test fun `broadcast asks for buttons and copyMessage carries the chosen markup`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(701, "/start"))
+        ctx.db.run { it.exec("UPDATE users SET role='owner' WHERE telegram_id=701") }
+        bot.invalidate(userIdOfTelegram(701)!!)
+        bot.handle(tgMessage(702, "/start"))
+
+        bot.handle(tgMessage(701, "/broadcast"))
+        bot.handle(tgCallback(701, "bc:all"))
+        bot.handle(tgMessage(701, "Hello", messageId = 40))
+        assertEquals(
+            listOf("bc:btn:none", "bc:btn:pay", "bc:btn:connect", "bc:btn:invite", "bc:btn:support", "bc:btn:menu", "bc:cancel"),
+            tg.lastScreen().buttons().map { it.second },
+        )
+        assertTrue("Предпросмотр рассылки" !in tg.lastScreen().screenText())
+
+        bot.handle(tgCallback(701, "bc:btn:connect"))
+        assertTrue("Кнопки: 🔑 Подключить VPN" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
+        bot.handle(tgCallback(701, "bc:ok"))
+        val copy = tg.sent("copyMessage").last { it["chat_id"]!!.jsonPrimitive.content == "702" }
+        assertEquals(listOf("🔑 Подключить VPN" to "connect"), copy.buttons())
+    }
+
+    @Test fun `broadcast main menu keyboard is the regular user menu without the owner button`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(711, "/start"))
+        ctx.db.run { it.exec("UPDATE users SET role='owner' WHERE telegram_id=711") }
+        bot.invalidate(userIdOfTelegram(711)!!)
+        bot.handle(tgMessage(712, "/start"))
+        val userMenu = tg.lastScreen().buttons().map { it.second }
+
+        bot.handle(tgMessage(711, "/menu"))
+        assertTrue(tg.lastScreen().buttons().any { it.second == "bc" })
+
+        bot.handle(tgMessage(711, "/broadcast"))
+        bot.handle(tgCallback(711, "bc:all"))
+        bot.handle(tgMessage(711, "Open the menu", messageId = 41))
+        bot.handle(tgCallback(711, "bc:btn:menu"))
+        bot.handle(tgCallback(711, "bc:ok"))
+        val delivered = tg.sent("copyMessage").last { it["chat_id"]!!.jsonPrimitive.content == "712" }.buttons()
+        assertEquals(userMenu, delivered.map { it.second })
+        assertTrue(delivered.none { it.second == "bc" || "Рассылка" in it.first }, delivered.toString())
+    }
+
+    @Test fun `a regular user cannot pick broadcast buttons`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(721, "/start"))
+        bot.handle(tgCallback(721, "bc:btn:menu"))
+        bot.handle(tgCallback(721, "bc:btn:pay"))
+        assertTrue(tg.sent("copyMessage").isEmpty())
+        assertTrue(tg.lastScreen().buttons().none { it.second.startsWith("bc") })
+    }
 }
