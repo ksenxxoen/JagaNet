@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/ksenxxoen/JagaNet/claude/adoring-br
 | `TELEGRAM_WIDGET` | `off` | The status card in the chat (below): `off` (the text menu, as before), `owner` (only the owner gets the card), `all`. |
 | `TELEGRAM_COMMUNITY_URL` | empty | The project's Telegram group or channel (`https://t.me/...` or `https://telegram.me/...`; anything else is ignored with a warning in the log). When set: a «Наша группа в Telegram» button in the bot menu, `/help` and the support message, the `/community` command, a card in the mini app's Support tab and a row in its Profile, and a link in the website's footer and on `#/support`. Empty: none of these. It is also in `GET /v1/site` as `communityUrl`. |
 | `TELEGRAM_NEWS_URL` | empty | The project's news (any `https://` link). When set: «📰 Новости» in the bot's main menu. Empty: no button. |
-| `TELEGRAM_SUPPORT_URL` | empty | A support account or page (any `https://` link, e.g. `https://t.me/<support account>`). When set: every «Поддержка» button and `/support` open it. Empty: the support chat inside the bot (`TELEGRAM_SUPPORT_CHAT_ID`), as before. |
+| `TELEGRAM_SUPPORT_URL` | `https://t.me/BoopVPN_Sup` | A support account or page (any `https://` link). «Поддержка» and `/support` show a prompt with this account, a clickable link and a button that opens it. |
 
 If Telegram can't be reached the bot retries with growing pauses (1 s, 2 s, 4 s… up to a minute);
 every call has a short timeout, payments and the website never wait for Telegram, and the status
@@ -154,9 +154,9 @@ never see the button; `/broadcast` and the callbacks do nothing for them.
   The card's data is not secret: no subscription link and no keys in it. Widgets work only in the
   private chat with the bot in production. Rollback: `TELEGRAM_WIDGET=off` (cards already sent stay as
   they are; V27 is additive, the SQL rollback is in `V27__telegram_widgets.sql`).
-- **Support.** "Support", then the next messages (30 minutes) are forwarded to the support chat
-  with who wrote. The admin *replies* to the forwarded message and the answer goes to the user.
-  In a group, the bot sees replies to its own messages even with privacy mode on.
+- **Support.** «Поддержка» and `/support` invite the user to write to the support account
+  (`@BoopVPN_Sup` by default) and show a button that opens `https://t.me/BoopVPN_Sup`.
+  Older in-bot support sessions can still forward a reply to the support chat.
 - **Referrals.** `t.me/<bot>?start=ref_<code>` (older links without `ref_` work too) counts a click
   and a new account remembers the inviter (`referred_by`, `referral_link_id`) and the raw code
   (`users.tg_start_ref`).

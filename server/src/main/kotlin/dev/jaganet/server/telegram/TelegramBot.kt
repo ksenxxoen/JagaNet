@@ -68,7 +68,7 @@ class Who(val userId: String, val chat: Long, val lang: Lang, val tgId: Long = c
 /**
  * The Telegram bot (issue #38): everything without the website. Sign-up on /start, buying and
  * renewing through the site's payment service, the subscription link and QR code, devices,
- * reminders before the subscription ends, support chat, sign-in on the website.
+ * reminders before the subscription ends, the support account, sign-in on the website.
  *
  * Transport (long polling or webhook) lives in TelegramRuntime.kt; this class only answers updates,
  * so tests drive it with a fake [TelegramApi]. Every Telegram call may fail (Telegram unreachable):
@@ -280,10 +280,14 @@ class TelegramBot(
             return if (cmd == "/menu" || tap == "menu") menu(who) else open(who, tap!!)
         }
 
-        // Plain messages go to support after the Support button (for a while); "/support text" at once.
-        if (cmd == null || (cmd == "/support" && arg.isNotEmpty())) {
+        // "/support" always opens the support account prompt. Leftover in-bot support sessions still forward.
+        if (cmd == "/support") {
+            supportMode.remove(tg.id)
+            return supportAction(who)
+        }
+        if (cmd == null) {
             val until = supportMode[tg.id]
-            if (cmd != null || (until != null && until > ctx.now())) return forwardToSupport(who, tg, m)
+            if (until != null && until > ctx.now()) return forwardToSupport(who, tg, m)
             return hint(who)
         }
         supportMode.remove(tg.id)
@@ -301,7 +305,6 @@ class TelegramBot(
             "/keys", "/key" -> connectAction(who)
             "/pay", "/buy" -> payAction(who)
             "/devices" -> devicesAction(who)
-            "/support" -> supportAction(who)
             "/community" -> if (communityUrl() != null) communityAction(who) else menu(who)
             "/status" -> statusAction(who)
             "/app" -> appAction(who)
@@ -542,9 +545,8 @@ class TelegramBot(
         else -> u.t("Menu")
     }, to)))
 
-    /** «Поддержка»: TELEGRAM_SUPPORT_URL when it is set, else the support chat inside the bot. */
-    private fun supportBtn(u: Who, label: String) =
-        ctx.cfg.telegram.supportUrl?.let { Btn(label, url = it) } ?: Btn(label, "support")
+    /** «Поддержка»: opens the support prompt with the support account. */
+    private fun supportBtn(u: Who, label: String) = Btn(label, "support")
 
     /**
      * «Подключить VPN» (issue #160): the subscription link in the screen itself, how to connect, and
@@ -959,13 +961,16 @@ class TelegramBot(
     /* ---------------- support ---------------- */
 
     private suspend fun supportAction(u: Who) {
-        // TELEGRAM_SUPPORT_URL (issue #160): a support account or page instead of the chat inside the bot.
-        ctx.cfg.telegram.supportUrl?.let { url ->
-            return show(u, "💬 " + u.t("Write to support"), listOf(listOf(Btn("💬 " + u.t("Support"), url = url))) + backButtons(u))
+        val url = ctx.cfg.telegram.supportAccountUrl()
+        val account = ctx.cfg.telegram.supportAccountLabel(url)
+        val write = if (account.startsWith("@")) u.t("Write to {account}", "account" to account) else u.t("Write to support")
+        val text = buildString {
+            appendLine("💬 " + u.t("Write to support"))
+            appendLine()
+            appendLine(u.t("Write to {account} in Telegram. We will help you.", "account" to account))
+            append(url)
         }
-        if (supportChat() == null) return show(u, u.t("Support chat isn't set up yet. Please try later."), backButtons(u))
-        supportMode[u.tgId] = ctx.now().plus(SUPPORT_WINDOW)
-        show(u, "💬 " + u.t("Write your question in one message. You can attach a screenshot. We answer here."), communityRow(u).let { c -> if (c.isEmpty()) listOf(listOf(Btn(u.t("Cancel"), "menu"))) else listOf(listOf(Btn(u.t("Cancel"), "menu"), c[0][0])) })
+        show(u, text, listOf(listOf(Btn("💬 $write", url = url))) + backButtons(u))
     }
 
     /** The user's message to the support chat: a header with who it is, then the message itself. */

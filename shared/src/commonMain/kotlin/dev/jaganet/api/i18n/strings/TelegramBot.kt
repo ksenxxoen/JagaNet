@@ -16,6 +16,12 @@ internal val telegramBotStrings: List<S> = listOf(
     S("Our Telegram group", "Наша группа в Telegram", "Unsere Telegram-Gruppe"),
     S("Chat with other Boop users and follow the news in our Telegram group.", "Общайтесь с другими пользователями Boop и следите за новостями в нашей группе в Telegram.", "Chatte mit anderen Boop-Nutzern und verfolge die Neuigkeiten in unserer Telegram-Gruppe."),
     S("Write to support", "Написать в поддержку", "An den Support schreiben"),
+    S("Write to {account}", "Написать {account}", "An {account} schreiben"),
+    S(
+        "Write to {account} in Telegram. We will help you.",
+        "Напишите в Telegram {account}. Мы поможем.",
+        "Schreib {account} in Telegram. Wir helfen dir.",
+    ),
     S("Commands", "Команды", "Befehle"),
     S("Subscription active until {date}.", "Подписка активна до {date}.", "Abo aktiv bis {date}."),
     S(

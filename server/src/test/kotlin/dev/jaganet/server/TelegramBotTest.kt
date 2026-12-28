@@ -418,10 +418,12 @@ class TelegramBotTest {
         assertEquals(2, texts.size)
         assertTrue(texts.all { it.startsWith("Аккаунт заблокирован") || it.startsWith("This account is blocked") }, texts.toString())
         assertTrue(tg.sent("sendPhoto").isEmpty())
-        // Support still works: the button, then a plain message goes to the support chat.
+        // Support still works: the button opens the support account prompt.
         tg.calls.clear()
         bot.handle(tgCallback(71, "support"))
         assertTrue(tg.texts(71).none { it.startsWith("Аккаунт заблокирован") })
+        assertTrue("@BoopVPN_Sup" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
+        assertTrue("https://t.me/BoopVPN_Sup" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
     }
 
     /* ---------------- keys and devices ---------------- */
@@ -586,29 +588,65 @@ class TelegramBotTest {
 
     /* ---------------- support ---------------- */
 
-    @Test fun `support messages go to the admin chat and the admin's reply comes back`() = harness(mapOf("TELEGRAM_SUPPORT_CHAT_ID" to "-1001")) {
+    private fun assertSupportPrompt(screen: JsonObject, url: String = "https://t.me/BoopVPN_Sup", account: String = "@BoopVPN_Sup") {
+        val text = screen.screenText()
+        assertTrue(account in text, text)
+        assertTrue(url in text, text)
+        assertFalse("JagaNet" in text, text)
+        assertFalse("—" in text || "–" in text, text)
+        val buttons = screen.buttons()
+        assertTrue(buttons.any { it.first == "💬 Написать $account" && it.second == url }, buttons.toString())
+        assertTrue(buttons.any { it.first == "⬅️ Меню" && it.second == "menu" }, buttons.toString())
+    }
+
+    @Test fun `support and the Support button offer the BoopVPN support account`() = harness {
         val tg = NumberedTelegram()
         val bot = bot(tg)
         bot.handle(tgMessage(21, "/start"))
-        // Without pressing Support a plain message is not forwarded.
         bot.handle(tgMessage(21, "hello?", messageId = 5))
         assertTrue(tg.sent("forwardMessage").isEmpty())
 
-        bot.handle(tgCallback(21, "support"))
-        bot.handle(tgMessage(21, "VPN does not connect", messageId = 6))
-        val fwd = tg.sent("forwardMessage").single()
-        assertEquals("-1001", fwd["chat_id"]!!.jsonPrimitive.content)
-        assertEquals("6", fwd["message_id"]!!.jsonPrimitive.content)
-        assertTrue("Обращение в поддержку" in tg.texts(-1001).last())
-        assertTrue("Отправлено в поддержку" in tg.texts(21).last())
-        val forwardedId = ctx.db.run { it.query("SELECT admin_message_id FROM telegram_support_messages ORDER BY admin_message_id") }.last().long("admin_message_id")
+        bot.handle(tgMessage(21, "/support"))
+        assertSupportPrompt(tg.lastScreen())
+        bot.handle(tgCallback(21, "support", messageId = tg.screenId()))
+        assertSupportPrompt(tg.lastScreen())
+        bot.handle(tgMessage(21, "/support напишите мне", messageId = 6))
+        assertSupportPrompt(tg.lastScreen())
+        assertTrue(tg.sent("forwardMessage").isEmpty())
 
-        // The admin replies to the forwarded message in the support chat.
-        bot.handle(tgMessage(-1001, "Reinstall the app please", fromId = 999, messageId = 500, replyTo = forwardedId, type = "supergroup"))
+        bot.handle(tgMessage(21, "/help"))
+        assertTrue("💬 Поддержка" to "support" in tg.lastScreen().buttons(), tg.lastScreen().buttons().toString())
+        bot.handle(tgMessage(21, "/pay"))
+        assertTrue(tg.lastScreen().buttons().any { it.second == "support" }, tg.lastScreen().buttons().toString())
+        bot.handle(tgMessage(21, "/start support"))
+        assertSupportPrompt(tg.lastScreen())
+    }
+
+    @Test fun `TELEGRAM_SUPPORT_URL overrides the support account on the prompt`() = harness(mapOf("TELEGRAM_SUPPORT_URL" to "https://t.me/example_support")) {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(22, "/support"))
+        assertSupportPrompt(tg.lastScreen(), "https://t.me/example_support", "@example_support")
+        bot.handle(tgMessage(22, "/help"))
+        assertTrue("💬 Поддержка" to "support" in tg.lastScreen().buttons(), tg.lastScreen().buttons().toString())
+    }
+
+    @Test fun `an admin reply in the support chat still comes back to the user`() = harness(mapOf("TELEGRAM_SUPPORT_CHAT_ID" to "-1001")) {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        bot.handle(tgMessage(21, "/start"))
+        val userId = userIdOfTelegram(21)!!
+        ctx.db.run {
+            it.exec(
+                "INSERT INTO telegram_support_messages (admin_chat, admin_message_id, user_id, user_chat, created_at) VALUES (?,?,?::uuid,?,?)",
+                -1001L, 500L, userId, 21L, clock,
+            )
+        }
+        bot.handle(tgMessage(-1001, "Reinstall the app please", fromId = 999, messageId = 501, replyTo = 500, type = "supergroup"))
         assertTrue("Ответ поддержки" in tg.texts(21).last() && "Reinstall the app please" in tg.texts(21).last(), tg.texts(21).last())
         assertTrue("Отправлено пользователю" in tg.texts(-1001).last())
-        // Other messages in the group are ignored: no account for the admin's group chatter.
-        bot.handle(tgMessage(-1001, "just talking", fromId = 999, messageId = 501, type = "supergroup"))
+        assertTrue(tg.lastScreen().buttons().any { it.second == "support" }, tg.lastScreen().buttons().toString())
+        bot.handle(tgMessage(-1001, "just talking", fromId = 999, messageId = 502, type = "supergroup"))
         assertNull(userIdOfTelegram(999))
     }
 
@@ -845,11 +883,10 @@ class TelegramBotTest {
         bot.handle(tgMyChatMember(-10074, "kicked", type = "supergroup"))
         assertNotNull(welcomed())
 
-        // A failed send into the support chat is not this user's private chat.
-        tg.failOnce["sendMessage"] = TelegramException("sendMessage: Forbidden: bot was blocked by the user", 403)
+        // Opening support is not a gone private chat.
         bot.handle(tgCallback(chat, "support", messageId = tg.screenId(), photo = true))
-        bot.handle(tgMessage(chat, "hello", messageId = 9))
         assertNotNull(welcomed())
+        assertTrue("@BoopVPN_Sup" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
 
         // A send into the private chat that fails because the chat is gone forgets the welcome, and the error still propagates.
         tg.fail["sendPhoto"] = TelegramException("sendPhoto: Bad Request: can't parse entities", 400)
@@ -935,7 +972,8 @@ class TelegramBotTest {
         assertTrue(group in tg.lastScreen().buttons())
         bot.handle(tgCallback(31, "support", messageId = tg.lastScreen()["message_id"]!!.jsonPrimitive.content.toLong(), photo = true))
         val b = tg.lastScreen().buttons()
-        assertTrue(group in b && "menu" in b.map { it.second }, b.toString())
+        assertTrue("https://t.me/BoopVPN_Sup" in b.map { it.second } && "menu" in b.map { it.second }, b.toString())
+        assertTrue("@BoopVPN_Sup" in tg.lastScreen().screenText(), tg.lastScreen().screenText())
         bot.prepare()
         for (call in tg.sent("setMyCommands")) {
             assertTrue("community" in call["commands"]!!.jsonArray.map { it.jsonObject["command"]!!.jsonPrimitive.content })
@@ -1225,6 +1263,16 @@ class TelegramBotTest {
         bot.handle(tgCallback(701, "bc:ok"))
         val copy = tg.sent("copyMessage").last { it["chat_id"]!!.jsonPrimitive.content == "702" }
         assertEquals(listOf("🔑 Подключить VPN" to "connect"), copy.buttons())
+
+        bot.handle(tgMessage(701, "/broadcast"))
+        bot.handle(tgCallback(701, "bc:all"))
+        bot.handle(tgMessage(701, "Need help?", messageId = 42))
+        bot.handle(tgCallback(701, "bc:btn:support"))
+        bot.handle(tgCallback(701, "bc:ok"))
+        val supportCopy = tg.sent("copyMessage").last { it["chat_id"]!!.jsonPrimitive.content == "702" }
+        assertEquals(listOf("🆘 Поддержка" to "support"), supportCopy.buttons())
+        bot.handle(tgCallback(702, "support"))
+        assertSupportPrompt(tg.lastScreen())
     }
 
     @Test fun `broadcast main menu keyboard is the regular user menu without the owner button`() = harness {

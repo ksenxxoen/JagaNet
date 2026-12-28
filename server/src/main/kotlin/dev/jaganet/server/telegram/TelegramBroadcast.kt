@@ -27,7 +27,7 @@ enum class BroadcastButtons {
     CONNECT,
     /** Existing invite callback. */
     INVITE,
-    /** Support URL when set, else the support callback. */
+    /** Support prompt with the support account. */
     SUPPORT,
     /** Regular-user main menu, never the owner-only broadcast button. */
     MENU,

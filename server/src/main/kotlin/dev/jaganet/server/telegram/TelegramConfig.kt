@@ -29,9 +29,15 @@ data class TelegramConfig(
     val widget: String = WIDGET_OFF,
     /** The project's news (issue #160): the «Новости» button of the main menu. Null = no button. */
     val newsUrl: String? = null,
-    /** A support account or page (issue #160): «Поддержка» opens it instead of the support chat inside the bot. Null = inside the bot. */
+    /** Override for the support account or page. Null uses [DEFAULT_SUPPORT_URL]. */
     val supportUrl: String? = null,
 ) {
+    /** Support account or page shown by «Поддержка» and `/support`. */
+    fun supportAccountUrl(): String = supportUrl ?: DEFAULT_SUPPORT_URL
+
+    /** `@username` when [url] is a Telegram account, else the URL itself. */
+    fun supportAccountLabel(url: String = supportAccountUrl()): String = supportAccountLabelOf(url)
+
     val webhook get() = mode == WEBHOOK
 
     /**
@@ -53,6 +59,16 @@ data class TelegramConfig(
         const val WIDGET_OFF = "off"
         const val WIDGET_OWNER = "owner"
         const val WIDGET_ALL = "all"
+        /** Default support account shown by «Поддержка» and `/support`. */
+        const val DEFAULT_SUPPORT_URL = "https://t.me/BoopVPN_Sup"
+
+        /** `@username` for a t.me or telegram.me account URL, else [url]. */
+        fun supportAccountLabelOf(url: String): String {
+            val m = TELEGRAM_ACCOUNT.find(url.trim()) ?: return url
+            return "@" + m.groupValues[1]
+        }
+
+        private val TELEGRAM_ACCOUNT = Regex("^https://(?:t\\.me|telegram\\.me)/([A-Za-z0-9_]{5,32})/?$", RegexOption.IGNORE_CASE)
 
         fun load(env: Map<String, String>): TelegramConfig {
             fun v(k: String) = env[k]?.trim()?.takeIf { it.isNotEmpty() }

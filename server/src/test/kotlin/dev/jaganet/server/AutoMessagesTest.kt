@@ -22,6 +22,7 @@ import io.ktor.http.contentType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Duration
@@ -275,6 +276,16 @@ class AutoMessagesTest {
         assertEquals("999", tg.sent.single()["chat_id"]!!.jsonPrimitive.content)
         assertTrue(tg.sent.none { it["chat_id"]!!.jsonPrimitive.content == "401" })
         assertTrue(other.isNotEmpty())
+
+        val support = b.client.post("/v1/admin/auto-messages/$id/test") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageText":"Need help?","buttonAction":"support"}""")
+        }
+        assertEquals(HttpStatusCode.OK, support.status)
+        val markup = tg.sent.last()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray.single().jsonArray.single().jsonObject
+        assertEquals("support", markup["callback_data"]!!.jsonPrimitive.content)
+        assertTrue(markup["url"] == null)
     }
 
     private fun chatHost(userId: String) = (userId.hashCode().and(0x7fffffff) % 200) + 2
