@@ -2637,7 +2637,7 @@ export interface components {
             buttonAction?: components["schemas"]["AutoMessageButton"] | null;
         };
         /** @enum {string} */
-        AutoMessageTrigger: "expiring_soon" | "expired_ago" | "trial_expiring_soon" | "trial_expired_ago" | "start_no_purchase" | "first_payment" | "renewal_payment" | "pending_payment" | "paid_not_connected" | "inactive_days" | "referral_registered" | "referral_paid";
+        AutoMessageTrigger: "expiring_soon" | "expired_ago" | "trial_expiring_soon" | "trial_expired_ago" | "start_no_purchase" | "registered_not_connected" | "first_payment" | "renewal_payment" | "pending_payment" | "paid_not_connected" | "inactive_days" | "referral_registered" | "referral_paid";
         AutoMessagesRes: {
             rules: components["schemas"]["AutoMessageRule"][];
         };

@@ -1490,6 +1490,7 @@ enum class AutoMessageTrigger {
     @SerialName("trial_expiring_soon") TRIAL_EXPIRING_SOON,
     @SerialName("trial_expired_ago") TRIAL_EXPIRED_AGO,
     @SerialName("start_no_purchase") START_NO_PURCHASE,
+    @SerialName("registered_not_connected") REGISTERED_NOT_CONNECTED,
     @SerialName("first_payment") FIRST_PAYMENT,
     @SerialName("renewal_payment") RENEWAL_PAYMENT,
     @SerialName("pending_payment") PENDING_PAYMENT,

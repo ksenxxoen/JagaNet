@@ -110,6 +110,7 @@ class AutoMessages(
 
     suspend fun estimate(req: AutoMessageEstimateReq): AutoMessageEstimateRes {
         if (req.offsetValue < 0) throw badRequest("Offset must be 0 or more")
+        audienceAllowed(req.triggerType, req.audienceFilter)
         val draft = Draft(
             trigger = req.triggerType, offsetValue = req.offsetValue, offsetUnit = req.offsetUnit,
             audience = req.audienceFilter, frequency = req.frequency,
@@ -196,7 +197,14 @@ class AutoMessages(
         if (req.quietHoursStart !in 0..23 || req.quietHoursEnd !in 0..23) throw badRequest("Quiet hours must be 0 to 23")
         val text = req.messageText.trim()
         if (text.isEmpty() || text.length > 3500) throw badRequest("Message text must be 1 to 3500 characters")
+        audienceAllowed(req.triggerType, req.audienceFilter)
         return req.copy(name = name, messageText = text)
+    }
+
+    private fun audienceAllowed(trigger: AutoMessageTrigger, audience: AutoMessageAudience) {
+        if (trigger == AutoMessageTrigger.TRIAL_EXPIRED_AGO && audience == AutoMessageAudience.TRIAL_ONLY) {
+            throw badRequest("Trial only cannot be used after the trial has ended")
+        }
     }
 
     private fun matching(sql: Sql, draft: Draft, ruleId: String?): List<Match> {
@@ -260,6 +268,10 @@ class AutoMessages(
                 """SELECT u.*, NULL::timestamptz AS expires_at, u.id::text AS period_src
                    FROM users u
                    WHERE $reachable AND u.created_at <= ? AND NOT $everPaid"""
+            AutoMessageTrigger.REGISTERED_NOT_CONNECTED ->
+                """SELECT u.*, NULL::timestamptz AS expires_at, u.id::text AS period_src
+                   FROM users u
+                   WHERE $reachable AND u.created_at <= ? AND $lastSeen IS NULL AND NOT ${paidActiveSql("u")}"""
             AutoMessageTrigger.FIRST_PAYMENT ->
                 """SELECT u.*, p.started_at AS expires_at, p.id::text AS period_src
                    FROM users u
@@ -292,18 +304,15 @@ class AutoMessages(
                        SELECT 1 FROM orders n WHERE n.user_id = u.id AND n.status='paid' AND n.created_at > o.created_at
                      )"""
             AutoMessageTrigger.PAID_NOT_CONNECTED ->
-                """SELECT u.*, COALESCE(s.started_at, u.created_at) AS expires_at, COALESCE(s.id::text, u.id::text) AS period_src
+                """SELECT u.*, s.started_at AS expires_at, s.id::text AS period_src
                    FROM users u
-                   LEFT JOIN LATERAL (
+                   JOIN LATERAL (
                      SELECT id, started_at FROM subscriptions
                      WHERE user_id = u.id AND status='active' AND started_at <= ? AND expires_at > ?
+                       AND source NOT IN ('referral','test')
                      ORDER BY expires_at DESC LIMIT 1
                    ) s ON TRUE
-                   WHERE $reachable AND $lastSeen IS NULL
-                     AND (
-                       (s.id IS NOT NULL AND s.started_at <= ?)
-                       OR (s.id IS NULL AND $trialEnd IS NOT NULL AND $trialEnd > ? AND u.created_at <= ?)
-                     )"""
+                   WHERE $reachable AND $lastSeen IS NULL"""
             AutoMessageTrigger.INACTIVE_DAYS ->
                 """SELECT u.*, $lastSeen AS expires_at, u.id::text AS period_src
                    FROM users u
@@ -330,11 +339,12 @@ class AutoMessages(
             AutoMessageTrigger.TRIAL_EXPIRING_SOON -> arrayOf(now, now.plus(offset), now, now)
             AutoMessageTrigger.TRIAL_EXPIRED_AGO -> arrayOf(now.minus(offset), now, now)
             AutoMessageTrigger.START_NO_PURCHASE -> arrayOf(now.minus(offset))
+            AutoMessageTrigger.REGISTERED_NOT_CONNECTED -> arrayOf(now.minus(offset), now, now)
             AutoMessageTrigger.FIRST_PAYMENT, AutoMessageTrigger.RENEWAL_PAYMENT,
             AutoMessageTrigger.PENDING_PAYMENT, AutoMessageTrigger.REFERRAL_REGISTERED,
             AutoMessageTrigger.REFERRAL_PAID,
             -> arrayOf(now.minus(offset), now.minus(offset).minus(lookback))
-            AutoMessageTrigger.PAID_NOT_CONNECTED -> arrayOf(now, now, now.minus(offset), now, now.minus(offset))
+            AutoMessageTrigger.PAID_NOT_CONNECTED -> arrayOf(now.minus(offset), now)
             AutoMessageTrigger.INACTIVE_DAYS -> arrayOf(now, now, now.minus(offset))
         }
         return sql.query(sqlText, *args)
@@ -558,6 +568,7 @@ internal fun AutoMessageTrigger.wire() = when (this) {
     AutoMessageTrigger.TRIAL_EXPIRING_SOON -> "trial_expiring_soon"
     AutoMessageTrigger.TRIAL_EXPIRED_AGO -> "trial_expired_ago"
     AutoMessageTrigger.START_NO_PURCHASE -> "start_no_purchase"
+    AutoMessageTrigger.REGISTERED_NOT_CONNECTED -> "registered_not_connected"
     AutoMessageTrigger.FIRST_PAYMENT -> "first_payment"
     AutoMessageTrigger.RENEWAL_PAYMENT -> "renewal_payment"
     AutoMessageTrigger.PENDING_PAYMENT -> "pending_payment"

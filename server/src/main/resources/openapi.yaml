@@ -2973,7 +2973,7 @@ components:
           - {$ref: '#/components/schemas/AutoMessageButton'}
           - {type: 'null'}
       x-kotlin: dev.jaganet.api.AutoMessageTestReq
-    AutoMessageTrigger: {type: string, enum: [expiring_soon, expired_ago, trial_expiring_soon, trial_expired_ago, start_no_purchase, first_payment, renewal_payment, pending_payment, paid_not_connected, inactive_days, referral_registered, referral_paid], x-kotlin: dev.jaganet.api.AutoMessageTrigger}
+    AutoMessageTrigger: {type: string, enum: [expiring_soon, expired_ago, trial_expiring_soon, trial_expired_ago, start_no_purchase, registered_not_connected, first_payment, renewal_payment, pending_payment, paid_not_connected, inactive_days, referral_registered, referral_paid], x-kotlin: dev.jaganet.api.AutoMessageTrigger}
     AutoMessagesRes:
       type: object
       properties:

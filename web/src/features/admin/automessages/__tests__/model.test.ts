@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clockHour, ruleSummary } from "../copy";
-import { emptyDraft, renderPreview, toReq, type Rule } from "../model";
+import { BUTTONS, TRIGGERS, audiencesFor, emptyDraft, normalizeDraft, renderPreview, toReq, type Rule, type RuleReq } from "../model";
 
 describe("auto-message preview", () => {
   it("substitutes sample variables", () => {
@@ -40,11 +40,29 @@ describe("auto-message preview", () => {
     expect(toReq(rule).enabled).toBe(true);
   });
 
-  it("summaries cover the twelve triggers", () => {
+  it("summaries cover the thirteen triggers", () => {
     expect(ruleSummary("expiring_soon", 3, "days")).toBe("3 days before it ends");
     expect(ruleSummary("paid_not_connected", 6, "hours")).toBe("Paid, but did not connect in 6 hours");
     expect(ruleSummary("start_no_purchase", 24, "hours")).toBe("Started the bot and did not buy in 24 hours");
+    expect(ruleSummary("registered_not_connected", 1, "days")).toBe("Registered, but did not connect in 1 day");
     expect(ruleSummary("expired_ago", 3, "days")).toBe("3 days after the subscription ended");
     expect(clockHour(10)).toBe("10:00");
+  });
+
+  it("lists the registered trigger after start without purchase", () => {
+    const ids = TRIGGERS.map((x) => x.id);
+    expect(ids.indexOf("registered_not_connected")).toBe(ids.indexOf("start_no_purchase") + 1);
+    expect(TRIGGERS.find((x) => x.id === "registered_not_connected")?.label).toBe("Registered, not connected yet");
+  });
+
+  it("hides trial only after the trial has ended", () => {
+    expect(audiencesFor("trial_expired_ago").map((x) => x.id)).not.toContain("trial_only");
+    expect(audiencesFor("registered_not_connected").map((x) => x.id)).toContain("trial_only");
+    const draft = { ...emptyDraft(), triggerType: "trial_expired_ago", audienceFilter: "trial_only" } as RuleReq;
+    expect(normalizeDraft(draft).audienceFilter).toBe("all_tg");
+  });
+
+  it("labels the guide button as Connect VPN", () => {
+    expect(BUTTONS.find((x) => x.id === "guide")?.label).toBe("Connect VPN");
   });
 });
