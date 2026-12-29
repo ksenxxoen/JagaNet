@@ -1401,6 +1401,50 @@ data class AnalyticsUsersRes(
 )
 
 @Serializable
+data class AnalyticsUsersChartSource(
+    val key: String,
+    val handle: String? = null,
+    val name: String? = null,
+    val newUsers: Int,
+    val paySumMinor: Long,
+    val paidActive: Int,
+)
+
+@Serializable
+data class AnalyticsUsersChartPoint(
+    val ts: String,
+    val newUsers: Int = 0,
+    val paidActive: Int = 0,
+    val trial: Int = 0,
+    val paySumMinor: Long = 0,
+    val payCount: Int = 0,
+    val firstPays: Int = 0,
+    val renewals: Int = 0,
+    val churnRisk: Int? = null,
+    val hotLeads: Int? = null,
+    val activeUsers: Int = 0,
+    val newDevices: Int = 0,
+    val trafficBytes: Long = 0,
+    val violations: Int? = null,
+    val onlinePeak: Int = 0,
+    val newBySource: Map<String, Int> = emptyMap(),
+    val payBySource: Map<String, Long> = emptyMap(),
+    val paidBySource: Map<String, Int> = emptyMap(),
+)
+
+@Serializable
+data class AnalyticsUsersChartRes(
+    val period: String,
+    /** "hour", "day" or "week". */
+    val bucket: String,
+    val points: List<AnalyticsUsersChartPoint>,
+    val sources: List<AnalyticsUsersChartSource> = emptyList(),
+    val snapshotFrom: String? = null,
+    val snapshotsFiltered: Boolean = false,
+    val filteredUsers: Int = 0,
+)
+
+@Serializable
 data class AnalyticsUserServer(val id: String, val name: String, val countryCode: String, val traffic: TrafficSplit)
 
 @Serializable

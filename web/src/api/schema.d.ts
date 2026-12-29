@@ -1075,6 +1075,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/analytics/users/chart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Users analytics time series for the current filters
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminAnalyticsUsersChart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/analytics/users/{id}": {
         parameters: {
             query?: never;
@@ -2465,6 +2485,67 @@ export interface components {
             pageSize: number;
             commercialSummary?: components["schemas"]["AnalyticsCommercialSummary"];
             technicalSummary?: components["schemas"]["AnalyticsTechnicalSummary"];
+        };
+        AnalyticsUsersChartSource: {
+            key: string;
+            handle?: string;
+            name?: string;
+            /** Format: int32 */
+            newUsers: number;
+            /** Format: int64 */
+            paySumMinor: number;
+            /** Format: int32 */
+            paidActive: number;
+        };
+        AnalyticsUsersChartPoint: {
+            ts: string;
+            /** Format: int32 */
+            newUsers: number;
+            /** Format: int32 */
+            paidActive: number;
+            /** Format: int32 */
+            trial: number;
+            /** Format: int64 */
+            paySumMinor: number;
+            /** Format: int32 */
+            payCount: number;
+            /** Format: int32 */
+            firstPays: number;
+            /** Format: int32 */
+            renewals: number;
+            /** Format: int32 */
+            churnRisk?: number;
+            /** Format: int32 */
+            hotLeads?: number;
+            /** Format: int32 */
+            activeUsers: number;
+            /** Format: int32 */
+            newDevices: number;
+            /** Format: int64 */
+            trafficBytes: number;
+            /** Format: int32 */
+            violations?: number;
+            /** Format: int32 */
+            onlinePeak: number;
+            newBySource: {
+                [key: string]: number;
+            };
+            payBySource: {
+                [key: string]: number;
+            };
+            paidBySource: {
+                [key: string]: number;
+            };
+        };
+        AnalyticsUsersChartRes: {
+            period: string;
+            bucket: string;
+            points: components["schemas"]["AnalyticsUsersChartPoint"][];
+            sources: components["schemas"]["AnalyticsUsersChartSource"][];
+            snapshotFrom?: string;
+            snapshotsFiltered: boolean;
+            /** Format: int32 */
+            filteredUsers: number;
         };
         AnalyticsUserCommercial: {
             subStatus: string;
@@ -6053,6 +6134,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnalyticsUsersRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminAnalyticsUsersChart: {
+        parameters: {
+            query?: {
+                period?: "24h" | "7d" | "30d" | "90d" | "all";
+                q?: string;
+                mode?: "commercial" | "technical";
+                plan?: "pro" | "test" | "free";
+                online?: "online" | "offline" | "never";
+                node?: string;
+                sort?: string;
+                segment?: string;
+                subStatus?: string;
+                payment?: string;
+                source?: string;
+                activity?: string;
+                client?: string;
+                protocol?: string;
+                ipLimit?: string;
+                torrent?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsUsersChartRes"];
                 };
             };
             default: components["responses"]["Error"];

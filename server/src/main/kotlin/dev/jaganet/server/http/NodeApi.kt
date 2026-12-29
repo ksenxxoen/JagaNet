@@ -46,6 +46,7 @@ fun Route.nodeApi(s: Services) {
     get("/admin/analytics") { call.owner(); call.respond(s.analytics.overview(call.request.queryParameters["period"])) }
     get("/admin/analytics/servers/{id}") { call.owner(); call.respond(s.analytics.server(call.parameters["id"]!!, call.request.queryParameters["period"])) }
     get("/admin/analytics/users") { call.owner(); call.respond(s.analytics.users(call.request.queryParameters)) }
+    get("/admin/analytics/users/chart") { call.owner(); call.respond(s.analyticsUsers.chart(call.request.queryParameters)) }
     // One device: to another node, or a new key pair from its Boop app. Both reach a connected app silently.
     post("/admin/devices/{id}/move") { call.owner(); s.tunnels.moveDevice(call.parameters["id"]!!, call.receive<dev.jaganet.api.MoveDeviceReq>().to); call.respond(OkRes()) }
     patch("/admin/devices/{id}") {

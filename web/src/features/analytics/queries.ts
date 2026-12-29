@@ -37,6 +37,29 @@ export const usersQuery = (period: AnalyticsPeriod, q: string) =>
     queryFn: () => get("/admin/analytics/users", { query: { period, ...(q ? { q } : {}) } }),
   });
 
+export const usersChartQuery = (f: UsersAnalyticsFilter) =>
+  queryOptions({
+    queryKey: keys.analytics.usersChart(f),
+    queryFn: () =>
+      get("/admin/analytics/users/chart", {
+        query: {
+          period: f.period,
+          mode: f.mode,
+          ...(f.q ? { q: f.q } : {}),
+          ...(f.segment ? { segment: f.segment } : {}),
+          ...(f.subStatus ? { subStatus: f.subStatus } : {}),
+          ...(f.payment ? { payment: f.payment } : {}),
+          ...(f.source ? { source: f.source } : {}),
+          ...(f.activity ? { activity: f.activity } : {}),
+          ...(f.client ? { client: f.client } : {}),
+          ...(f.protocol ? { protocol: f.protocol } : {}),
+          ...(f.ipLimit ? { ipLimit: f.ipLimit } : {}),
+          ...(f.torrent ? { torrent: f.torrent } : {}),
+          ...(f.online ? { online: f.online } : {}),
+        },
+      }),
+  });
+
 export const usersAnalyticsQuery = (f: UsersAnalyticsFilter) =>
   queryOptions({
     queryKey: keys.analytics.usersList(f),
