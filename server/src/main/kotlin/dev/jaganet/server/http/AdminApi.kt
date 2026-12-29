@@ -3,6 +3,7 @@ package dev.jaganet.server.http
 import dev.jaganet.api.AlertSettings
 import dev.jaganet.api.AutoMessageEstimateReq
 import dev.jaganet.api.AutoMessageRuleReq
+import dev.jaganet.api.AutoMessageSettingsReq
 import dev.jaganet.api.AutoMessageTestReq
 import dev.jaganet.api.BroadcastEstimateReq
 import dev.jaganet.api.BroadcastReq
@@ -86,6 +87,10 @@ fun Route.adminApi(s: Services) {
     }
     get("/admin/auto-messages") { call.owner(); call.respond(s.autoMessages.list()) }
     post("/admin/auto-messages") { call.owner(); call.respond(s.autoMessages.create(call.receive<AutoMessageRuleReq>())) }
+    put("/admin/auto-messages/settings") {
+        call.owner()
+        call.respond(s.autoMessages.saveSettings(call.receive<AutoMessageSettingsReq>()))
+    }
     put("/admin/auto-messages/{id}") {
         call.owner()
         call.respond(s.autoMessages.update(call.parameters["id"]!!, call.receive<AutoMessageRuleReq>()))

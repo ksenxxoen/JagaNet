@@ -732,6 +732,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/auto-messages/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save auto-message notification frequency
+         * @description Owner only: 401 without a session, 403 for other users. 0 turns the per-user limit off.
+         */
+        put: operations["putAdminAutoMessagesSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/auto-messages/estimate": {
         parameters: {
             query?: never;
@@ -2722,8 +2742,14 @@ export interface components {
         };
         /** @enum {string} */
         AutoMessageTrigger: "expiring_soon" | "expired_ago" | "trial_expiring_soon" | "trial_expired_ago" | "start_no_purchase" | "registered_not_connected" | "first_payment" | "renewal_payment" | "pending_payment" | "paid_not_connected" | "inactive_days" | "referral_registered" | "referral_paid";
+        AutoMessageSettingsReq: {
+            /** Format: int32 */
+            userCooldownMinutes: number;
+        };
         AutoMessagesRes: {
             rules: components["schemas"]["AutoMessageRule"][];
+            /** Format: int32 */
+            userCooldownMinutes: number;
         };
         BroadcastDetailRes: {
             broadcast: components["schemas"]["BroadcastRow"];
@@ -5505,6 +5531,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoMessageRule"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    putAdminAutoMessagesSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoMessageSettingsReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoMessagesRes"];
                 };
             };
             default: components["responses"]["Error"];

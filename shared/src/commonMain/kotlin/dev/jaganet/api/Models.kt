@@ -1573,7 +1573,15 @@ data class AutoMessageRule(
 )
 
 @Serializable
-data class AutoMessagesRes(val rules: List<AutoMessageRule>)
+data class AutoMessagesRes(
+    val rules: List<AutoMessageRule>,
+    /** Minimum minutes between auto-messages to the same user. 0 turns the limit off. */
+    val userCooldownMinutes: Int = 5,
+)
+
+/** PUT /admin/auto-messages/settings: the per-user auto-message interval. */
+@Serializable
+data class AutoMessageSettingsReq(val userCooldownMinutes: Int)
 
 @Serializable
 data class AutoMessageEstimateReq(

@@ -14,6 +14,7 @@ import dev.jaganet.server.telegram.TelegramException
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -314,6 +315,7 @@ class AutoMessagesTest {
             b.client.get("/v1/admin/auto-messages") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
         )
         assertEquals(4, listed.rules.size)
+        assertEquals(5, listed.userCooldownMinutes)
 
         val estimate = json.decodeFromString<dev.jaganet.api.AutoMessageEstimateRes>(
             b.client.post("/v1/admin/auto-messages/estimate") {
@@ -436,6 +438,180 @@ class AutoMessagesTest {
         assertEquals(
             "minutes",
             ctx.db.run { it.one("SELECT offset_unit FROM auto_message_rules WHERE id=?::uuid", created.id) }!!.str("offset_unit"),
+        )
+    }
+
+    @Test fun `three matching rules send one message per tick and wait the cooldown`() = harness(mapOf("FREE_DAYS" to "10")) {
+        val user = person(801, created = clock.minus(Duration.ofDays(20)))
+        val first = services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.START_NO_PURCHASE, enabled = true, text = "first").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        val second = services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED, enabled = true, text = "second").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        val third = services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.TRIAL_EXPIRED_AGO, enabled = true, text = "third").copy(
+                offsetValue = 3, frequency = AutoMessageFrequency.ONCE_EVER, audienceFilter = AutoMessageAudience.ALL_TG,
+            ),
+        )
+        val listed = services.autoMessages.list()
+        assertEquals(5, listed.userCooldownMinutes)
+        assertEquals(1, listed.rules.first { it.id == first.id }.matching)
+        assertEquals(1, listed.rules.first { it.id == second.id }.matching)
+        assertEquals(1, listed.rules.first { it.id == third.id }.matching)
+
+        val tg = RecordingTelegram()
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+        assertEquals(1, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries") }!!.long("n"))
+        assertEquals(1, services.autoMessages.list().rules.first { it.id == second.id }.matching)
+        assertEquals(1, services.autoMessages.list().rules.first { it.id == third.id }.matching)
+
+        clock = clock.plus(Duration.ofMinutes(4))
+        services.autoMessages.tick(tg)
+        assertEquals(1, tg.sent.size)
+
+        clock = clock.plus(Duration.ofMinutes(1))
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first", "second"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+
+        clock = clock.plus(Duration.ofMinutes(5))
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first", "second", "third"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+        assertEquals(user, ctx.db.run { it.one("SELECT user_id FROM auto_message_deliveries WHERE rule_id=?::uuid", first.id) }!!.str("user_id"))
+    }
+
+    @Test fun `cooldown of zero sends every matching rule in one tick`() = harness(mapOf("FREE_DAYS" to "10")) {
+        person(802, created = clock.minus(Duration.ofDays(20)))
+        services.autoMessages.saveSettings(dev.jaganet.api.AutoMessageSettingsReq(0))
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.START_NO_PURCHASE, enabled = true, text = "first").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED, enabled = true, text = "second").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.TRIAL_EXPIRED_AGO, enabled = true, text = "third").copy(
+                offsetValue = 3, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        val tg = RecordingTelegram()
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first", "second", "third"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+    }
+
+    @Test fun `a match that expires during the wait is not sent later`() = harness(mapOf("FREE_DAYS" to "10")) {
+        val user = person(803, created = clock.minus(Duration.ofDays(20)))
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.START_NO_PURCHASE, enabled = true, text = "first").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED, enabled = true, text = "later").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        val tg = RecordingTelegram()
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+        seen(user, clock)
+        clock = clock.plus(Duration.ofMinutes(5))
+        services.autoMessages.tick(tg)
+        assertEquals(listOf("first"), tg.sent.map { it["text"]!!.jsonPrimitive.content })
+        assertEquals(1, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries") }!!.long("n"))
+    }
+
+    @Test fun `broadcasts and owner test sends do not start or reset the auto-message cooldown`() = harness(mapOf("FREE_DAYS" to "10")) {
+        val user = person(804, created = clock.minus(Duration.ofDays(20)))
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.START_NO_PURCHASE, enabled = true, text = "auto").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        val owner = signIn("owner@test.dev")
+        val tg = RecordingTelegram()
+        services.telegramApi = tg
+        ctx.db.run { it.exec("UPDATE users SET telegram_id=999, lang='en' WHERE role='owner'") }
+
+        val started = b.client.post("/v1/admin/broadcasts") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageHtml":"Hello","audience":"all","button":"none"}""")
+        }
+        assertEquals(HttpStatusCode.OK, started.status)
+        assertTrue(tg.sent.any { it["chat_id"]!!.jsonPrimitive.content == "804" })
+        assertEquals(0, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries") }!!.long("n"))
+
+        services.autoMessages.tick(tg)
+        assertEquals(1, tg.sent.count { it["text"]?.jsonPrimitive?.content == "auto" })
+
+        val ruleId = services.autoMessages.list().rules.first { it.messageText == "auto" }.id
+        val test = b.client.post("/v1/admin/auto-messages/$ruleId/test") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageText":"owner test","buttonAction":"none"}""")
+        }
+        assertEquals(HttpStatusCode.OK, test.status)
+        assertTrue(tg.sent.any { it["chat_id"]!!.jsonPrimitive.content == "999" && it["text"]!!.jsonPrimitive.content == "owner test" })
+
+        clock = clock.plus(Duration.ofMinutes(1))
+        val again = b.client.post("/v1/admin/broadcasts") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageHtml":"Second","audience":"all","button":"none"}""")
+        }
+        assertEquals(HttpStatusCode.OK, again.status)
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED, enabled = true, text = "held").copy(
+                offsetValue = 1, frequency = AutoMessageFrequency.ONCE_EVER,
+            ),
+        )
+        services.autoMessages.tick(tg)
+        assertTrue(tg.sent.none { it["text"]?.jsonPrimitive?.content == "held" })
+        assertEquals(1, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries WHERE user_id=?::uuid", user) }!!.long("n"))
+
+        clock = clock.plus(Duration.ofMinutes(4))
+        services.autoMessages.tick(tg)
+        assertEquals(1, tg.sent.count { it["text"]?.jsonPrimitive?.content == "held" })
+    }
+
+    @Test fun `cooldown setting is owner only and rejects values outside 0 to 1440`() = harness {
+        val owner = signIn("owner@test.dev")
+        val user = signIn("user@test.dev")
+        val denied = b.client.put("/v1/admin/auto-messages/settings") {
+            header("Authorization", "Bearer ${user.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"userCooldownMinutes":9}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, denied.status)
+        val bad = b.client.put("/v1/admin/auto-messages/settings") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"userCooldownMinutes":1441}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, bad.status)
+        val saved = json.decodeFromString<AutoMessagesRes>(
+            b.client.put("/v1/admin/auto-messages/settings") {
+                header("Authorization", "Bearer ${owner.session.token}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"userCooldownMinutes":12}""")
+            }.bodyAsText(),
+        )
+        assertEquals(12, saved.userCooldownMinutes)
+        assertEquals(
+            12,
+            json.decodeFromString<AutoMessagesRes>(
+                b.client.get("/v1/admin/auto-messages") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
+            ).userCooldownMinutes,
         )
     }
 
