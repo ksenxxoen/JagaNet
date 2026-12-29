@@ -95,7 +95,7 @@ export function subStatusLabel(status: string) {
     (
       {
         active: t("Active"),
-        trial: t("Trial"),
+        trial: t("Free period"),
         expiring_soon: t("Expiring soon"),
         expired: t("Expired"),
         free: t("Free"),

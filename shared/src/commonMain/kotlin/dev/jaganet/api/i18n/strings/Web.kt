@@ -56,6 +56,7 @@ internal val webStrings: List<S> = listOf(
     S("Free period, days", "Бесплатный период, дней", "Kostenloser Zeitraum, Tage"),
     S("0 for ever", "0 бессрочно", "0 unbegrenzt"),
     S("Free period over", "Закончился", "Abgelaufen"),
+    S("Free period", "Бесплатный период", "Kostenloser Zeitraum"),
     S("Signed in. Go back to the app.", "Готово. Вернитесь в приложение.", "Fertig. Zurück zur App."),
     S("This request has expired, start again in the app", "Запрос устарел, начните заново в приложении", "Die Anfrage ist abgelaufen, starte neu in der App"),
     S("Payments", "Платежи", "Zahlungen"),

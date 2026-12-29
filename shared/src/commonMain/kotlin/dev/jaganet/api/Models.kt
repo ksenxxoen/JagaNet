@@ -93,6 +93,11 @@ data class Entitlement(
     val speedLimitMbps: Int? = null,
     /** Free plan: its days are over (expiresAt passed), the VPN needs a paid plan. */
     val freeEnded: Boolean = false,
+    /**
+     * End of bought time still running (not gifts, invite rewards or admin grants).
+     * A new purchase starts at this instant, or now when it is null.
+     */
+    val paidUntil: String? = null,
 )
 
 @Serializable

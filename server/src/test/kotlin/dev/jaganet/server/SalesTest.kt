@@ -145,7 +145,7 @@ class KeysAndSalesTest {
         val deMenu = tg.lastScreen()["reply_markup"].toString()
         assertTrue("Pro на год für 48,00 €" in deMenu, deMenu)
         bot.handle(message(chat = 9, text = "/status"))
-        assertEquals("Kein aktives Abo.", tg.lastScreen().screenText())
+        assertEquals("Unbefristet\nGeräte 0 von 1", tg.lastScreen().screenText())
     }
 
     @Test fun `API errors come in the requested language`() = harness {

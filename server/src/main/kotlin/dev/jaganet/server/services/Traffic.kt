@@ -94,7 +94,7 @@ class Traffic(private val ctx: Ctx, private val ent: Entitlements, private val t
             ctx.db.run { sql ->
                 sql.query(
                     """SELECT t.device_id FROM tunnels t JOIN devices d ON d.id = t.device_id JOIN users u ON u.id = d.user_id
-                        WHERE u.role <> 'owner' AND u.created_at <= ? AND NOT EXISTS (
+                        WHERE u.role <> 'owner' AND COALESCE(u.free_period_started_at, u.created_at) <= ? AND NOT EXISTS (
                           SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?)""",
                     ctx.now().minus(java.time.Duration.ofDays(days.toLong())), ctx.now(), ctx.now(),
                 ).map { it.str("device_id") }

@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import type { Schema } from "@/api/typed";
 import { DataTable, type Column } from "@/components/admin/DataTable";
 import { Level } from "@/components/ui";
-import { date, dateTime, localDay, t } from "@/i18n";
+import { date, dateTime, t } from "@/i18n";
 import { who } from "@/lib/funnel";
 
 type Tone = "ok" | "warn" | "danger" | "neutral";
@@ -17,7 +17,7 @@ export type Badge = readonly [Tone, string];
 export const USER_STATES: Record<string, Badge> = {
   owner: ["ok", "Owner"],
   active: ["ok", "Active"],
-  free: ["neutral", "Free"],
+  free: ["neutral", "Free period"],
   free_ended: ["warn", "Free period over"],
   expired: ["warn", "Expired"],
 };
@@ -111,7 +111,7 @@ export function seen(at: string | null | undefined, now = Date.now()) {
 
 /** ctlUntil(): the day, or "no end". */
 export function Until({ at }: { at: string | null | undefined }) {
-  return at ? <>{date(localDay(at))}</> : <span className="text-muted">{t("no end")}</span>;
+  return at ? <>{date(at)}</> : <span className="text-muted">{t("no end")}</span>;
 }
 
 /** ctlDetails(): the log's details as short text, "days 30, until 2026-11-30 10:00". */

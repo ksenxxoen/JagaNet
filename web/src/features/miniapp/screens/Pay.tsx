@@ -17,7 +17,7 @@ import { money as moneyText, useI18n } from "@/i18n";
 import { cn } from "@/lib/cn";
 import { notify } from "@/lib/notify";
 import { paymentSource, paymentTitle } from "@/lib/payments";
-import { dataText, period, pricedTariffs } from "@/lib/pricing";
+import { dataText, paidWindow, period, pricedTariffs } from "@/lib/pricing";
 import { useSession } from "@/store/session";
 import { ErrorCard, Group, Head, List, Panel, Row, Skeleton, StateCard } from "../parts";
 import { useMini, type PendingOrder } from "../state";
@@ -208,8 +208,8 @@ function Plans() {
       <Head
         title={pro ? t("Extend") : t("Choose a plan")}
         sub={
-          pro && e.expiresAt
-            ? t("Your subscription is active until {date}. A new payment adds to it.", { date: date(e.expiresAt) })
+          e.paidUntil
+            ? t("Your subscription is active until {date}. A new payment adds to it.", { date: date(e.paidUntil) })
             : t("Pro works on all your devices, with every location")
         }
       />
@@ -253,6 +253,12 @@ function Plans() {
                   </span>
                   <span className="block text-[13px] text-muted">
                     {period(r.x)}, {tp(r.x.deviceLimit, "{n} device|{n} devices")}, {inline(dataText(r.x.monthlyDataLimitBytes), lang)}
+                  </span>
+                  <span className="block text-[13px] text-muted">
+                    {t("{from} to {to}", {
+                      from: date(paidWindow(r.x, e.paidUntil).start),
+                      to: date(paidWindow(r.x, e.paidUntil).end),
+                    })}
                   </span>
                 </span>
                 <span className="flex flex-none flex-col items-end">

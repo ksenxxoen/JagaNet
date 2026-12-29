@@ -3139,6 +3139,9 @@ export interface components {
             sharing: boolean;
             note?: string;
             matched?: string;
+            startedAt?: string;
+            /** Format: int32 */
+            daysLeft?: number;
         };
         CtlUsersRes: {
             users: components["schemas"]["CtlUserRow"][];
@@ -3285,6 +3288,7 @@ export interface components {
             /** Format: int32 */
             speedLimitMbps?: number;
             freeEnded: boolean;
+            paidUntil?: string;
         };
         ErrorBody: {
             code: components["schemas"]["ErrorCode"];

@@ -113,19 +113,19 @@ class Analytics(private val ctx: Ctx) {
         val seenAfter = now.minus(NODE_OFFLINE)
         val rows = sql.query(
             """WITH dev AS (
-                 SELECT d.id, d.user_id, t.server_id, t.last_seen_at FROM tunnels t JOIN devices d ON d.id = t.device_id
-                 WHERE d.removed_at IS NULL AND (?::text IS NULL OR t.server_id = ?)
+                 SELECT d.id, d.user_id, d.kind, t.server_id, t.last_seen_at FROM tunnels t JOIN devices d ON d.id = t.device_id
+                 WHERE d.removed_at IS NULL AND d.service IS NULL AND (?::text IS NULL OR t.server_id = ?)
                ), tr AS (
-                 SELECT d.user_id, count(DISTINCT s.device_id)::int AS active_devices, $SUMS
+                 SELECT d.user_id, count(DISTINCT s.device_id) FILTER (WHERE d.kind = 'device')::int AS active_devices, $SUMS
                  FROM traffic_samples s JOIN devices d ON d.id = s.device_id
                  WHERE s.bucket >= ? AND (?::text IS NULL OR s.server_id = ?) GROUP BY d.user_id
                )
                SELECT * FROM (
                  SELECT u.id, u.email, u.note, u.tg_username, u.tg_first_name, u.tg_last_name,
-                   (SELECT count(*)::int FROM dev WHERE dev.user_id = u.id) AS devices,
+                   (SELECT count(*)::int FROM devices d WHERE d.user_id = u.id AND d.removed_at IS NULL AND d.service IS NULL AND d.kind = 'device') AS devices,
                    (SELECT max(dev.last_seen_at) FROM dev WHERE dev.user_id = u.id) AS last_seen,
                    (SELECT string_agg(DISTINCT v.name, '|') FROM dev JOIN servers v ON v.id = dev.server_id WHERE dev.user_id = u.id) AS server_names,
-                   (SELECT p.source FROM subscriptions p WHERE p.user_id = u.id AND p.status = 'active' AND p.expires_at > now()
+                   (SELECT p.source FROM subscriptions p WHERE p.user_id = u.id AND p.status = 'active' AND p.started_at <= now() AND p.expires_at > now()
                       ORDER BY (p.source = 'test') LIMIT 1) AS paid,
                    tr.active_devices, tr.down, tr.up, tr.tdown, tr.tup
                  FROM users u LEFT JOIN tr ON tr.user_id = u.id
@@ -144,12 +144,13 @@ class Analytics(private val ctx: Ctx) {
             serverId, serverId, since, serverId, serverId, userId, userId,
             like, like, like, like, like, like,
             node, node,
-            plan, plan,
+            null, null,
             online, online, seenAfter, online, seenAfter, online,
         ).map { r ->
+            val access = Entitlements(ctx).currentAccess(sql, r.str("id"))
             AnalyticsUser(
                 id = r.str("id"), name = r.strOrNull("note")?.takeIf { it.isNotBlank() } ?: r.str("email"), email = r.str("email"),
-                plan = when (r.strOrNull("paid")) { null -> "free"; "test" -> "test"; else -> "pro" },
+                plan = access.analyticsPlan(),
                 devices = r.int("devices"), activeDevices = r.longOrNull("active_devices")?.toInt() ?: 0,
                 servers = r.strOrNull("server_names")?.split('|').orEmpty(),
                 traffic = split(r), lastSeenAt = r.instantOrNull("last_seen")?.toString(),
@@ -158,7 +159,8 @@ class Analytics(private val ctx: Ctx) {
                 telegramLastName = r.strOrNull("tg_last_name"),
             )
         }
-        return sortAnalyticsUsers(rows, sort).let { if (userId != null) it else it.take(limit) }
+        val planned = if (plan == null) rows else rows.filter { it.plan == plan }
+        return sortAnalyticsUsers(planned, sort).let { if (userId != null) it else it.take(limit) }
     }
 
     suspend fun overview(periodKey: String?): AnalyticsOverviewRes = ctx.db.run { sql ->

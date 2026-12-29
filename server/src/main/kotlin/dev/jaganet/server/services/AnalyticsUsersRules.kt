@@ -181,10 +181,28 @@ object AnalyticsUsersRules {
         }
     }
 
+    /** Status from current access, not from a cancelled or expired subscription row. */
+    fun subStatusOf(access: CurrentAccess, now: Instant, paidOrders: Int): String {
+        val until = access.accessUntil
+        return when (access.kind) {
+            AccessKind.PAID -> when {
+                until != null && until <= now.plus(Duration.ofDays(3)) -> "expiring_soon"
+                else -> "active"
+            }
+            AccessKind.FREE_PERIOD -> if (until != null) "trial" else "free"
+            AccessKind.NONE -> when {
+                paidOrders > 0 -> "expired"
+                access.hadSubscription -> "free"
+                access.entitlement.freeEnded -> "free"
+                else -> "none"
+            }
+        }
+    }
+
     fun funnelStage(
         telegramLinked: Boolean,
         botActive: Boolean,
-        hasKey: Boolean,
+        hasSubscription: Boolean,
         connected: Boolean,
         paid: Boolean,
         renewed: Boolean,
@@ -192,7 +210,7 @@ object AnalyticsUsersRules {
         renewed -> "renewed"
         paid -> "paid"
         connected -> "connected"
-        hasKey -> "key"
+        hasSubscription -> "subscription"
         botActive || telegramLinked -> "bot"
         else -> "registered"
     }

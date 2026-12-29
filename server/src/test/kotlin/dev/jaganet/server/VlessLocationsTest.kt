@@ -136,7 +136,7 @@ class VlessLocationsTest {
         val uuid = uuidOf(u.session.user.id)
         assertEquals(listOf(uuid), peersOf(fi))
         assertEquals(listOf(uuid), peersOf(nl))
-        ctx.db.run { it.exec("UPDATE users SET created_at=? WHERE id=?::uuid", clock.minus(Duration.ofDays(10)), u.session.user.id) }
+        ctx.db.run { it.exec("UPDATE users SET created_at=?, free_period_started_at=? WHERE id=?::uuid", clock.minus(Duration.ofDays(10)), clock.minus(Duration.ofDays(10)), u.session.user.id) }
         assertEquals(1, services.vlessKeys.sync().disabled)
         assertEquals(emptyList(), peersOf(fi))
         assertEquals(emptyList(), peersOf(nl))

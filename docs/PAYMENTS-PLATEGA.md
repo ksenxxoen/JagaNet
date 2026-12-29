@@ -30,6 +30,8 @@ buyer ──► POST /v1/orders  (bot: payAction/buyAction; mini app: Pay.tsx; a
                  telegram → https://t.me/<bot> (the bot sends the result)
 ```
 
+A paid period starts now, or after the current **paid** period if one is still running. Test gifts, admin grants, invite rewards and the free period do not delay the paid start. Those grants stay active in parallel; access lasts until the later of the paid end and the gift end. Existing rows that were stacked after a gift are corrected separately by ops.
+
 Fallback when the callback did not arrive: `GET /v1/orders/{id}` (the account and the mini app
 already poll it while an order is pending) asks Platega `GET {api}/transaction/{transactionId}`,
 at most every 15 seconds per order, and applies the answer with the same amount rule as a callback.

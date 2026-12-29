@@ -786,9 +786,13 @@ class TelegramBotTest {
         assertEquals("primary", devices.single { it["callback_data"]?.jsonPrimitive?.content == "connect" }["style"]!!.jsonPrimitive.content)
         assertTrue(devices.filter { it["callback_data"]?.jsonPrimitive?.content != "connect" }.all { !it.containsKey("style") })
 
-        // Status without a subscription has neither button. With one, both are primary and Menu is not.
+        // Free access (no end date) still offers connect and pay. Both are primary and Menu is not.
         bot.handle(tgMessage(11, "/status"))
-        assertTrue(tg.lastScreen().inlineButtons().all { !it.containsKey("style") }, tg.lastScreen().inlineButtons().toString())
+        val freeStatus = tg.lastScreen().inlineButtons()
+        assertEquals(listOf("connect", "pay", "menu"), freeStatus.map { it["callback_data"]!!.jsonPrimitive.content })
+        assertEquals("primary", freeStatus[0]["style"]!!.jsonPrimitive.content)
+        assertEquals("primary", freeStatus[1]["style"]!!.jsonPrimitive.content)
+        assertFalse(freeStatus[2].containsKey("style"))
         val uid = userIdOfTelegram(11)!!
         subscriptionUntil(uid, clock.plus(Duration.ofHours(60)))
         bot.invalidate(uid)
@@ -1070,7 +1074,7 @@ class TelegramBotTest {
         )
         assertEquals(listOf("Меню"), tg.sent("sendAnimation").single().replyButtons())
         assertEquals("true", card["allow_queries"]!!.jsonPrimitive.content)
-        assertEquals("none", card.data()["st"]!!.jsonPrimitive.content)
+        assertEquals("active", card.data()["st"]!!.jsonPrimitive.content)
         val html = card["html"]!!.jsonPrimitive.content
         assertTrue("Подписка активна" in html && "lang=\"ru\"" in html && "{{" !in html)
 
@@ -1212,7 +1216,8 @@ class TelegramBotTest {
         clock = clock.plus(Duration.ofHours(21))
         assertEquals(1, bot.expireWidgets())
         val d = tg.sent("editMessageWidgetData").last().data()
-        assertEquals("ended", d["st"]!!.jsonPrimitive.content)
+        // Paid time is over; with no free-day limit the free plan continues.
+        assertEquals("active", d["st"]!!.jsonPrimitive.content)
         assertEquals(0, bot.expireWidgets())
         assertEquals(1, bot.remind())
         assertTrue("Подписка закончилась" in tg.texts(608).last())
@@ -1233,7 +1238,7 @@ class TelegramBotTest {
         })
         val answer = tg.sent("answerWidgetQuery").single()
         assertEquals("wq1", answer["widget_query_id"]!!.jsonPrimitive.content)
-        assertEquals("none", Json.parseToJsonElement(answer["data"]!!.jsonPrimitive.content).jsonObject["st"]!!.jsonPrimitive.content)
+        assertEquals("active", Json.parseToJsonElement(answer["data"]!!.jsonPrimitive.content).jsonObject["st"]!!.jsonPrimitive.content)
     }
 
     @Test fun `the card's HTML is under 3800 bytes after zlib level 9 in every language`() {
@@ -1329,9 +1334,11 @@ class TelegramBotTest {
 
             Pro на год
             12 месяцев, 5 устройств, безлимитный трафик
+            с 15 октября 2026 по 15 октября 2027
 
             Pro на месяц
             1 месяц, 5 устройств, безлимитный трафик
+            с 15 октября 2026 по 15 ноября 2026
             """.trimIndent(),
             text,
         )
@@ -1381,6 +1388,7 @@ class TelegramBotTest {
             📱 Устройства: до 5 штук
             🚀 Трафик: безлимитный
             ⚡ Доступ: мгновенно после оплаты
+            📅 с 15 октября 2026 по 15 ноября 2026
 
             Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
             """.trimIndent(),
@@ -1398,6 +1406,7 @@ class TelegramBotTest {
             📱 Устройства: до 5 штук
             🚀 Трафик: безлимитный
             ⚡ Доступ: мгновенно после оплаты
+            📅 с 15 октября 2026 по 15 октября 2027
 
             Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
             """.trimIndent(),
@@ -1419,6 +1428,7 @@ class TelegramBotTest {
             📱 Устройства: до 1 штуки
             🚀 Трафик: 50,0 ГБ в месяц
             ⚡ Доступ: мгновенно после оплаты
+            📅 с 15 октября 2026 по 22 октября 2026
 
             Нажмите кнопку ниже, чтобы перейти к оплате. Ключ придёт прямо в этот чат 👇
             """.trimIndent(),
@@ -1434,6 +1444,7 @@ class TelegramBotTest {
             📱 Devices: up to 1 device
             🚀 Traffic: ${Format.bytes(50_000_000_000L, Lang.EN)} a month
             ⚡ Access: instantly after payment
+            📅 15 Oct 2026 to 22 Oct 2026
 
             Tap the button below to go to payment. The key arrives right in this chat 👇
             """.trimIndent(),
@@ -1449,6 +1460,7 @@ class TelegramBotTest {
             📱 Geräte: bis zu 1 Gerät
             🚀 Datenvolumen: ${Format.bytes(50_000_000_000L, Lang.DE)} pro Monat
             ⚡ Zugang: sofort nach der Zahlung
+            📅 15. Oktober 2026 bis 22. Oktober 2026
 
             Tippe unten auf den Button, um zur Zahlung zu gehen. Der Schlüssel kommt direkt in diesen Chat 👇
             """.trimIndent(),

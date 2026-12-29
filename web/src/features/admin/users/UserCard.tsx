@@ -16,7 +16,7 @@ import { Section } from "@/components/layout";
 import { Button, Card, CardHeader, ErrorState, Field, Input, Level, Notice, Select, Spinner, Textarea } from "@/components/ui";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { useConfirm } from "@/hooks/useConfirm";
-import { localDay, useI18n } from "@/i18n";
+import { useI18n } from "@/i18n";
 import { who } from "@/lib/funnel";
 import {
   ACTIONS,
@@ -110,16 +110,12 @@ function CardView({ c }: { c: Card }) {
             { label: t("Signed up"), value: dateTime(u.createdAt) },
             { label: t("User id"), value: <span className="font-mono text-sm">{u.id}</span> },
             { label: t("Plan"), value: u.tariffName ?? (owner ? "Pro" : t(USER_STATES[u.state]?.[1] ?? u.state)) },
-            { label: t("Current period since"), value: day(c.startedAt && localDay(c.startedAt), t("no access")) },
+            { label: t("Current period since"), value: day(c.startedAt, t("no access")) },
             {
               label: t("Access until"),
-              value: owner ? (
-                <span className="text-muted">{t("no end")}</span>
-              ) : (
-                day(u.accessUntil && localDay(u.accessUntil), t("no access"))
-              ),
+              value: owner ? <span className="text-muted">{t("no end")}</span> : day(u.accessUntil, t("no access")),
             },
-            { label: t("Paid until"), value: day(u.paidUntil && localDay(u.paidUntil), t("nothing paid")) },
+            { label: t("Paid until"), value: day(u.paidUntil, t("nothing paid")) },
             { label: t("Devices"), value: `${keysCount} / ${c.deviceLimit}` },
             { label: t("Data this month"), value: limit },
             {
@@ -549,8 +545,8 @@ function Subscriptions({ c }: { c: Card }) {
         empty={t("No subscriptions")}
         pageSize={0}
         columns={[
-          { key: "from", header: t("From"), cell: (s) => date(localDay(s.startedAt)) },
-          { key: "until", header: t("Until"), cell: (s) => date(localDay(s.expiresAt)) },
+          { key: "from", header: t("From"), cell: (s) => date(s.startedAt) },
+          { key: "until", header: t("Until"), cell: (s) => date(s.expiresAt) },
           { key: "plan", header: t("Plan"), cell: (s) => s.tariffName ?? "" },
           {
             key: "kind",

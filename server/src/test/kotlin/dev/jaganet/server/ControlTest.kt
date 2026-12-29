@@ -141,9 +141,10 @@ class ControlTest {
         ctx.db.run { sql ->
             assertNull(c.paidUntil(sql, uid))
             assertNull(c.accessUntil(sql, uid))
-            assertNull(c.currentStart(sql, uid))
         }
-        assertEquals("expired", c.card(uid).user.state)
+        // Default free days are 0, so the free plan has no end after paid time is over.
+        assertEquals("free", c.card(uid).user.state)
+        assertNull(c.card(uid).user.accessUntil)
         // A free user never paid.
         val free = signIn("free@example.com").session.user.id
         ctx.db.run { sql -> assertNull(c.paidUntil(sql, free)) }
@@ -359,8 +360,8 @@ class ControlTest {
         val card = services.control.card(uid)
         assertEquals(setOf("198.51.100.4", "203.0.113.50", "2001:db8::7", "192.0.2.10"), card.ips24h.map { it.ip }.toSet())
         assertEquals(4, card.user.ips24h)
-        assertEquals(2, card.user.devicesActive24h)
-        assertEquals(2, card.devicesActive24h)
+        assertEquals(1, card.user.devicesActive24h)
+        assertEquals(1, card.devicesActive24h)
         val vless = card.devices.single { it.kind == "vless" }
         assertEquals(uuid, vless.uuid)
         assertEquals("203.0.113.50", vless.lastIp)
@@ -410,7 +411,7 @@ class ControlTest {
         val dash = services.control.dashboard()
         assertEquals(listOf(uid), dash.sharing.map { it.id })
         assertEquals(2, dash.sharingThreshold)
-        assertEquals(2, dash.onlineDevices)
+        assertEquals(1, dash.onlineDevices)
         assertEquals("2", dash.servers.single { it.id == awgId }.agentVersion)
         assertNull(dash.servers.single { it.id == vId }.agentVersion)
         assertEquals("online", dash.servers.single { it.id == awgId }.state)
@@ -516,7 +517,7 @@ class ControlTest {
         services.control.block(admin, c.session.user.id, null)
         val d = services.control.dashboard()
         assertEquals(4, d.usersTotal)
-        assertEquals(2, d.usersActive)
+        assertEquals(3, d.usersActive)
         assertEquals(0, d.uniqueIpsNow)
         assertEquals(0, d.uniqueIpsUsers)
         assertEquals(emptyList(), d.onlineIps)

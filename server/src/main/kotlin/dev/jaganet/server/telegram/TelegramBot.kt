@@ -12,10 +12,12 @@ import dev.jaganet.server.AppError
 import dev.jaganet.server.http.Services
 import dev.jaganet.server.http.keyName
 import dev.jaganet.server.http.translate
+import dev.jaganet.server.services.AccessKind
 import dev.jaganet.server.services.Channel
 import dev.jaganet.server.services.Keys
 import dev.jaganet.server.services.Order
 import dev.jaganet.server.services.PaidListener
+import dev.jaganet.server.services.Terms
 import dev.jaganet.server.services.VlessLinks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -445,7 +447,7 @@ class TelegramBot(
                 pro -> "✅ " + u.t("Subscription active until {date}.", "date" to Format.date(a.proUntil.toString(), u.lang))
                 e.freeEnded -> "⛔ " + u.t("The trial has ended.")
                 e.expiresAt != null -> "🎁 " + u.t("Trial until {date}.", "date" to Format.date(e.expiresAt, u.lang))
-                else -> u.t("Subscription is not active.")
+                else -> u.t("No end date")
             },
         )
     }
@@ -647,17 +649,20 @@ class TelegramBot(
         if (s.payments.provider == null) return show(u, translate(u.lang, "Payments are temporarily unavailable"), backButtons(u))
         val tariffs = onSale(u.lang)
         if (tariffs.isEmpty()) return show(u, u.t("No plans on sale right now."), backButtons(u))
-        val until = proUntil(u.userId)
+        val paidUntil = ctx.db.run { sql -> s.ent.paidUntil(sql, u.userId) }
         val text = buildString {
             append("💳 " + u.t("Choose a plan"))
             for (t in tariffs) {
+                val (start, end) = ctx.db.run { sql -> s.ent.nextPaidPeriod(sql, u.userId, Terms(t.id, t.name, t.durationValue, t.durationUnit, t.deviceLimit, t.monthlyDataLimitBytes)) }
                 appendLine(); appendLine()
                 appendLine(t.name)
                 append("${period(t, u.lang)}, ${Format.terms(t.deviceLimit, t.monthlyDataLimitBytes, u.lang)}")
+                appendLine()
+                append(u.t("{from} to {to}", "from" to Format.date(start.toString(), u.lang), "to" to Format.date(end.toString(), u.lang)))
             }
-            if (until != null) {
+            if (paidUntil != null) {
                 appendLine(); appendLine()
-                append("🟢 " + u.t("Your subscription is active until {date}. A new payment adds to it.", "date" to Format.date(until.toString(), u.lang)))
+                append("🟢 " + u.t("Your subscription is active until {date}. A new payment adds to it.", "date" to Format.date(paidUntil.toString(), u.lang)))
             }
         }
         val gift = rewardDays()?.let { listOf(listOf(Btn("🎁 " + u.tp(it, "{n} day of Pro for a friend|{n} days of Pro for a friend"), "invite"))) }.orEmpty()
@@ -686,6 +691,10 @@ class TelegramBot(
             appendLine("📱 " + u.t("Devices") + ": " + u.tp(tariff.deviceLimit, "up to {n} device|up to {n} devices"))
             appendLine("🚀 " + u.t("Traffic: {traffic}", "traffic" to traffic))
             appendLine("⚡ " + u.t("Access: instantly after payment"))
+            val (start, end) = ctx.db.run { sql ->
+                s.ent.nextPaidPeriod(sql, u.userId, Terms(tariff.id, tariff.name, tariff.durationValue, tariff.durationUnit, tariff.deviceLimit, tariff.monthlyDataLimitBytes))
+            }
+            appendLine("📅 " + u.t("{from} to {to}", "from" to Format.date(start.toString(), u.lang), "to" to Format.date(end.toString(), u.lang)))
             appendLine()
             append(u.t("Tap the button below to go to payment. The key arrives right in this chat 👇"))
         }
@@ -1115,13 +1124,22 @@ class TelegramBot(
     }
 
     private suspend fun statusAction(u: Who) {
-        val pro = proUntil(u.userId)
-        if (pro == null) {
-            if (sendCard(u, u.t("No active subscription."))) return
-            return show(u, u.t("No active subscription."), buyButtons(u) + backButtons(u))
+        val access = ctx.db.run { sql -> s.ent.currentAccess(sql, u.userId) }
+        if (access.kind == AccessKind.NONE) {
+            val ended = access.entitlement.freeEnded || access.hadSubscription
+            val msg = if (ended) u.t("The trial has ended.") else u.t("No active subscription.")
+            if (sendCard(u, msg)) return
+            return show(u, msg, buyButtons(u) + backButtons(u))
         }
         val (devices, limit) = devicesOf(u.userId)
-        val text = u.t("Subscription active until {date}.", "date" to Format.date(pro.toString(), u.lang)) + "\n" + u.t("Devices {used} of {limit}", "used" to devices.size, "limit" to limit)
+        val until = access.accessUntil
+        val text = when {
+            access.kind == AccessKind.FREE_PERIOD && until != null ->
+                u.t("Trial until {date}.", "date" to Format.date(until.toString(), u.lang))
+            until != null ->
+                u.t("Subscription active until {date}.", "date" to Format.date(until.toString(), u.lang))
+            else -> u.t("No end date")
+        } + "\n" + u.t("Devices {used} of {limit}", "used" to devices.size, "limit" to limit)
         if (sendCard(u, text)) return
         show(
             u, text,
@@ -1140,15 +1158,17 @@ class TelegramBot(
 
     /** What the card of [userId] shows now. */
     private suspend fun widgetState(userId: String): StatusWidget.State {
-        val now = ctx.now()
         val (devices, limit) = devicesOf(userId)
         return ctx.db.run { sql ->
-            val e = s.ent.entitlement(sql, userId)
-            if (e.plan == PlanId.PRO) {
-                StatusWidget.State(StatusWidget.ACTIVE, e.expiresAt?.let(Instant::parse), s.control.currentStart(sql, userId, now), devices.size, limit)
-            } else {
-                val ended = sql.one("SELECT max(expires_at) AS e FROM subscriptions WHERE user_id=?::uuid AND status='active' AND expires_at <= ?", userId, now)?.instantOrNull("e")
-                StatusWidget.State(if (ended != null) StatusWidget.ENDED else StatusWidget.NONE, ended, null, devices.size, limit)
+            val access = s.ent.currentAccess(sql, userId)
+            when (access.kind) {
+                AccessKind.PAID, AccessKind.FREE_PERIOD ->
+                    StatusWidget.State(StatusWidget.ACTIVE, access.accessUntil, access.periodStart, devices.size, limit)
+                AccessKind.NONE ->
+                    StatusWidget.State(
+                        if (access.accessUntil != null || access.hadSubscription) StatusWidget.ENDED else StatusWidget.NONE,
+                        access.accessUntil, access.periodStart, devices.size, limit,
+                    )
             }
         }
     }

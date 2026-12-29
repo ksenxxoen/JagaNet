@@ -307,6 +307,7 @@ function funnelName(key: string, t: (s: string) => string) {
       {
         registered: t("Registered"),
         bot: t("Opened the bot"),
+        subscription: t("Got a subscription"),
         key: t("Got a subscription"),
         connected: t("First connection"),
         paid: t("First payment"),

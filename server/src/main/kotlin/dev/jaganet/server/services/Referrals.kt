@@ -240,13 +240,14 @@ class Referrals(private val ctx: Ctx, private val botUsername: () -> String? = {
     private fun recent(sql: Sql, scope: Scope, from: Instant): List<ReferredUser> = sql.query(
         """SELECT u.email, u.created_at, l.name, $CHANNEL AS channel,
                   (SELECT count(*) FROM subscriptions s WHERE s.user_id=u.id AND s.source NOT IN ('referral','test'))::int AS purchases,
-                  (SELECT max(s.expires_at) FROM subscriptions s WHERE s.user_id=u.id AND s.status='active') AS pro_until
+                  u.id
              FROM users u JOIN referral_links l ON l.id=u.referral_link_id
             WHERE u.created_at >= ? AND ${scope.where} ORDER BY u.created_at DESC LIMIT 50""",
         from, *scope.args.toTypedArray(),
     ).map { r ->
         val purchases = r.int("purchases")
-        val active = r.instantOrNull("pro_until")?.isAfter(ctx.now()) == true
+        val access = Entitlements(ctx).currentAccess(sql, r.str("id"))
+        val active = access.kind == AccessKind.PAID
         ReferredUser(
             who = mask(r.str("email")), linkName = r.str("name"), joinedAt = r.instant("created_at").toString(),
             channel = r.str("channel"), purchases = purchases,

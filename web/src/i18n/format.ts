@@ -37,10 +37,11 @@ const MONTHS: Record<Lang, string[]> = {
   de: ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
 };
 
-/** "5 марта 2026", "5. März 2026", "5 Mar 2026" from an ISO date or date-time (its date part). */
+/** "5 марта 2026", "5. März 2026", "5 Mar 2026". Date-only values stay as that calendar day; date-times use the local day. */
 export function formatDate(lang: Lang, iso: string | null | undefined): string {
   if (!iso) return "";
-  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const day = iso.length <= 10 ? iso.slice(0, 10) : localDay(iso);
+  const [y, m, d] = day.split("-").map(Number);
   return lang === "de" ? `${d}. ${MONTHS.de[m - 1]} ${y}` : `${d} ${MONTHS[lang][m - 1]} ${y}`;
 }
 
