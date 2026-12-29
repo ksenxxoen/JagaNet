@@ -105,6 +105,7 @@ function BroadcastDetail({ id }: { id: string }) {
   const [status, setStatus] = useState("");
   const q = useQuery({
     ...broadcastQuery(id, status),
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === id ? prev : undefined),
     refetchInterval: (query) => (query.state.data?.broadcast.status === "sending" ? 2000 : false),
   });
   const b = q.data?.broadcast;
@@ -144,10 +145,12 @@ function BroadcastDetail({ id }: { id: string }) {
             </div>
             <h3 className="mb-3 mt-5 text-sm font-semibold">{t("Recipient results")}</h3>
             <DataTable
+              label={t("Recipient results")}
               columns={[
                 {
                   key: "user",
                   header: t("User"),
+                  sort: (r) => recipientUserSort(r),
                   cell: (r) => (
                     <>
                       <UserLink id={r.userId}>
@@ -161,8 +164,8 @@ function BroadcastDetail({ id }: { id: string }) {
                     </>
                   ),
                 },
-                { key: "status", header: t("Status"), cell: (r) => statusText(r.status, t) },
-                { key: "code", header: t("Error code"), cell: (r) => r.telegramErrorCode ?? "" },
+                { key: "status", header: t("Status"), sort: (r) => statusText(r.status, t), cell: (r) => statusText(r.status, t) },
+                { key: "code", header: t("Error code"), sort: (r) => r.telegramErrorCode, cell: (r) => r.telegramErrorCode ?? "" },
               ]}
               rows={q.data?.recipients ?? []}
               rowKey={(r) => r.userId}
@@ -447,6 +450,13 @@ function buttonText(button: string, t: (k: string) => string) {
   if (button === "invite") return t("Invite a friend");
   if (button === "menu") return t("Main menu (all menu)");
   return t("No button");
+}
+
+/** Displayed name/email, then Telegram username. */
+function recipientUserSort(r: { email: string; telegramUsername?: string | null }) {
+  const name = who(r.email).toLowerCase();
+  const username = (r.telegramUsername ?? "").toLowerCase();
+  return `${name}\t${username}`;
 }
 
 function statusText(status: string, t: (k: string) => string) {
