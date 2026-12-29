@@ -1,0 +1,37 @@
+.broadcast-editor .ProseMirror {
+  min-height: 160px;
+  outline: none;
+}
+.broadcast-editor .ProseMirror p {
+  margin: 0 0 0.4em;
+}
+.broadcast-editor .ProseMirror blockquote,
+.tg-preview blockquote.tg-quote {
+  margin: 0.4em 0;
+  padding: 0.15em 0 0.15em 0.7em;
+  border-left: 3px solid #6ab3f3;
+}
+.broadcast-editor .ProseMirror pre,
+.tg-preview pre {
+  margin: 0.4em 0;
+  padding: 0.5em 0.7em;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+.broadcast-editor .ProseMirror code,
+.tg-preview code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.broadcast-editor .ProseMirror tg-spoiler,
+.tg-preview tg-spoiler {
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.tg-preview tg-spoiler {
+  filter: blur(5px);
+}
+.tg-preview a {
+  color: #6ab3f3;
+}

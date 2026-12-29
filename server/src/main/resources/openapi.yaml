@@ -3152,8 +3152,18 @@ components:
           items: {type: string}
         photoBase64: {type: [string, 'null']}
         photoMime: {type: [string, 'null']}
+        urlButtons:
+          type: [array, 'null']
+          items: {$ref: '#/components/schemas/BroadcastUrlButton'}
       required: [messageHtml, audience]
       x-kotlin: dev.jaganet.api.BroadcastReq
+    BroadcastUrlButton:
+      type: object
+      properties:
+        text: {type: string}
+        url: {type: string}
+      required: [text, url]
+      x-kotlin: dev.jaganet.api.BroadcastUrlButton
     BroadcastRow:
       type: object
       properties:
@@ -3174,7 +3184,10 @@ components:
         blocked: {type: integer, format: int32}
         otherErrors: {type: integer, format: int32}
         preview: {type: string}
-      required: [id, createdAt, authorEmail, source, audience, selectedCount, button, status, total, delivered, blocked, otherErrors]
+        urlButtons:
+          type: array
+          items: {$ref: '#/components/schemas/BroadcastUrlButton'}
+      required: [id, createdAt, authorEmail, source, audience, selectedCount, button, status, total, delivered, blocked, otherErrors, urlButtons]
       x-kotlin: dev.jaganet.api.BroadcastRow
     BillingSource: {type: string, enum: [apple, google, referral, dev, web, telegram, app, test], x-kotlin: dev.jaganet.api.BillingSource}
     BlocklistHit:

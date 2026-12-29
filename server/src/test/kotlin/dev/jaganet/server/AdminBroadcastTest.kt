@@ -101,6 +101,29 @@ class AdminBroadcastTest {
             setBody("""{"messageHtml":"","audience":"all","button":"none"}""")
         }
         assertEquals(HttpStatusCode.BadRequest, again.status)
+
+        assertEquals(
+            HttpStatusCode.BadRequest,
+            b.client.post("/v1/admin/broadcasts") {
+                header("Authorization", "Bearer ${owner.session.token}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"messageHtml":"Hi","audience":"all","button":"none","urlButtons":[{"text":"Open","url":"http://example.com"}]}""")
+            }.status,
+        )
+
+        val formatted = json.decodeFromString<BroadcastRow>(
+            b.client.post("/v1/admin/broadcasts") {
+                header("Authorization", "Bearer ${owner.session.token}")
+                contentType(ContentType.Application.Json)
+                setBody(
+                    """{"messageHtml":"<b>Hi</b> <blockquote expandable>Q</blockquote> <tg-spoiler>S</tg-spoiler>","audience":"all","button":"none","urlButtons":[{"text":"Open","url":"https://example.com"}]}""",
+                )
+            }.bodyAsText(),
+        )
+        assertEquals("done", formatted.status)
+        assertEquals(1, formatted.urlButtons.size)
+        assertTrue(tg.sent.any { it.second["text"]?.jsonPrimitive?.content?.contains("<blockquote expandable>") == true })
+        assertTrue(tg.sent.any { it.second["reply_markup"] != null })
     }
 
     @Test fun `selected users and a test send stay on the owner chat`() = harness {

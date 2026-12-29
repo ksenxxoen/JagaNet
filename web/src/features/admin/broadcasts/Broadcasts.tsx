@@ -4,7 +4,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { keys } from "@/api/keys";
 import { post } from "@/api/typed";
 import { DataTable } from "@/components/admin/DataTable";
@@ -15,7 +15,9 @@ import { dateTime, useI18n } from "@/i18n";
 import { who } from "@/lib/funnel";
 import { UserLink } from "../common";
 import { broadcastQuery, broadcastsQuery, usersQuery } from "../queries";
-import { renderTelegramHtml, toTelegramHtml, visibleLength } from "./html";
+import { BroadcastEditor } from "./Editor";
+import { ImageDrop, type PickedImage } from "./ImageDrop";
+import { isHttpsUrl, renderTelegramHtml, visibleLength } from "./html";
 
 const AUDIENCES = [
   { id: "all", label: "All bot users" },
@@ -36,6 +38,8 @@ const BUTTONS = [
 type Audience = (typeof AUDIENCES)[number]["id"];
 type ButtonId = (typeof BUTTONS)[number]["id"];
 type Picked = { id: string; email: string; telegramUsername?: string | null; telegramId?: number | null };
+type UrlButton = { text: string; url: string };
+const DRAFT_KEY = "broadcast-composer-draft";
 
 export default function Broadcasts() {
   const { id } = useSearch({ strict: false }) as { id?: string };
@@ -169,7 +173,12 @@ function BroadcastDetail({ id }: { id: string }) {
               empty={t("Nobody found")}
             />
           </Card>
-          <TelegramPreview html={q.data?.messageHtml || b.preview || ""} button={b.button} photo={q.data?.hasPhoto} />
+          <TelegramPreview
+            html={q.data?.messageHtml || b.preview || ""}
+            button={b.button}
+            photo={q.data?.hasPhoto}
+            urlButtons={b.urlButtons}
+          />
         </div>
       ) : null}
     </>
@@ -178,22 +187,25 @@ function BroadcastDetail({ id }: { id: string }) {
 
 function Composer({ onSent }: { onSent: () => void }) {
   const { t } = useI18n();
-  const editor = useRef<HTMLDivElement>(null);
-  const [html, setHtml] = useState("");
-  const [audience, setAudience] = useState<Audience>("all");
-  const [button, setButton] = useState<ButtonId>("none");
+  const saved = readDraft();
+  const [html, setHtml] = useState(saved.html);
+  const [audience, setAudience] = useState<Audience>(saved.audience);
+  const [button, setButton] = useState<ButtonId>(saved.button);
   const [picked, setPicked] = useState<Picked[]>([]);
   const [q, setQ] = useState("");
-  const [photo, setPhoto] = useState<{ base64: string; mime: string; url: string } | null>(null);
+  const [photo, setPhoto] = useState<PickedImage | null>(null);
+  const [urlButtons, setUrlButtons] = useState<UrlButton[]>(saved.urlButtons);
+  const [customText, setCustomText] = useState("");
+  const [customUrl, setCustomUrl] = useState("https://");
   const [match, setMatch] = useState<number | null>(null);
   const { confirm, dialog } = useConfirm();
   const search = useQuery({ ...usersQuery(q, 1), enabled: audience === "selected" && q.trim().length > 0 });
   const limit = photo ? 1024 : 4096;
   const count = visibleLength(html);
 
-  const sync = () => {
-    if (editor.current) setHtml(toTelegramHtml(editor.current));
-  };
+  useEffect(() => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ html, audience, button, urlButtons }));
+  }, [html, audience, button, urlButtons]);
 
   useEffect(() => {
     const body = { audience, userIds: audience === "selected" ? picked.map((p) => p.id) : undefined };
@@ -212,6 +224,7 @@ function Composer({ onSent }: { onSent: () => void }) {
     userIds: audience === "selected" ? picked.map((p) => p.id) : undefined,
     photoBase64: photo?.base64,
     photoMime: photo?.mime,
+    urlButtons: urlButtons.length ? urlButtons : undefined,
   });
 
   const test = useApiMutation({
@@ -222,100 +235,20 @@ function Composer({ onSent }: { onSent: () => void }) {
     mutationFn: () => post("/admin/broadcasts", { body: payload() }),
     success: t("Broadcast started"),
     invalidate: [keys.admin.broadcasts()],
-    onSuccess: onSent,
+    onSuccess: () => {
+      localStorage.removeItem(DRAFT_KEY);
+      onSent();
+    },
   });
-
-  const wrap = (tag: string) => {
-    editor.current?.focus();
-    document.execCommand(tag);
-    sync();
-  };
-  const addLink = () => {
-    const href = window.prompt(t("Link"));
-    if (!href) return;
-    editor.current?.focus();
-    document.execCommand("createLink", false, href);
-    sync();
-  };
-  const spoiler = () => {
-    editor.current?.focus();
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
-    const span = document.createElement("span");
-    span.className = "tg-spoiler";
-    span.append(sel.getRangeAt(0).extractContents());
-    sel.getRangeAt(0).insertNode(span);
-    sync();
-  };
 
   return (
     <>
       {dialog}
       <div className="mb-6 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(250px,300px)]">
         <Card className="p-4 sm:p-5">
-          <div className="mb-3 flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => wrap("bold")}>
-              {t("Bold")}
-            </Button>
-            <Button variant="secondary" onClick={() => wrap("italic")}>
-              {t("Italic")}
-            </Button>
-            <Button variant="secondary" onClick={() => wrap("underline")}>
-              {t("Underline")}
-            </Button>
-            <Button variant="secondary" onClick={() => wrap("strikeThrough")}>
-              {t("Strikethrough")}
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                editor.current?.focus();
-                document.execCommand("fontName", false, "monospace");
-                sync();
-              }}
-            >
-              {t("Code")}
-            </Button>
-            <Button variant="secondary" onClick={addLink}>
-              {t("Link")}
-            </Button>
-            <Button variant="secondary" onClick={spoiler}>
-              {t("Spoiler")}
-            </Button>
-          </div>
-          <div
-            ref={editor}
-            role="textbox"
-            aria-label={t("Message text")}
-            contentEditable
-            className="mb-2 min-h-[140px] w-full rounded-ctl border border-line-strong bg-surface px-3 py-2.5 text-[15px] leading-[22px] text-ink-heading"
-            onInput={sync}
-          />
+          <BroadcastEditor value={html} onChange={setHtml} placeholder={t("Message text")} />
           <p className="mb-4 mt-0 text-xs text-muted">{t("{n} / {max}", { n: count, max: limit })}</p>
-          <label className="mb-4 block text-sm">
-            {t("Attach a picture")}
-            <Input
-              className="mt-1.5"
-              type="file"
-              accept="image/*"
-              aria-label={t("Attach a picture")}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = () => {
-                  const url = String(reader.result ?? "");
-                  setPhoto({ base64: url, mime: file.type || "image/jpeg", url });
-                };
-                reader.readAsDataURL(file);
-              }}
-            />
-          </label>
-          {photo ? (
-            <Button variant="secondary" className="mb-4" onClick={() => setPhoto(null)}>
-              {t("Remove picture")}
-            </Button>
-          ) : null}
+          <ImageDrop value={photo} onChange={setPhoto} />
           <label className="mb-3 block">
             <span className="mb-1.5 block text-xs text-muted">{t("Button under the message")}</span>
             <Select aria-label={t("Button under the message")} value={button} onChange={(e) => setButton(e.target.value as ButtonId)}>
@@ -326,6 +259,36 @@ function Composer({ onSent }: { onSent: () => void }) {
               ))}
             </Select>
           </label>
+          <div className="mb-3">
+            <span className="mb-1.5 block text-xs text-muted">{t("Custom link button")}</span>
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+              <Input aria-label={t("Button text")} value={customText} onChange={(e) => setCustomText(e.target.value)} />
+              <Input aria-label={t("Link URL")} value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} />
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (!customText.trim() || !isHttpsUrl(customUrl)) return;
+                  setUrlButtons((prev) => [...prev, { text: customText.trim(), url: customUrl.trim() }]);
+                  setCustomText("");
+                  setCustomUrl("https://");
+                }}
+              >
+                {t("Add button")}
+              </Button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {urlButtons.map((b, i) => (
+                <button
+                  key={`${b.url}-${i}`}
+                  type="button"
+                  className="rounded-full border border-line bg-subtle px-2.5 py-1 text-xs"
+                  onClick={() => setUrlButtons((prev) => prev.filter((_, idx) => idx !== i))}
+                >
+                  {b.text} ×
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="mb-3 block">
             <span className="mb-1.5 block text-xs text-muted">{t("Recipients")}</span>
             <Select aria-label={t("Recipients")} value={audience} onChange={(e) => setAudience(e.target.value as Audience)}>
@@ -393,19 +356,31 @@ function Composer({ onSent }: { onSent: () => void }) {
             </Button>
           </div>
         </Card>
-        <TelegramPreview html={html} button={button} photo={!!photo} photoUrl={photo?.url} />
+        <TelegramPreview html={html} button={button} photo={!!photo} photoUrl={photo?.url} urlButtons={urlButtons} />
       </div>
     </>
   );
 }
 
-function TelegramPreview({ html, button, photo, photoUrl }: { html: string; button: string; photo?: boolean; photoUrl?: string }) {
+function TelegramPreview({
+  html,
+  button,
+  photo,
+  photoUrl,
+  urlButtons = [],
+}: {
+  html: string;
+  button: string;
+  photo?: boolean;
+  photoUrl?: string;
+  urlButtons?: { text: string; url: string }[];
+}) {
   const { t } = useI18n();
   const rendered = useMemo(() => renderTelegramHtml(html || " "), [html]);
   return (
     <Card className="p-4">
       <h3 className="mb-3 mt-0 text-sm font-semibold">{t("How the user will see it")}</h3>
-      <div className="rounded-panel bg-[#0e1621] p-3">
+      <div className="tg-preview rounded-panel bg-[#0e1621] p-3">
         <div className="mb-2 flex items-center gap-2">
           <span className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-sm font-bold text-white">B</span>
           <span>
@@ -421,18 +396,35 @@ function TelegramPreview({ html, button, photo, photoUrl }: { html: string; butt
           ) : null}
           <p className="m-0 whitespace-pre-wrap" dangerouslySetInnerHTML={{ __html: rendered }} />
         </div>
-        {button !== "none" && button !== "pay" && button !== "connect" ? (
-          <div className="mt-2 rounded-ctl bg-[#2b5278] px-3 py-2 text-center text-sm font-semibold text-[#6ab3f3]">
-            {buttonText(button, t)}
-          </div>
-        ) : button === "pay" || button === "connect" ? (
+        {button !== "none" ? (
           <div className="mt-2 rounded-ctl bg-[#2b5278] px-3 py-2 text-center text-sm font-semibold text-[#6ab3f3]">
             {buttonText(button, t)}
           </div>
         ) : null}
+        {urlButtons.map((b) => (
+          <div key={b.url + b.text} className="mt-2 rounded-ctl bg-[#2b5278] px-3 py-2 text-center text-sm font-semibold text-[#6ab3f3]">
+            {b.text}
+          </div>
+        ))}
       </div>
     </Card>
   );
+}
+
+function readDraft(): { html: string; audience: Audience; button: ButtonId; urlButtons: UrlButton[] } {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return { html: "", audience: "all", button: "none", urlButtons: [] };
+    const parsed = JSON.parse(raw) as { html?: string; audience?: Audience; button?: ButtonId; urlButtons?: UrlButton[] };
+    return {
+      html: parsed.html ?? "",
+      audience: parsed.audience ?? "all",
+      button: parsed.button ?? "none",
+      urlButtons: parsed.urlButtons ?? [],
+    };
+  } catch {
+    return { html: "", audience: "all", button: "none", urlButtons: [] };
+  }
 }
 
 function audienceText(audience: string, selected: number, t: (k: string, a?: Record<string, unknown>) => string) {

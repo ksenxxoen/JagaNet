@@ -2786,6 +2786,11 @@ export interface components {
             userIds?: string[] | null;
             photoBase64?: string | null;
             photoMime?: string | null;
+            urlButtons?: components["schemas"]["BroadcastUrlButton"][] | null;
+        };
+        BroadcastUrlButton: {
+            text: string;
+            url: string;
         };
         BroadcastRow: {
             id: string;
@@ -2811,6 +2816,7 @@ export interface components {
             /** Format: int32 */
             otherErrors: number;
             preview?: string;
+            urlButtons: components["schemas"]["BroadcastUrlButton"][];
         };
         /** @enum {string} */
         BillingSource: "apple" | "google" | "referral" | "dev" | "web" | "telegram" | "app" | "test";
