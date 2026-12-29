@@ -38,11 +38,13 @@ function PlanCard({ me, vless }: { me: Schema<"MeRes">; vless: boolean }) {
     <Panel className="grid gap-1">
       <div className="flex items-center justify-between gap-3">
         <StatusBadge tone={st === "active" ? "ok" : st === "ended" ? "warn" : undefined}>
-          {{ active: t("Active"), free: t("Your plan"), ended: t("Free period over") }[st]}
+          {{ active: t("Active"), free: e.expiresAt ? t("Free period") : t("Your plan"), ended: t("Free period over") }[st]}
         </StatusBadge>
         {e.monthlyDataLimitBytes != null ? <span className="text-[13px] text-muted">{dataText(e.monthlyDataLimitBytes)}</span> : null}
       </div>
-      <div className="mt-2 text-2xl font-extrabold text-ink-heading">{st === "active" ? e.tariffName || "Pro" : t("Free plan")}</div>
+      <div className="mt-2 text-2xl font-extrabold text-ink-heading">
+        {st === "active" ? e.tariffName || "Pro" : e.expiresAt && st === "free" ? t("Free period") : t("Free plan")}
+      </div>
       <div className="text-muted">{line}</div>
       <Meter className="mt-3" label={t("Devices")} used={me.usage.devicesUsed} limit={e.deviceLimit} />
       {vless ? (

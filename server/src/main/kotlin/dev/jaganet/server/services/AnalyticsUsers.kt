@@ -30,7 +30,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /** Users analytics for the owner: commercial and technical lists, one user's card, and lightweight tracking. */
-class AnalyticsUsers(private val ctx: Ctx) {
+class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entitlements(ctx)) {
     private val onlineWindow: Duration = Duration.ofMinutes(3)
 
     suspend fun trackSubscriptionFetch(userId: String, userAgent: String?) = ctx.db.run { sql ->
@@ -178,7 +178,7 @@ class AnalyticsUsers(private val ctx: Ctx) {
     private fun loadRows(sql: Sql, since: Instant, now: Instant, node: String?, userId: String? = null): List<Loaded> {
         val users = sql.query(
             """SELECT u.id, u.email, u.note, u.tg_username, u.tg_first_name, u.tg_last_name, u.created_at,
-                      u.referred_by, u.telegram_id, u.tg_blocked_at, u.last_bot_active_at, u.tg_start_ref, u.tg_welcomed_at
+                      u.free_period_started_at, u.referred_by, u.telegram_id, u.tg_blocked_at, u.last_bot_active_at, u.tg_start_ref, u.tg_welcomed_at
                FROM users u
                WHERE (?::uuid IS NOT NULL OR u.role <> 'owner') AND (?::uuid IS NULL OR u.id = ?::uuid)
                ORDER BY u.created_at DESC""",
@@ -186,16 +186,11 @@ class AnalyticsUsers(private val ctx: Ctx) {
         )
         if (users.isEmpty()) return emptyList()
         val ids = users.map { it.str("id") }
-        val subs = sql.query(
-            """SELECT DISTINCT ON (user_id) user_id, tariff_name, source, status, expires_at, started_at
-               FROM subscriptions WHERE user_id::text = ANY (string_to_array(?, ','))
-               ORDER BY user_id, (status = 'active' AND expires_at > now()) DESC, expires_at DESC""",
+        val firstSub = sql.query(
+            """SELECT user_id, min(started_at) AS t FROM subscriptions
+               WHERE user_id::text = ANY (string_to_array(?, ',')) GROUP BY user_id""",
             idList(ids),
-        ).associateBy { it.str("user_id") }
-        val hadSub = sql.query(
-            "SELECT DISTINCT user_id FROM subscriptions WHERE user_id::text = ANY (string_to_array(?, ','))",
-            idList(ids),
-        ).map { it.str("user_id") }.toSet()
+        ).associate { it.str("user_id") to it.instant("t") }
         val orders = sql.query(
             """SELECT user_id,
                       coalesce(sum(amount_minor) FILTER (WHERE status='paid'),0) AS ltv,
@@ -211,7 +206,7 @@ class AnalyticsUsers(private val ctx: Ctx) {
             """SELECT d.user_id,
                       coalesce(sum(s.rx_bytes),0) AS down, coalesce(sum(s.tx_bytes),0) AS up,
                       coalesce(sum(s.torrent_rx_bytes),0) AS tdown, coalesce(sum(s.torrent_tx_bytes),0) AS tup,
-                      count(DISTINCT s.device_id)::int AS active_devices,
+                      count(DISTINCT s.device_id) FILTER (WHERE d.kind = 'device' AND d.service IS NULL)::int AS active_devices,
                       count(DISTINCT date_trunc('day', s.bucket AT TIME ZONE 'UTC'))::int AS active_days,
                       max(s.bucket) AS last_traffic
                FROM traffic_samples s JOIN devices d ON d.id = s.device_id
@@ -228,11 +223,12 @@ class AnalyticsUsers(private val ctx: Ctx) {
             idList(ids),
         ).associateBy { it.str("user_id") }
         val devices = sql.query(
-            """SELECT d.user_id, count(*) FILTER (WHERE d.removed_at IS NULL)::int AS devices,
-                      max(t.last_seen_at) AS last_seen,
-                      string_agg(DISTINCT t.server_id, '|') AS server_ids,
-                      string_agg(DISTINCT v.name, '|') AS server_names,
-                      string_agg(DISTINCT t.protocol, '|') AS protocols
+            """SELECT d.user_id,
+                      count(*) FILTER (WHERE d.removed_at IS NULL AND d.service IS NULL AND d.kind = 'device')::int AS devices,
+                      max(t.last_seen_at) FILTER (WHERE d.removed_at IS NULL AND d.service IS NULL) AS last_seen,
+                      string_agg(DISTINCT t.server_id, '|') FILTER (WHERE d.removed_at IS NULL AND d.service IS NULL) AS server_ids,
+                      string_agg(DISTINCT v.name, '|') FILTER (WHERE d.removed_at IS NULL AND d.service IS NULL) AS server_names,
+                      string_agg(DISTINCT t.protocol, '|') FILTER (WHERE d.removed_at IS NULL AND d.service IS NULL) AS protocols
                FROM devices d
                LEFT JOIN tunnels t ON t.device_id = d.id
                LEFT JOIN servers v ON v.id = t.server_id
@@ -289,10 +285,6 @@ class AnalyticsUsers(private val ctx: Ctx) {
                ORDER BY user_id, received_at DESC""",
             idList(ids),
         ).associateBy { it.str("user_id") }
-        val keys = sql.query(
-            "SELECT user_id FROM vless_keys WHERE user_id::text = ANY (string_to_array(?, ','))",
-            idList(ids),
-        ).map { it.str("user_id") }.toSet()
         val exits = sql.query(
             """SELECT k.user_id, v.name FROM user_exit_assignments a
                JOIN vless_keys k ON k.uuid = a.user_uuid
@@ -304,7 +296,7 @@ class AnalyticsUsers(private val ctx: Ctx) {
         val periodDays = periodDays(since, now)
         return users.map { u ->
             val id = u.str("id")
-            val sub = subs[id]
+            val access = ent.currentAccess(sql, id)
             val ord = orders[id]
             val tr = traffic[id]
             val trAll = trafficAll[id]
@@ -314,15 +306,14 @@ class AnalyticsUsers(private val ctx: Ctx) {
             val paidOrders = ord?.int("paid_orders") ?: 0
             val ltv = ord?.long("ltv") ?: 0
             val renewals = (paidOrders - 1).coerceAtLeast(0)
-            val expires = sub?.instantOrNull("expires_at")
-            val sourceSub = sub?.strOrNull("source")
-            val status = AnalyticsUsersRules.subStatus(now, expires, sourceSub, paidOrders, id in hadSub)
+            val expires = access.accessUntil
+            val status = AnalyticsUsersRules.subStatusOf(access, now, paidOrders)
             val lastSeen = dev?.instantOrNull("last_seen")
             val lastTraffic = tr?.instantOrNull("last_traffic")
             val split = split(tr)
             val splitAll = split(trAll)
             val torrentPct = torrentShare(split)
-            val paidActive = status in setOf("active", "expiring_soon") && paidOrders > 0
+            val paidActive = access.kind == AccessKind.PAID && paidOrders > 0
             val created = u.instant("created_at")
             val firstPaid = ord?.instantOrNull("first_paid")
             val segs = AnalyticsUsersRules.segments(
@@ -338,11 +329,13 @@ class AnalyticsUsers(private val ctx: Ctx) {
                 ),
             )
             val acq = acquisition(u, ref)
+            val botAt = u.instantOrNull("last_bot_active_at")
+            val gotSub = firstSub[id] != null || access.kind != AccessKind.NONE || access.periodStart != null
             val commercial = AnalyticsUserCommercial(
                 subStatus = status,
-                planName = sub?.strOrNull("tariff_name"),
+                planName = access.planName,
                 expiresAt = expires?.toString(),
-                daysLeft = expires?.takeIf { it > now }?.let { ChronoUnit.DAYS.between(now, it).toInt() },
+                daysLeft = access.daysLeft?.takeIf { expires != null && expires > now },
                 daysSinceExpiry = expires?.takeIf { it <= now }?.let { ChronoUnit.DAYS.between(it, now).toInt() },
                 ltvMinor = ltv,
                 paidOrders = paidOrders,
@@ -361,13 +354,13 @@ class AnalyticsUsers(private val ctx: Ctx) {
                 bonusDays = ref?.int("bonus") ?: 0,
                 funnelStage = AnalyticsUsersRules.funnelStage(
                     telegramLinked = u["telegram_id"] != null,
-                    botActive = u.instantOrNull("last_bot_active_at") != null || u.instantOrNull("tg_welcomed_at") != null,
-                    hasKey = id in keys,
+                    botActive = botAt != null,
+                    hasSubscription = gotSub,
                     connected = lastSeen != null || lastTraffic != null,
                     paid = paidOrders > 0,
                     renewed = renewals > 0,
                 ),
-                lastBotActiveAt = (u.instantOrNull("last_bot_active_at") ?: u.instantOrNull("tg_welcomed_at"))?.toString(),
+                lastBotActiveAt = botAt?.toString(),
                 botBlocked = u["tg_blocked_at"] != null,
                 segments = segs,
             )
@@ -396,11 +389,7 @@ class AnalyticsUsers(private val ctx: Ctx) {
                 protocol = dev?.strOrNull("protocols")?.split('|')?.firstOrNull(),
             )
             val name = u.strOrNull("note")?.takeIf { it.isNotBlank() } ?: u.str("email")
-            val plan = when {
-                paidActive || status == "expiring_soon" && paidOrders > 0 -> "pro"
-                sourceSub == "test" -> "test"
-                else -> "free"
-            }
+            val plan = access.analyticsPlan()
             Loaded(
                 user = AnalyticsUser(
                     id = id, name = name, email = u.str("email"), plan = plan,
@@ -560,9 +549,11 @@ class AnalyticsUsers(private val ctx: Ctx) {
     }
 
     private fun funnel(sql: Sql, id: String, row: Loaded): List<AnalyticsFunnelStep> {
-        val u = sql.one("SELECT created_at, telegram_id, tg_welcomed_at, last_bot_active_at FROM users WHERE id=?::uuid", id)!!
-        val keyAt = sql.one("SELECT created_at FROM vless_keys WHERE user_id=?::uuid", id)?.instantOrNull("created_at")
-            ?: sql.one("SELECT min(created_at) AS t FROM devices WHERE user_id=?::uuid", id)?.instantOrNull("t")
+        val u = sql.one("SELECT created_at, free_period_started_at, last_bot_active_at FROM users WHERE id=?::uuid", id)!!
+        val registered = u.instant("created_at")
+        val firstSub = sql.one("SELECT min(started_at) AS t FROM subscriptions WHERE user_id=?::uuid", id)?.instantOrNull("t")
+        val freeStart = u.instantOrNull("free_period_started_at") ?: registered
+        val subAt = listOfNotNull(firstSub, freeStart.takeIf { ctx.live.plans.freeDays > 0 || firstSub == null }).minOrNull()
         val connAt = sql.one(
             """SELECT min(x.t) AS t FROM (
                  SELECT min(s.bucket) AS t FROM traffic_samples s JOIN devices d ON d.id = s.device_id WHERE d.user_id=?::uuid
@@ -578,16 +569,21 @@ class AnalyticsUsers(private val ctx: Ctx) {
             "SELECT paid_at FROM orders WHERE user_id=?::uuid AND status='paid' ORDER BY paid_at OFFSET 1 LIMIT 1",
             id,
         )?.instantOrNull("paid_at")
-        val botAt = u.instantOrNull("last_bot_active_at") ?: u.instantOrNull("tg_welcomed_at")
+        val botAt = u.instantOrNull("last_bot_active_at")
+        fun step(key: String, at: Instant?, done: Boolean) =
+            AnalyticsFunnelStep(key, at?.let { notBefore(it, registered) }?.toString(), done && at != null)
         return listOf(
-            AnalyticsFunnelStep("registered", u.instant("created_at").toString(), true),
-            AnalyticsFunnelStep("bot", botAt?.toString(), u["telegram_id"] != null || botAt != null),
-            AnalyticsFunnelStep("key", keyAt?.toString(), keyAt != null),
-            AnalyticsFunnelStep("connected", connAt?.toString(), connAt != null),
-            AnalyticsFunnelStep("paid", firstPay, firstPay != null),
-            AnalyticsFunnelStep("renewed", renewAt?.toString(), renewAt != null),
+            AnalyticsFunnelStep("registered", registered.toString(), true),
+            step("bot", botAt, botAt != null),
+            step("subscription", subAt, subAt != null),
+            step("connected", connAt, connAt != null),
+            step("paid", firstPay?.let { Instant.parse(it) }, firstPay != null),
+            step("renewed", renewAt, renewAt != null),
         )
     }
+
+    /** A later step never shows a time before registration. */
+    private fun notBefore(at: Instant, registered: Instant) = if (at < registered) registered else at
 
     private fun communications(sql: Sql, id: String): List<AnalyticsCommRow> {
         val auto = sql.query(

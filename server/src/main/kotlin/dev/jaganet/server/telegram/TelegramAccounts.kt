@@ -85,12 +85,12 @@ class TelegramAccounts(private val ctx: Ctx, private val auth: AuthService, priv
         val code = ref?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
         val referrer = Referrals.resolve(sql, code)
         val r = sql.one(
-            """INSERT INTO users (email, referral_code, referred_by, referral_link_id, telegram_id, tg_username, tg_first_name, tg_last_name, tg_start_ref, created_at)
-               VALUES (?,?,?::uuid,?::uuid,?,?,?,?,?,?)
+            """INSERT INTO users (email, referral_code, referred_by, referral_link_id, telegram_id, tg_username, tg_first_name, tg_last_name, tg_start_ref, created_at, free_period_started_at)
+               VALUES (?,?,?::uuid,?::uuid,?,?,?,?,?,?,?)
                ON CONFLICT (email) DO UPDATE SET telegram_id=EXCLUDED.telegram_id, tg_username=EXCLUDED.tg_username,
                  tg_first_name=EXCLUDED.tg_first_name, tg_last_name=EXCLUDED.tg_last_name
                RETURNING id, email, lang, (xmax = 0) AS inserted""",
-            email, Crypto.referralCode("tg@x"), referrer?.userId, referrer?.linkId, tg.id, tg.username, tg.firstName, tg.lastName, code?.uppercase(), ctx.now(),
+            email, Crypto.referralCode("tg@x"), referrer?.userId, referrer?.linkId, tg.id, tg.username, tg.firstName, tg.lastName, code?.uppercase(), ctx.now(), ctx.now(),
         )!!
         val created = r.bool("inserted")
         if (created) {

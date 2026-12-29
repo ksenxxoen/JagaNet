@@ -1,7 +1,6 @@
 package dev.jaganet.server.services
 
 import dev.jaganet.api.MoneyAmount
-import dev.jaganet.api.PlanId
 import dev.jaganet.api.Protocols
 import dev.jaganet.server.Ctx
 import dev.jaganet.server.badRequest
@@ -95,18 +94,11 @@ class Control(
         sql.one("SELECT max(expires_at) AS e FROM subscriptions WHERE user_id=?::uuid AND status='active' AND expires_at > ?", userId, now)?.instantOrNull("e")
 
     /**
-     * When the current access started: the start of the subscription running now, followed back
-     * through subscriptions that ran into it without a gap (renewals stack end to start).
+     * When the current access started: paid period start, or the free-period start while that
+     * period is running. Null when there is no access now.
      */
-    fun currentStart(sql: Sql, userId: String, now: Instant = ctx.now()): Instant? {
-        val subs = sql.query("SELECT started_at, expires_at FROM subscriptions WHERE user_id=?::uuid AND status='active' ORDER BY started_at", userId)
-            .map { it.instant("started_at") to it.instant("expires_at") }
-        var start = subs.filter { it.first <= now && it.second > now }.minOfOrNull { it.first } ?: return null
-        while (true) {
-            val earlier = subs.filter { it.first < start && it.second >= start }.minOfOrNull { it.first } ?: return start
-            start = earlier
-        }
-    }
+    fun currentStart(sql: Sql, userId: String, now: Instant = ctx.now()): Instant? =
+        ent.currentAccess(sql, userId).periodStart
 
     /* ---------------- search and the user card ---------------- */
 
@@ -226,20 +218,13 @@ class Control(
     private fun userRow(sql: Sql, id: String, matched: String?, threshold: Int, now: Instant): CtlUserRow? {
         val uname = usernameColumn(sql)
         val u = sql.one("SELECT u.*${if (uname != null) ", u.$uname AS tg_username" else ""} FROM users u WHERE u.id=?::uuid", id) ?: return null
-        val e = ent.entitlement(sql, id)
-        val owner = u.str("role") == "owner"
-        val access = accessUntil(sql, id, now)
-        val state = when {
-            owner -> "owner"
-            e.plan == PlanId.PRO -> "active"
-            e.freeEnded -> "free_ended"
-            sql.one("SELECT 1 AS one FROM subscriptions WHERE user_id=?::uuid", id) != null -> "expired"
-            else -> "free"
-        }
+        val access = ent.currentAccess(sql, id)
+        val owner = access.owner
+        val state = access.adminState()
         val dev = sql.one(
-            """SELECT count(*)::int AS n,
+            """SELECT count(*) FILTER (WHERE d.kind = 'device')::int AS n,
                       count(*) FILTER (WHERE t.last_seen_at > ?)::int AS online,
-                      count(*) FILTER (WHERE t.last_seen_at > ?)::int AS active24h
+                      count(*) FILTER (WHERE d.kind = 'device' AND t.last_seen_at > ?)::int AS active24h
                  FROM devices d LEFT JOIN tunnels t ON t.device_id = d.id WHERE d.user_id=?::uuid AND d.removed_at IS NULL AND d.service IS NULL""",
             now.minus(ONLINE), now.minus(DAY), id,
         )!!
@@ -247,12 +232,14 @@ class Control(
         return CtlUserRow(
             id = id, email = u.str("email"), telegramId = u.longOrNull("telegram_id"), telegramUsername = u.strOrNull("tg_username"),
             role = u.str("role"), createdAt = u.instant("created_at").toString(), state = state,
-            tariffName = if (e.plan == PlanId.PRO && !owner) e.tariffName ?: "Pro" else null,
-            accessUntil = if (owner) null else access?.toString() ?: e.expiresAt,
+            tariffName = if (access.kind == AccessKind.PAID && !owner) access.planName else null,
+            accessUntil = if (owner || access.kind == AccessKind.NONE) null else access.accessUntil?.toString(),
             paidUntil = paidUntil(sql, id, now)?.toString(),
             blocked = u["blocked_at"] != null, devices = dev.int("n"), online = dev.int("online") > 0,
             devicesActive24h = dev.int("active24h"),
             ips24h = ips, sharing = ips > threshold, note = u.strOrNull("note"), matched = matched,
+            startedAt = access.periodStart?.toString(),
+            daysLeft = access.daysLeft,
         )
     }
 
@@ -298,11 +285,11 @@ class Control(
             )?.let { CtlReferrer(it.str("id"), it.str("email"), it.strOrNull("link")?.takeUnless { _ -> it["main"] == true }) }
         }
         CtlUserCard(
-            user = row, lang = u.strOrNull("lang"), startedAt = currentStart(sql, id, now)?.toString(),
+            user = row, lang = u.strOrNull("lang"), startedAt = row.startedAt ?: currentStart(sql, id, now)?.toString(),
             deviceLimit = e.deviceLimit, monthlyBytes = e.monthlyDataLimitBytes, usageThisMonth = ent.monthlyUsageBytes(sql, id),
             blockedAt = u.instantOrNull("blocked_at")?.toString(), blockedReason = u.strOrNull("blocked_reason"),
             subscriptions = subs, payments = payments, devices = devices, ips24h = ips,
-            devicesActive24h = devices.count { d -> d.lastSeenAt?.let { Instant.parse(it) > now.minus(DAY) } == true },
+            devicesActive24h = devices.count { d -> d.kind != "vless" && d.lastSeenAt?.let { Instant.parse(it) > now.minus(DAY) } == true },
             sharingThreshold = threshold, ipLimitMode = cfg.ipLimitMode, ipLimitWindowSeconds = cfg.ipLimitWindowSeconds, referrer = ref,
             referrals = sql.one("SELECT count(*)::int AS n FROM users WHERE referred_by=?::uuid", id)!!.int("n"),
             audit = auditRows(sql, id, 100),
@@ -730,14 +717,22 @@ class Control(
                      FROM users""",
                 now.minus(DAY), now.minus(Duration.ofDays(7)),
             )!!
-            val active = sql.one(
-                """SELECT count(DISTINCT s.user_id)::int AS n FROM subscriptions s JOIN users u ON u.id = s.user_id
-                    WHERE u.role <> 'owner' AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?""",
-                now, now,
-            )!!.int("n")
+            val freeDays = ctx.live.plans.freeDays
+            val active = if (freeDays <= 0) {
+                sql.one("SELECT count(*)::int AS n FROM users WHERE role <> 'owner'")!!.int("n")
+            } else {
+                sql.one(
+                    """SELECT count(*)::int AS n FROM users u
+                        WHERE u.role <> 'owner' AND (
+                          EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?)
+                          OR COALESCE(u.free_period_started_at, u.created_at) + (? * interval '1 day') > ?
+                        )""",
+                    now, now, freeDays, now,
+                )!!.int("n")
+            }
             val online = sql.one(
-                """SELECT count(*)::int AS devices, count(DISTINCT d.user_id)::int AS users FROM tunnels t JOIN devices d ON d.id = t.device_id
-                    JOIN users u ON u.id = d.user_id WHERE t.last_seen_at > ? AND u.blocked_at IS NULL""",
+                """SELECT count(*) FILTER (WHERE d.kind = 'device')::int AS devices, count(DISTINCT d.user_id)::int AS users FROM tunnels t JOIN devices d ON d.id = t.device_id
+                    JOIN users u ON u.id = d.user_id WHERE t.last_seen_at > ? AND u.blocked_at IS NULL AND d.removed_at IS NULL AND d.service IS NULL""",
                 now.minus(ONLINE),
             )!!
             val traffic = sql.query(

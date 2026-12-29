@@ -3586,6 +3586,8 @@ components:
         sharing: {type: boolean}
         note: {type: string}
         matched: {type: string}
+        startedAt: {type: string}
+        daysLeft: {type: integer, format: int32}
       required: [id, email, role, createdAt, state, blocked, devices, online, devicesActive24h, ips24h, ipsNow, sharing]
       x-kotlin: dev.jaganet.server.services.CtlUserRow
     CtlUsersRes:
@@ -3771,6 +3773,7 @@ components:
         monthlyDataLimitBytes: {type: integer, format: int64}
         speedLimitMbps: {type: integer, format: int32}
         freeEnded: {type: boolean}
+        paidUntil: {type: string}
       required: [plan, autoRenew, deviceLimit, freeEnded]
       x-kotlin: dev.jaganet.api.Entitlement
     ErrorBody:

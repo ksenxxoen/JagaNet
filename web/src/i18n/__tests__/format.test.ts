@@ -48,7 +48,8 @@ describe("money", () => {
 describe("date", () => {
   it("formats like the old site", () => {
     expect(formatDate("ru", "2026-03-05")).toBe("5 марта 2026");
-    expect(formatDate("de", "2026-03-05T10:00:00Z")).toBe("5. März 2026");
+    const local = new Date(2026, 2, 5, 10, 0);
+    expect(formatDate("de", local.toISOString())).toBe("5. März 2026");
     expect(formatDate("en", "2026-12-31")).toBe("31 Dec 2026");
     expect(formatDate("ru", null)).toBe("");
   });

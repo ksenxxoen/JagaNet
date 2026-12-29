@@ -305,7 +305,7 @@ class AutoMessages(
                    FROM users u
                    JOIN LATERAL (
                      SELECT id, expires_at FROM subscriptions
-                     WHERE user_id = u.id AND source NOT IN ('referral','test')
+                     WHERE user_id = u.id AND source NOT IN ('referral','test') AND status <> 'cancelled'
                      ORDER BY expires_at DESC LIMIT 1
                    ) s ON TRUE
                    WHERE $reachable AND s.expires_at <= ? AND NOT $anyActive"""
@@ -599,7 +599,7 @@ class AutoMessages(
     private fun trialEndSql(alias: String): String {
         val days = ctx.live.plans.freeDays
         return if (days <= 0) "NULL::timestamptz"
-        else "($alias.created_at + interval '$days days')"
+        else "(COALESCE($alias.free_period_started_at, $alias.created_at) + interval '$days days')"
     }
 
     private fun Row.toDraft() = Draft(

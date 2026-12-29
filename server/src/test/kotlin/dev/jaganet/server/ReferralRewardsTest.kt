@@ -173,7 +173,7 @@ class ReferralRewardsTest {
         val alex = signIn("alex@example.com")
         val sam = signIn("sam@example.com", referral = codeOf(alex))
         buy(sam.api)
-        // Alex buys a month afterwards: it stacks after the 14 reward days.
+        // Alex buys a month afterwards: paid time starts now; the 14 reward days run in parallel.
         buy(alex.api)
         val before = Instant.parse(alex.api.me().entitlement.expiresAt)
         assertEquals("FORBIDDEN", code { alex.api.adminReferralRewards() })
@@ -186,13 +186,13 @@ class ReferralRewardsTest {
 
         val id = a.rewards.single().id
         assertEquals("cancelled", owner.cancelReferralReward(id).status)
-        // The 14 days are gone and the month moved back by them.
-        assertEquals(before.minus(Duration.ofDays(14)), Instant.parse(alex.api.me().entitlement.expiresAt))
+        // The 14 reward days are gone; the paid month stays, because it started at purchase.
+        assertEquals(before, Instant.parse(alex.api.me().entitlement.expiresAt))
         assertEquals(0, alex.api.invite().daysEarned)
         assertEquals("cancelled", alex.api.invite().rewards.single().status)
         // Twice does nothing more; unknown ids are 404.
         owner.cancelReferralReward(id)
-        assertEquals(before.minus(Duration.ofDays(14)), Instant.parse(alex.api.me().entitlement.expiresAt))
+        assertEquals(before, Instant.parse(alex.api.me().entitlement.expiresAt))
         assertEquals("NOT_FOUND", code { owner.cancelReferralReward("nope") })
 
         // Rules from the admin panel apply at once.

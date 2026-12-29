@@ -43,6 +43,33 @@ export function pricedTariffs(list: Tariff[]): { rows: PricedTariff[]; best: num
 export const period = (x: Pick<Tariff, "durationUnit" | "durationValue">) =>
   x.durationUnit === "days" ? tp(x.durationValue, "{n} day|{n} days") : tp(x.durationValue, "{n} month|{n} months");
 
+/** End of a tariff that starts at [start], same rule as the server (UTC months). */
+export function tariffEnd(start: Date, x: Pick<Tariff, "durationUnit" | "durationValue">): Date {
+  if (x.durationUnit === "days") return new Date(start.getTime() + x.durationValue * 86_400_000);
+  const day = start.getUTCDate();
+  const end = new Date(
+    Date.UTC(
+      start.getUTCFullYear(),
+      start.getUTCMonth() + x.durationValue,
+      1,
+      start.getUTCHours(),
+      start.getUTCMinutes(),
+      start.getUTCSeconds(),
+      start.getUTCMilliseconds(),
+    ),
+  );
+  const last = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
+  end.setUTCDate(Math.min(day, last));
+  return end;
+}
+
+/** Start and end of the paid period a purchase would open: now, or after current paid time. */
+export function paidWindow(x: Pick<Tariff, "durationUnit" | "durationValue">, paidUntil?: string | null, now = new Date()) {
+  const paid = paidUntil ? new Date(paidUntil) : null;
+  const start = paid && paid.getTime() > now.getTime() ? paid : now;
+  return { start: start.toISOString(), end: tariffEnd(start, x).toISOString() };
+}
+
 /** "1 устройство", "До 5 устройств". */
 export const devicesLine = (n: number) => (n === 1 ? tp(n, "{n} device|{n} devices") : tp(n, "Up to {n} device|Up to {n} devices"));
 

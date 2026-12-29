@@ -113,7 +113,7 @@ class Seed(private val ctx: Ctx) {
             ago(Duration.ofDays(1)), ago(Duration.ofSeconds(30)),
             Jsonb("""{"at":${now.toEpochMilli()},"system":{"cpu":0.05,"memUsed":300000000,"memTotal":2000000000,"classes":"off"},"rxBps":9000000,"txBps":9500000}"""),
         )
-        sql.exec("INSERT INTO users (email, role, referral_code, created_at) VALUES ('owner@jaganet.dev','owner','OWNER-0000',?)", ago(Duration.ofDays(120)))
+        sql.exec("INSERT INTO users (email, role, referral_code, created_at, free_period_started_at) VALUES ('owner@jaganet.dev','owner','OWNER-0000',?,?)", ago(Duration.ofDays(120)), ago(Duration.ofDays(120)))
 
         val alex = user(sql, "alex@example.com")
         sub(sql, alex, "pro_monthly", ago(Duration.ofDays(55)), 30, status = "expired")
@@ -162,8 +162,8 @@ class Seed(private val ctx: Ctx) {
     }
 
     private fun user(sql: Sql, email: String, age: Duration = Duration.ofDays(60), referredBy: String? = null): String = sql.one(
-        "INSERT INTO users (email, role, referral_code, referred_by, created_at) VALUES (?,'user',?,?::uuid,?) RETURNING id",
-        email, Crypto.referralCode(email), referredBy, ago(age),
+        "INSERT INTO users (email, role, referral_code, referred_by, created_at, free_period_started_at) VALUES (?,'user',?,?::uuid,?,?) RETURNING id",
+        email, Crypto.referralCode(email), referredBy, ago(age), ago(age),
     )!!.str("id")
 
     private fun sub(sql: Sql, userId: String, product: String, start: Instant, days: Long, renewal: Boolean = false, status: String = "active", cancelled: Instant? = null) =

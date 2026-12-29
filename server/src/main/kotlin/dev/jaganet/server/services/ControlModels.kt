@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonObject
  * these, so they live with the server, not in the shared models of the apps.
  */
 
-/** One user in the search list. [state]: owner, active, free, free_ended, expired; [blocked] on top of it. */
+/** One user in the search list. [state]: owner, active, free (free period), free_ended, expired; [blocked] on top of it. */
 @Serializable
 data class CtlUserRow(
     val id: String,
@@ -42,6 +42,10 @@ data class CtlUserRow(
     val note: String? = null,
     /** What the search matched: email, telegram, uuid, token, ip, id, note. */
     val matched: String? = null,
+    /** Start of the current paid period or of the free period. */
+    val startedAt: String? = null,
+    /** Days of current access left; 0 when it has ended; null when there is no end. */
+    val daysLeft: Int? = null,
 )
 
 @Serializable

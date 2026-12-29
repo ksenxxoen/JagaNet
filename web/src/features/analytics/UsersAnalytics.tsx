@@ -167,7 +167,7 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
                 options={[
                   ["", t("All")],
                   ["active", t("Active")],
-                  ["trial", t("Trial")],
+                  ["trial", t("Free period")],
                   ["expiring_soon", t("Expiring soon")],
                   ["expired", t("Expired")],
                   ["free", t("Free")],
@@ -542,7 +542,7 @@ function statusLabel(s: string, t: (s: string) => string) {
     (
       {
         active: t("Active"),
-        trial: t("Trial"),
+        trial: t("Free period"),
         expiring_soon: t("Expiring soon"),
         expired: t("Expired"),
         free: t("Free"),
@@ -557,6 +557,7 @@ function funnelLabel(s: string, t: (s: string) => string) {
       {
         registered: t("Registered"),
         bot: t("Opened the bot"),
+        subscription: t("Got a subscription"),
         key: t("Got a subscription"),
         connected: t("First connection"),
         paid: t("First payment"),

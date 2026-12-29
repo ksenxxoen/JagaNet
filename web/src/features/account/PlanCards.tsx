@@ -5,7 +5,7 @@ import { Button, Card, CardHeader, StatusBadge } from "@/components/ui";
 import { useI18n } from "@/i18n";
 import { startCheckout } from "@/lib/checkout";
 import { notify } from "@/lib/notify";
-import { dataText, period, pricedTariffs } from "@/lib/pricing";
+import { dataText, paidWindow, period, pricedTariffs } from "@/lib/pricing";
 import type { SiteInfo } from "@/store/session";
 
 type Me = Schema<"MeRes">;
@@ -32,12 +32,12 @@ export function YourPlan({ me }: { me: Me }) {
           isPro ? (
             <StatusBadge tone="ok">{t("Active")}</StatusBadge>
           ) : (
-            <StatusBadge>{e.freeEnded ? t("Free period over") : t("Free")}</StatusBadge>
+            <StatusBadge>{e.freeEnded ? t("Free period over") : e.expiresAt ? t("Free period") : t("Free")}</StatusBadge>
           )
         }
       />
       <dl className="m-0 grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
-        <Kv k={t("Plan")} v={isPro ? e.tariffName || "Pro" : t("Free")} />
+        <Kv k={t("Plan")} v={isPro ? e.tariffName || "Pro" : e.expiresAt && !e.freeEnded ? t("Free period") : t("Free")} />
         <Kv k={t("Active until")} v={e.expiresAt ? date(e.expiresAt) : t("No time limit")} />
         <Kv k={t("Devices")} v={`${me.usage.devicesUsed} / ${e.deviceLimit}`} />
         <Kv k={t("Data")} v={e.monthlyDataLimitBytes == null ? t("Unlimited") : dataText(e.monthlyDataLimitBytes)} />
@@ -69,7 +69,7 @@ function BuyButton({ tariff, main, payOk }: { tariff: Tariff; main: boolean; pay
 }
 
 export function BuyCard({ me, tariffs, site }: { me: Me; tariffs: Tariff[]; site: Partial<SiteInfo> }) {
-  const { t, tp, money } = useI18n();
+  const { t, tp, money, date } = useI18n();
   const isPro = me.entitlement.plan === "pro";
   const payOk = site.paymentsEnabled !== false;
   const { rows, best } = pricedTariffs(tariffs);
@@ -101,6 +101,12 @@ export function BuyCard({ me, tariffs, site }: { me: Me; tariffs: Tariff[]; site
                 ) : null}
                 <div className="text-muted">
                   {period(r.x)}, {tp(r.x.deviceLimit, "{n} device|{n} devices")}
+                </div>
+                <div className="text-muted">
+                  {t("{from} to {to}", {
+                    from: date(paidWindow(r.x, me.entitlement.paidUntil).start),
+                    to: date(paidWindow(r.x, me.entitlement.paidUntil).end),
+                  })}
                 </div>
               </div>
               <span className="text-right text-base font-bold text-ink-heading tnum">{money(r.x.priceMinor, r.x.currency)}</span>

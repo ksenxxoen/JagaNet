@@ -308,7 +308,7 @@ class Payments(
 
     /**
      * The provider confirmed payment. Idempotent: a repeated webhook does nothing.
-     * Extends Pro on the order's frozen terms (starting after any time left), makes sure the buyer has a VPN key,
+     * Extends Pro on the order's frozen terms (starting now, or after current paid time only), makes sure the buyer has a VPN key,
      * then tells the listeners (the Telegram bot sends the key to the chat).
      */
     suspend fun markPaid(orderId: String, externalId: String? = null, evenIfCancelled: Boolean = false): Order? {
@@ -319,8 +319,14 @@ class Payments(
             ) ?: return@tx null
             val o = row.toOrder()
             val now = ctx.now()
-            val last = sql.one("SELECT max(expires_at) AS e FROM subscriptions WHERE user_id=?::uuid AND status='active'", o.userId)?.instantOrNull("e")
-            val start = maxOf(now, last ?: now)
+            // Paid time stacks only after other paid time. A test gift, invite reward or free period
+            // stays as it is and runs in parallel; access is the later of the two ends.
+            val lastPaid = sql.one(
+                """SELECT max(expires_at) AS e FROM subscriptions
+                    WHERE user_id=?::uuid AND status='active' AND source NOT IN ('referral','test') AND expires_at > ?""",
+                o.userId, now,
+            )?.instantOrNull("e")
+            val start = maxOf(now, lastPaid ?: now)
             val until = o.terms.end(start)
             billing.recordPaidSubscription(sql, o.userId, o.terms, o.channel.id, "order:${o.id}", start, until)
             // The inviter's +14 days on this person's first payment; at most once (unique per invited person).

@@ -106,7 +106,7 @@ class VlessBonusTest {
         val before = bonus(id)!!
         val uuid = before.str("uuid")
 
-        ctx.db.run { it.exec("UPDATE users SET created_at=? WHERE id=?::uuid", clock.minus(Duration.ofDays(10)), id) }
+        ctx.db.run { it.exec("UPDATE users SET created_at=?, free_period_started_at=? WHERE id=?::uuid", clock.minus(Duration.ofDays(10)), clock.minus(Duration.ofDays(10)), id) }
         assertEquals(1, services.vlessKeys.sync().disabled)
         assertNull(bonus(id)!!.strOrNull("server_id"))
         assertEquals(0, count("SELECT count(*)::int AS n FROM tunnels WHERE protocol = 'vless'"))

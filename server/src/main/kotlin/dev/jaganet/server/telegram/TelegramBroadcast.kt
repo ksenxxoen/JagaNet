@@ -406,7 +406,7 @@ class TelegramBroadcast(
         if (mapped != null) return recipients(mapped)
         val now = ctx.now()
         val days = ctx.live.plans.freeDays
-        val trialEnd = if (days <= 0) "NULL::timestamptz" else "(u.created_at + interval '$days days')"
+        val trialEnd = if (days <= 0) "NULL::timestamptz" else "(COALESCE(u.free_period_started_at, u.created_at) + interval '$days days')"
         val filter = when (audience) {
             "trial_only" -> "$trialEnd IS NOT NULL AND $trialEnd > ? AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?)"
             "past_buyers" -> "EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.source NOT IN ('referral','test')) AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = u.id AND s.status='active' AND s.started_at <= ? AND s.expires_at > ?)"
