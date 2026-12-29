@@ -767,6 +767,24 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AutoMessageRule'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/auto-messages/settings:
+    put:
+      tags: [owner]
+      summary: Save auto-message notification frequency
+      operationId: putAdminAutoMessagesSettings
+      description: 'Owner only: 401 without a session, 403 for other users. 0 turns the per-user limit off.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutoMessageSettingsReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutoMessagesRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/auto-messages/estimate:
     post:
       tags: [owner]
@@ -3062,13 +3080,20 @@ components:
           - {type: 'null'}
       x-kotlin: dev.jaganet.api.AutoMessageTestReq
     AutoMessageTrigger: {type: string, enum: [expiring_soon, expired_ago, trial_expiring_soon, trial_expired_ago, start_no_purchase, registered_not_connected, first_payment, renewal_payment, pending_payment, paid_not_connected, inactive_days, referral_registered, referral_paid], x-kotlin: dev.jaganet.api.AutoMessageTrigger}
+    AutoMessageSettingsReq:
+      type: object
+      properties:
+        userCooldownMinutes: {type: integer, format: int32}
+      required: [userCooldownMinutes]
+      x-kotlin: dev.jaganet.api.AutoMessageSettingsReq
     AutoMessagesRes:
       type: object
       properties:
         rules:
           type: array
           items: {$ref: '#/components/schemas/AutoMessageRule'}
-      required: [rules]
+        userCooldownMinutes: {type: integer, format: int32}
+      required: [rules, userCooldownMinutes]
       x-kotlin: dev.jaganet.api.AutoMessagesRes
     BroadcastDetailRes:
       type: object

@@ -47,9 +47,13 @@ describe("#/admin?tab=automessages", () => {
     const reqs = mockApi({
       "GET /site": siteInfo(),
       "GET /me": ownerMe(),
-      "GET /admin/auto-messages": { rules: [rule()] },
+      "GET /admin/auto-messages": { rules: [rule()], userCooldownMinutes: 5 },
       "POST /admin/auto-messages/estimate": { matching: 14 },
       "PUT /admin/auto-messages/{id}": (req) => ({ ...rule(), ...(req.body as object), matching: 14 }),
+      "PUT /admin/auto-messages/settings": (req) => ({
+        rules: [rule()],
+        userCooldownMinutes: (req.body as { userCooldownMinutes: number }).userCooldownMinutes,
+      }),
       "POST /admin/auto-messages/{id}/test": { ok: true },
     });
     renderApp("/admin?tab=automessages");
@@ -111,7 +115,7 @@ describe("#/admin?tab=automessages", () => {
     expect(screen.getByLabelText("Recipients")).toHaveValue("all_tg");
     expect(screen.queryByRole("option", { name: "Trial only" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getAllByRole("button", { name: "Save" })[1]!);
     await waitFor(() => expect(reqs.some((r) => r.method === "put" && r.url === "/admin/auto-messages/r1")).toBe(true));
 
     await user.click(screen.getByRole("button", { name: "Send a test to yourself in Telegram" }));
@@ -122,7 +126,7 @@ describe("#/admin?tab=automessages", () => {
     mockApi({
       "GET /site": siteInfo(),
       "GET /me": ownerMe(),
-      "GET /admin/auto-messages": { rules: [rule()] },
+      "GET /admin/auto-messages": { rules: [rule()], userCooldownMinutes: 5 },
       "POST /admin/auto-messages/estimate": { matching: 0 },
     });
     renderApp("/admin?tab=automessages");
@@ -136,11 +140,47 @@ describe("#/admin?tab=automessages", () => {
     mockApi({
       "GET /site": siteInfo(),
       "GET /me": ownerMe(),
-      "GET /admin/auto-messages": { rules: [rule({ sent: 0, blocked: 0, failed: 0 })] },
+      "GET /admin/auto-messages": { rules: [rule({ sent: 0, blocked: 0, failed: 0 })], userCooldownMinutes: 5 },
       "POST /admin/auto-messages/estimate": { matching: 0 },
     });
     renderApp("/admin?tab=automessages");
     expect(await screen.findByRole("heading", { name: "Delivery" })).toBeInTheDocument();
     expect(screen.queryByText("Figures appear after the first send.")).not.toBeInTheDocument();
+  });
+
+  it("shows the notification frequency setting and saves it", async () => {
+    const user = userEvent.setup();
+    const reqs = mockApi({
+      "GET /site": siteInfo(),
+      "GET /me": ownerMe(),
+      "GET /admin/auto-messages": { rules: [rule()], userCooldownMinutes: 5 },
+      "POST /admin/auto-messages/estimate": { matching: 14 },
+      "PUT /admin/auto-messages/settings": (req) => ({
+        rules: [rule()],
+        userCooldownMinutes: (req.body as { userCooldownMinutes: number }).userCooldownMinutes,
+      }),
+    });
+    renderApp("/admin?tab=automessages");
+    expect(await screen.findByRole("heading", { name: "Notification frequency" })).toBeInTheDocument();
+    expect(screen.getByText("No more than one message every 5 minutes per user")).toBeInTheDocument();
+    expect(screen.getByText("If the condition no longer matches when the wait ends, the message is not sent.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Notification frequency")).toHaveValue(5);
+    expect(await screen.findByText("14")).toBeInTheDocument();
+    expect(screen.getByText("people match the condition")).toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText("Notification frequency"));
+    await user.type(screen.getByLabelText("Notification frequency"), "12");
+    expect(screen.getByText("No more than one message every 12 minutes per user")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Save" })[0]!);
+    await waitFor(() =>
+      expect(
+        reqs.some(
+          (r) =>
+            r.method === "put" &&
+            r.url === "/admin/auto-messages/settings" &&
+            (r.body as { userCooldownMinutes: number }).userCooldownMinutes === 12,
+        ),
+      ).toBe(true),
+    );
   });
 });

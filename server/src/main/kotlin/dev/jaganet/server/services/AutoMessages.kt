@@ -8,13 +8,16 @@ import dev.jaganet.api.AutoMessageFrequency
 import dev.jaganet.api.AutoMessageOffsetUnit
 import dev.jaganet.api.AutoMessageRule
 import dev.jaganet.api.AutoMessageRuleReq
+import dev.jaganet.api.AutoMessageSettingsReq
 import dev.jaganet.api.AutoMessageTestReq
 import dev.jaganet.api.AutoMessageTrigger
 import dev.jaganet.api.AutoMessagesRes
+import dev.jaganet.api.Protocols
 import dev.jaganet.api.i18n.I18n
 import dev.jaganet.api.i18n.Lang
 import dev.jaganet.server.Ctx
 import dev.jaganet.server.badRequest
+import dev.jaganet.server.db.Jsonb
 import dev.jaganet.server.db.Row
 import dev.jaganet.server.db.Sql
 import dev.jaganet.server.notFound
@@ -56,15 +59,32 @@ class AutoMessages(
                       COUNT(*) FILTER (WHERE status='failed') AS failed
                FROM auto_message_deliveries GROUP BY rule_id""",
         ).associate { it.str("rule_id") to it }
-        AutoMessagesRes(sql.query("SELECT * FROM auto_message_rules ORDER BY sort_order, created_at, name").map { row ->
-            val s = stats[row.str("id")]
-            row.toRule(
-                sent = s?.long("sent")?.toInt() ?: 0,
-                blocked = s?.long("blocked")?.toInt() ?: 0,
-                failed = s?.long("failed")?.toInt() ?: 0,
-                matching = matching(sql, row.toDraft(), row.str("id")).size,
+        AutoMessagesRes(
+            sql.query("SELECT * FROM auto_message_rules ORDER BY sort_order, created_at, name").map { row ->
+                val s = stats[row.str("id")]
+                row.toRule(
+                    sent = s?.long("sent")?.toInt() ?: 0,
+                    blocked = s?.long("blocked")?.toInt() ?: 0,
+                    failed = s?.long("failed")?.toInt() ?: 0,
+                    matching = matching(sql, row.toDraft(), row.str("id")).size,
+                )
+            },
+            userCooldownMinutes = readCooldown(sql),
+        )
+    }
+
+    suspend fun saveSettings(req: AutoMessageSettingsReq): AutoMessagesRes {
+        if (req.userCooldownMinutes !in 0..MAX_USER_COOLDOWN_MINUTES) {
+            throw badRequest("Interval must be 0 to 1440 minutes")
+        }
+        ctx.db.run { sql ->
+            sql.exec(
+                """INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
+                   ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at""",
+                SETTINGS_KEY, Jsonb(Protocols.encode(req).toString()), ctx.now(),
             )
-        })
+        }
+        return list()
     }
 
     suspend fun create(req: AutoMessageRuleReq): AutoMessageRule {
@@ -131,17 +151,33 @@ class AutoMessages(
         deliver(bot, chat, text, rule.buttonAction, lang)
     }
 
-    /** One scheduler pass: enabled rules, quiet hours, dedup, paced send, delivery log. */
+    /**
+     * One scheduler pass: enabled rules in the list order, quiet hours, dedup, paced send, delivery log.
+     * When the per-user interval is on, a user gets at most one auto-message in the tick, and a match
+     * that is still inside the wait is left pending (no delivery row) so a later tick can send it.
+     */
     suspend fun tick(api: TelegramApi?) {
         if (api == null) return
-        val rules = ctx.db.run { it.query("SELECT * FROM auto_message_rules WHERE enabled = TRUE ORDER BY created_at") }
+        val cooldown = ctx.db.run { sql -> readCooldown(sql) }
+        val rules = ctx.db.run {
+            it.query("SELECT * FROM auto_message_rules WHERE enabled = TRUE ORDER BY sort_order, created_at, name")
+        }
+        val lastSent = if (cooldown > 0) ctx.db.run { sql -> lastSentAt(sql) } else mutableMapOf()
+        val sentThisTick = mutableSetOf<String>()
+        var paced = false
         for (row in rules) {
             if (row.bool("quiet_hours_enabled") && !inQuietWindow(row.int("quiet_hours_start"), row.int("quiet_hours_end"))) continue
             val draft = row.toDraft()
             val people = ctx.db.run { sql -> matching(sql, draft, row.str("id")) }
-            for ((i, person) in people.withIndex()) {
-                sendOne(api, row, person)
-                if (i < people.lastIndex && paceMs > 0) pause(paceMs)
+            for (person in people) {
+                if (cooldown > 0 && heldByCooldown(person.userId, lastSent, sentThisTick, cooldown)) continue
+                if (paced && paceMs > 0) pause(paceMs)
+                val status = sendOne(api, row, person)
+                paced = true
+                if (cooldown > 0) {
+                    sentThisTick += person.userId
+                    if (status == "sent") lastSent[person.userId] = ctx.now()
+                }
             }
         }
     }
@@ -435,7 +471,32 @@ class AutoMessages(
         return false
     }
 
-    private suspend fun sendOne(api: TelegramApi, rule: Row, person: Match) {
+    private fun readCooldown(sql: Sql): Int {
+        val saved = sql.one("SELECT value FROM settings WHERE key=?", SETTINGS_KEY)?.json("value") ?: return DEFAULT_USER_COOLDOWN_MINUTES
+        val n = runCatching { Protocols.decode<AutoMessageSettingsReq>(saved).userCooldownMinutes }.getOrNull()
+        return if (n != null && n in 0..MAX_USER_COOLDOWN_MINUTES) n else DEFAULT_USER_COOLDOWN_MINUTES
+    }
+
+    private fun lastSentAt(sql: Sql): MutableMap<String, Instant> =
+        sql.query(
+            """SELECT user_id, MAX(sent_at) AS sent_at
+               FROM auto_message_deliveries
+               WHERE status='sent'
+               GROUP BY user_id""",
+        ).associate { it.str("user_id") to it.instant("sent_at") }.toMutableMap()
+
+    private fun heldByCooldown(
+        userId: String,
+        lastSent: Map<String, Instant>,
+        sentThisTick: Set<String>,
+        minutes: Int,
+    ): Boolean {
+        if (userId in sentThisTick) return true
+        val last = lastSent[userId] ?: return false
+        return Duration.between(last, ctx.now()) < Duration.ofMinutes(minutes.toLong())
+    }
+
+    private suspend fun sendOne(api: TelegramApi, rule: Row, person: Match): String {
         val lang = person.lang
         val expires = person.accessEnd?.let { DATE.format(it.atZone(zone)) } ?: ""
         val tariff = tariffLabel(person.accessKind, person.tariffName, lang)
@@ -467,6 +528,7 @@ class AutoMessages(
                 rule.str("id"), person.userId, person.periodKey, status, error?.take(500), ctx.now(),
             )
         }
+        return status
     }
 
     private suspend fun deliver(api: TelegramApi, chatId: Long, text: String, button: AutoMessageButton, lang: Lang) {
@@ -608,6 +670,9 @@ class AutoMessages(
         const val SAMPLE_DAYS = 3
         const val SAMPLE_EXPIRES = "31.12.2026"
         const val SAMPLE_TARIFF = "пробный"
+        const val DEFAULT_USER_COOLDOWN_MINUTES = 5
+        const val MAX_USER_COOLDOWN_MINUTES = 1440
+        const val SETTINGS_KEY = "auto_messages"
         private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
     }
 }

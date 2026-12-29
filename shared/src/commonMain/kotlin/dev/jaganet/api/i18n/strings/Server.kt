@@ -162,6 +162,7 @@ internal val serverStrings: List<S> = listOf(
     S("Quiet hours must be 0 to 23", "Тихие часы должны быть от 0 до 23", "Ruhezeiten müssen zwischen 0 und 23 liegen"),
     S("Message text must be 1 to 3500 characters", "Текст сообщения должен быть от 1 до 3500 символов", "Der Nachrichtentext muss 1 bis 3500 Zeichen lang sein"),
     S("Trial only cannot be used after the trial has ended", "Аудитория «Только пробный период» не подходит, когда пробный период уже закончился", "Nur Testzeitraum passt nicht, wenn der Testzeitraum schon beendet ist"),
+    S("Interval must be 0 to 1440 minutes", "Интервал должен быть от 0 до 1440 минут", "Das Intervall muss zwischen 0 und 1440 Minuten liegen"),
     S("Telegram bot is not set up", "Telegram-бот ещё не настроен", "Der Telegram-Bot ist noch nicht eingerichtet"),
     S("Link Telegram to the owner account first", "Сначала привяжите Telegram к аккаунту владельца", "Verknüpfe zuerst Telegram mit dem Inhaberkonto"),
     S("Enter the message text", "Введите текст сообщения", "Gib den Nachrichtentext ein"),
