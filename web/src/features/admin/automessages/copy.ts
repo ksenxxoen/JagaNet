@@ -18,6 +18,7 @@ export function offsetFieldLabel(trigger: Trigger): string {
   switch (trigger) {
     case "expired_ago":
     case "trial_expired_ago":
+    case "registered_not_connected":
     case "first_payment":
     case "renewal_payment":
     case "pending_payment":
@@ -50,6 +51,10 @@ export function ruleSummary(trigger: Trigger, n: number, unit: OffsetUnit): stri
       return hours
         ? tp(n, "Started the bot and did not buy in {n} hour|Started the bot and did not buy in {n} hours")
         : tp(n, "Started the bot and did not buy in {n} day|Started the bot and did not buy in {n} days");
+    case "registered_not_connected":
+      return hours
+        ? tp(n, "Registered, but did not connect in {n} hour|Registered, but did not connect in {n} hours")
+        : tp(n, "Registered, but did not connect in {n} day|Registered, but did not connect in {n} days");
     case "first_payment":
       return hours
         ? tp(n, "{n} hour after the first payment|{n} hours after the first payment")

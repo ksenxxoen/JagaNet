@@ -149,7 +149,7 @@ class AutoMessagesTest {
         assertTrue(rules.none { "Дожим" in it.name })
     }
 
-    @Test fun `all 12 triggers match the intended people`() = harness(mapOf("FREE_DAYS" to "10")) {
+    @Test fun `all 13 triggers match the intended people`() = harness(mapOf("FREE_DAYS" to "10")) {
         val now = clock
         val expiring = person(101)
         paid(expiring, now.minus(Duration.ofDays(20)), now.plus(Duration.ofDays(2)))
@@ -197,13 +197,67 @@ class AutoMessagesTest {
         assertTrue(trialOld in svc.matchingNow(draft(AutoMessageTrigger.TRIAL_EXPIRED_AGO, 3)).map { it.userId })
         assertTrue(starter in svc.matchingNow(draft(AutoMessageTrigger.START_NO_PURCHASE, 1)).map { it.userId })
         assertFalse(buyer in svc.matchingNow(draft(AutoMessageTrigger.START_NO_PURCHASE, 1)).map { it.userId })
+        val registered = svc.matchingNow(draft(AutoMessageTrigger.REGISTERED_NOT_CONNECTED, 1)).map { it.userId }.toSet()
+        assertTrue(starter in registered)
+        assertTrue(trialSoon in registered)
+        assertTrue(trialOld in registered)
+        assertFalse(buyer in registered)
+        assertFalse(idlePaid in registered)
+        assertFalse(inactive in registered)
         assertTrue(first in svc.matchingNow(draft(AutoMessageTrigger.FIRST_PAYMENT, 3)).map { it.userId })
         assertTrue(renewer in svc.matchingNow(draft(AutoMessageTrigger.RENEWAL_PAYMENT, 3)).map { it.userId })
         assertEquals(setOf(pending), svc.matchingNow(draft(AutoMessageTrigger.PENDING_PAYMENT, 3)).map { it.userId }.toSet())
-        assertTrue(idlePaid in svc.matchingNow(draft(AutoMessageTrigger.PAID_NOT_CONNECTED, 3)).map { it.userId })
+        val paidIdle = svc.matchingNow(draft(AutoMessageTrigger.PAID_NOT_CONNECTED, 3)).map { it.userId }.toSet()
+        assertTrue(idlePaid in paidIdle)
+        assertFalse(starter in paidIdle)
+        assertFalse(trialSoon in paidIdle)
+        assertFalse(trialOld in paidIdle)
         assertEquals(setOf(inactive), svc.matchingNow(draft(AutoMessageTrigger.INACTIVE_DAYS, 3)).map { it.userId }.toSet())
         assertEquals(setOf(inviter), svc.matchingNow(draft(AutoMessageTrigger.REFERRAL_REGISTERED, 3)).map { it.userId }.toSet())
         assertEquals(setOf(paidInviteeOwner), svc.matchingNow(draft(AutoMessageTrigger.REFERRAL_PAID, 3)).map { it.userId }.toSet())
+    }
+
+    @Test fun `registered not connected waits the offset and skips recent signups`() = harness(mapOf("FREE_DAYS" to "10")) {
+        val waiting = person(501, created = clock.minus(Duration.ofDays(2)))
+        val recent = person(502, created = clock.minus(Duration.ofHours(6)))
+        val connected = person(503, created = clock.minus(Duration.ofDays(2)))
+        seen(connected, clock.minus(Duration.ofHours(1)))
+        val paid = person(504, created = clock.minus(Duration.ofDays(2)))
+        paid(paid, clock.minus(Duration.ofDays(1)), clock.plus(Duration.ofDays(20)))
+        val ids = services.autoMessages.matchingNow(draft(AutoMessageTrigger.REGISTERED_NOT_CONNECTED, 1)).map { it.userId }.toSet()
+        assertEquals(setOf(waiting), ids)
+        assertFalse(recent in ids)
+        assertFalse(connected in ids)
+        assertFalse(paid in ids)
+        val created = services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED).copy(offsetValue = 1, audienceFilter = AutoMessageAudience.TRIAL_ONLY),
+        )
+        assertEquals(AutoMessageTrigger.REGISTERED_NOT_CONNECTED, created.triggerType)
+        assertEquals(AutoMessageAudience.TRIAL_ONLY, created.audienceFilter)
+    }
+
+    @Test fun `trial only is rejected after the trial has ended`() = harness {
+        val owner = signIn("owner@test.dev")
+        val body = """{"name":"Ended","enabled":false,"triggerType":"trial_expired_ago","offsetValue":1,"offsetUnit":"days","audienceFilter":"trial_only","frequency":"once_ever","messageText":"Hi","buttonAction":"none"}"""
+        val created = b.client.post("/v1/admin/auto-messages") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        assertEquals(HttpStatusCode.BadRequest, created.status)
+        assertTrue(created.bodyAsText().contains("Аудитория «Только пробный период» не подходит, когда пробный период уже закончился"))
+        val estimate = b.client.post("/v1/admin/auto-messages/estimate") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"triggerType":"trial_expired_ago","offsetValue":1,"offsetUnit":"days","audienceFilter":"trial_only","frequency":"once_ever"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, estimate.status)
+        val ok = b.client.post("/v1/admin/auto-messages/estimate") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"triggerType":"registered_not_connected","offsetValue":1,"offsetUnit":"days","audienceFilter":"trial_only","frequency":"once_ever"}""")
+        }
+        assertEquals(HttpStatusCode.OK, ok.status)
     }
 
     @Test fun `frequency skips people already reached and quiet hours hold sends`() = harness {
@@ -263,7 +317,7 @@ class AutoMessagesTest {
 
         val tg = RecordingTelegram()
         services.telegramApi = tg
-        ctx.db.run { it.exec("UPDATE users SET telegram_id=999 WHERE role='owner'") }
+        ctx.db.run { it.exec("UPDATE users SET telegram_id=999, lang='en' WHERE role='owner'") }
         val other = person(401)
         val id = listed.rules.first().id
         val test = b.client.post("/v1/admin/auto-messages/$id/test") {
@@ -286,6 +340,16 @@ class AutoMessagesTest {
         val markup = tg.sent.last()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray.single().jsonArray.single().jsonObject
         assertEquals("support", markup["callback_data"]!!.jsonPrimitive.content)
         assertTrue(markup["url"] == null)
+
+        val guide = b.client.post("/v1/admin/auto-messages/$id/test") {
+            header("Authorization", "Bearer ${owner.session.token}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageText":"Connect now","buttonAction":"guide"}""")
+        }
+        assertEquals(HttpStatusCode.OK, guide.status)
+        val guideBtn = tg.sent.last()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray.single().jsonArray.single().jsonObject
+        assertEquals("connect", guideBtn["callback_data"]!!.jsonPrimitive.content)
+        assertEquals("Connect VPN", guideBtn["text"]!!.jsonPrimitive.content)
     }
 
     private fun chatHost(userId: String) = (userId.hashCode().and(0x7fffffff) % 200) + 2

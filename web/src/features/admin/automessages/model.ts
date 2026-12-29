@@ -14,6 +14,7 @@ export const TRIGGERS: { id: Trigger; label: string }[] = [
   { id: "trial_expiring_soon", label: "Trial is about to end" },
   { id: "trial_expired_ago", label: "Trial has ended" },
   { id: "start_no_purchase", label: "Started the bot, no purchase yet" },
+  { id: "registered_not_connected", label: "Registered, not connected yet" },
   { id: "first_payment", label: "First payment" },
   { id: "renewal_payment", label: "Renewal payment" },
   { id: "pending_payment", label: "Payment still pending" },
@@ -40,7 +41,7 @@ export const FREQUENCIES: { id: Frequency; label: string }[] = [
 
 export const BUTTONS: { id: ButtonAction; label: string }[] = [
   { id: "renew", label: "Renew subscription" },
-  { id: "guide", label: "Open the guide" },
+  { id: "guide", label: "Connect VPN" },
   { id: "support", label: "Write to support" },
   { id: "none", label: "No button" },
 ];
@@ -52,6 +53,18 @@ export const VARS = [
 ] as const;
 
 export const SAMPLE = { days_left: "3", expires_at: "31.12.2026", ref_link: "https://t.me/BoopVPN_bot?start=ref_demo" };
+
+/** Trial-only recipients never match after the trial has already ended. */
+export function audiencesFor(trigger: Trigger): { id: Audience; label: string }[] {
+  return trigger === "trial_expired_ago" ? AUDIENCES.filter((a) => a.id !== "trial_only") : AUDIENCES;
+}
+
+export function normalizeDraft(draft: RuleReq): RuleReq {
+  if (draft.triggerType === "trial_expired_ago" && draft.audienceFilter === "trial_only") {
+    return { ...draft, audienceFilter: "all_tg" };
+  }
+  return draft;
+}
 
 export function emptyDraft(): RuleReq {
   return {

@@ -14,12 +14,13 @@ import { cn } from "@/lib/cn";
 import { autoMessagesQuery } from "../queries";
 import { clockHour, offsetFieldLabel, ruleSummary, unitWord } from "./copy";
 import {
-  AUDIENCES,
   BUTTONS,
   FREQUENCIES,
   TRIGGERS,
   VARS,
+  audiencesFor,
   emptyDraft,
+  normalizeDraft,
   renderPreview,
   toReq,
   type ButtonAction,
@@ -72,7 +73,7 @@ export default function AutoMessages() {
   const [selected, setSelected] = useState<string | "new" | null>(null);
   const current = selected === "new" ? null : (rules.find((r) => r.id === selected) ?? rules[0] ?? null);
   const [edited, setEdited] = useState<RuleReq | null>(null);
-  const draft = edited ?? (current ? toReq(current) : emptyDraft());
+  const draft = normalizeDraft(edited ?? (current ? toReq(current) : emptyDraft()));
   const setDraft = (next: RuleReq | ((prev: RuleReq) => RuleReq)) =>
     setEdited((prev) => (typeof next === "function" ? next(prev ?? draft) : next));
   const [match, setMatch] = useState<number | null>(null);
@@ -134,7 +135,8 @@ export default function AutoMessages() {
   });
 
   const buttonLabel = (id: ButtonAction) => t(BUTTONS.find((x) => x.id === id)?.label ?? id);
-  const preview = useMemo(() => renderPreview(draft.messageText || " "), [draft.messageText]);
+  const messageText = draft.messageText;
+  const preview = useMemo(() => renderPreview(messageText || " "), [messageText]);
   const reach = match ?? current?.matching ?? 0;
   const sent = current?.sent ?? 0;
   const blocked = current?.blocked ?? 0;
@@ -248,7 +250,14 @@ export default function AutoMessages() {
                   <Select
                     aria-label={t("Event")}
                     value={draft.triggerType}
-                    onChange={(e) => setDraft({ ...draft, triggerType: e.target.value as RuleReq["triggerType"] })}
+                    onChange={(e) => {
+                      const triggerType = e.target.value as RuleReq["triggerType"];
+                      setDraft({
+                        ...draft,
+                        triggerType,
+                        ...(triggerType === "registered_not_connected" ? { offsetValue: 1, offsetUnit: "days" } : {}),
+                      });
+                    }}
                   >
                     {TRIGGERS.map((x) => (
                       <option key={x.id} value={x.id}>
@@ -289,7 +298,7 @@ export default function AutoMessages() {
                     value={draft.audienceFilter}
                     onChange={(e) => setDraft({ ...draft, audienceFilter: e.target.value as RuleReq["audienceFilter"] })}
                   >
-                    {AUDIENCES.map((x) => (
+                    {audiencesFor(draft.triggerType).map((x) => (
                       <option key={x.id} value={x.id}>
                         {t(x.label)}
                       </option>

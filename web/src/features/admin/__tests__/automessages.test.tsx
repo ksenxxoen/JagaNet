@@ -84,6 +84,18 @@ describe("#/admin?tab=automessages", () => {
     expect(screen.getByLabelText("How far ahead")).toHaveValue(6);
     expect(screen.getByLabelText("Unit")).toHaveValue("hours");
 
+    await user.selectOptions(screen.getByLabelText("Event"), "registered_not_connected");
+    expect(screen.getByLabelText("Event")).toHaveValue("registered_not_connected");
+    expect(screen.getByLabelText("How long after")).toHaveValue(1);
+    expect(screen.getByLabelText("Unit")).toHaveValue("days");
+    expect(screen.getByRole("option", { name: "Registered, not connected yet" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Connect VPN" })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Recipients"), "Trial only");
+    await user.selectOptions(screen.getByLabelText("Event"), "trial_expired_ago");
+    expect(screen.getByLabelText("Recipients")).toHaveValue("all_tg");
+    expect(screen.queryByRole("option", { name: "Trial only" })).not.toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reqs.some((r) => r.method === "put" && r.url === "/admin/auto-messages/r1")).toBe(true));
 
