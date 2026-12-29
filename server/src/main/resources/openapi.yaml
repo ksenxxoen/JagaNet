@@ -848,6 +848,94 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/OkRes'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/broadcasts:
+    get:
+      tags: [owner]
+      summary: Broadcast history
+      operationId: getAdminBroadcasts
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BroadcastListRes'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [owner]
+      summary: Start a broadcast from the admin panel
+      operationId: postAdminBroadcasts
+      description: 'Owner only. Starts a durable send. A second send while one is running is refused.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BroadcastReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BroadcastRow'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/broadcasts/estimate:
+    post:
+      tags: [owner]
+      summary: Count broadcast recipients
+      operationId: postAdminBroadcastsEstimate
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BroadcastEstimateReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BroadcastEstimateRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/broadcasts/test:
+    post:
+      tags: [owner]
+      summary: Send a test broadcast to the owner
+      operationId: postAdminBroadcastsTest
+      description: 'Owner only. Sends one message to the owner Telegram chat, never to other users.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BroadcastReq'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OkRes'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/broadcasts/{id}:
+    get:
+      tags: [owner]
+      summary: One broadcast and its recipients
+      operationId: getAdminBroadcastsById
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      - name: status
+        in: query
+        required: false
+        schema: {type: string}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BroadcastDetailRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/finance:
     get:
       tags: [owner]
@@ -2982,6 +3070,87 @@ components:
           items: {$ref: '#/components/schemas/AutoMessageRule'}
       required: [rules]
       x-kotlin: dev.jaganet.api.AutoMessagesRes
+    BroadcastDetailRes:
+      type: object
+      properties:
+        broadcast: {$ref: '#/components/schemas/BroadcastRow'}
+        messageHtml: {type: string}
+        hasPhoto: {type: boolean}
+        recipients:
+          type: array
+          items: {$ref: '#/components/schemas/BroadcastRecipientRow'}
+      required: [broadcast, messageHtml, hasPhoto, recipients]
+      x-kotlin: dev.jaganet.api.BroadcastDetailRes
+    BroadcastEstimateReq:
+      type: object
+      properties:
+        audience: {type: string}
+        userIds:
+          type: [array, 'null']
+          items: {type: string}
+      required: [audience]
+      x-kotlin: dev.jaganet.api.BroadcastEstimateReq
+    BroadcastEstimateRes:
+      type: object
+      properties:
+        matching: {type: integer, format: int32}
+      required: [matching]
+      x-kotlin: dev.jaganet.api.BroadcastEstimateRes
+    BroadcastListRes:
+      type: object
+      properties:
+        broadcasts:
+          type: array
+          items: {$ref: '#/components/schemas/BroadcastRow'}
+      required: [broadcasts]
+      x-kotlin: dev.jaganet.api.BroadcastListRes
+    BroadcastRecipientRow:
+      type: object
+      properties:
+        userId: {type: string}
+        email: {type: string}
+        telegramId: {type: integer, format: int64}
+        telegramUsername: {type: string}
+        status: {type: string}
+        telegramErrorCode: {type: integer, format: int32}
+        sentAt: {type: string}
+      required: [userId, email, status]
+      x-kotlin: dev.jaganet.api.BroadcastRecipientRow
+    BroadcastReq:
+      type: object
+      properties:
+        messageHtml: {type: string}
+        audience: {type: string}
+        button: {type: string}
+        userIds:
+          type: [array, 'null']
+          items: {type: string}
+        photoBase64: {type: [string, 'null']}
+        photoMime: {type: [string, 'null']}
+      required: [messageHtml, audience]
+      x-kotlin: dev.jaganet.api.BroadcastReq
+    BroadcastRow:
+      type: object
+      properties:
+        id: {type: string}
+        createdAt: {type: string}
+        startedAt: {type: string}
+        finishedAt: {type: string}
+        authorEmail: {type: string}
+        authorUsername: {type: string}
+        authorTelegramId: {type: integer, format: int64}
+        source: {type: string}
+        audience: {type: string}
+        selectedCount: {type: integer, format: int32}
+        button: {type: string}
+        status: {type: string}
+        total: {type: integer, format: int32}
+        delivered: {type: integer, format: int32}
+        blocked: {type: integer, format: int32}
+        otherErrors: {type: integer, format: int32}
+        preview: {type: string}
+      required: [id, createdAt, authorEmail, source, audience, selectedCount, button, status, total, delivered, blocked, otherErrors]
+      x-kotlin: dev.jaganet.api.BroadcastRow
     BillingSource: {type: string, enum: [apple, google, referral, dev, web, telegram, app, test], x-kotlin: dev.jaganet.api.BillingSource}
     BlocklistHit:
       type: object

@@ -13,6 +13,7 @@ export const ADMIN_TABS = [
   { key: "audit", label: "Admin log" },
   { key: "api", label: "API" },
   { key: "automessages", label: "Auto-messages" },
+  { key: "broadcasts", label: "Broadcasts" },
 ] as const;
 
 export type AdminTab = (typeof ADMIN_TABS)[number]["key"];

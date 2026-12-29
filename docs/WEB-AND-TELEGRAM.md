@@ -111,12 +111,15 @@ or the «Рассылка» button on the owner menu. The bot asks for the audie
 Telegram chat, active subscription, or no active subscription), then the message (text or a
 photo with a caption), then which buttons to attach (none, pay, connect, invite, support, or
 the regular-user main menu without the owner-only broadcast button). It shows a preview with
-the audience, recipient count and chosen buttons, and sends only after Confirm. Each copy
-carries the chosen keyboard in the recipient's language.
-Delivery runs in the background, one broadcast at a time, about 22 messages a second, and
-retries 429 with `retry_after`. Blocked or missing chats are counted and skipped. The owner
-gets a short report: targeted, delivered, blocked or unreachable, other errors. Other users
-never see the button; `/broadcast` and the callbacks do nothing for them.
+the audience, recipient count and chosen buttons, labelled as not yet sent, and sends only
+after Confirm. Each copy carries the chosen keyboard in the recipient's language.
+Delivery copies the preview in the author's chat, so deleting the original after the preview
+does not stop the send. The draft and the sending job are stored in the database. After a
+restart, Confirm still works, and an unfinished send resumes without copying to recipients
+already recorded. Delivery runs in the background, one broadcast at a time, about 22 messages
+a second, and retries 429 with `retry_after`. Blocked or missing chats are counted and skipped.
+The owner gets a short report: targeted, delivered, blocked or unreachable, other errors.
+Other users never see the button; `/broadcast` and the callbacks do nothing for them.
 
 - **Accounts.** The first message makes an account bound to the Telegram id (placeholder e-mail
   `tg<id>@telegram.invalid`). `users.telegram_id` is unique, so there is one account per Telegram.

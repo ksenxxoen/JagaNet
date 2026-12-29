@@ -49,6 +49,8 @@ export const keys = {
     reports: (user: string) => ["admin", "reports", user] as const,
     report: (id: string) => ["admin", "report", id] as const,
     autoMessages: () => ["admin", "auto-messages"] as const,
+    broadcasts: () => ["admin", "broadcasts"] as const,
+    broadcast: (id: string, status = "") => ["admin", "broadcast", id, status] as const,
   },
   status: {
     all: ["status"] as const,

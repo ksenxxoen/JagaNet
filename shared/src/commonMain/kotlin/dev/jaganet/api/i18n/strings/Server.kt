@@ -164,5 +164,13 @@ internal val serverStrings: List<S> = listOf(
     S("Trial only cannot be used after the trial has ended", "Аудитория «Только пробный период» не подходит, когда пробный период уже закончился", "Nur Testzeitraum passt nicht, wenn der Testzeitraum schon beendet ist"),
     S("Telegram bot is not set up", "Telegram-бот ещё не настроен", "Der Telegram-Bot ist noch nicht eingerichtet"),
     S("Link Telegram to the owner account first", "Сначала привяжите Telegram к аккаунту владельца", "Verknüpfe zuerst Telegram mit dem Inhaberkonto"),
+    S("Enter the message text", "Введите текст сообщения", "Gib den Nachrichtentext ein"),
+    S("The picture could not be read", "Не удалось прочитать картинку", "Das Bild konnte nicht gelesen werden"),
+    S("The picture is too large", "Картинка слишком большая", "Das Bild ist zu groß"),
+    S("The message is too long", "Сообщение слишком длинное", "Die Nachricht ist zu lang"),
+    S("Unknown button", "Неизвестная кнопка", "Unbekannte Schaltfläche"),
+    S("Unknown audience", "Неизвестная аудитория", "Unbekannte Zielgruppe"),
+    S("Choose at least one user", "Выберите хотя бы одного пользователя", "Wähle mindestens einen Nutzer"),
+    S("Too many selected users", "Слишком много выбранных пользователей", "Zu viele ausgewählte Nutzer"),
     S("Message text is required", "Нужен текст сообщения", "Nachrichtentext ist erforderlich"),
 )

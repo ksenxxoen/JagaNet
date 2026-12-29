@@ -1604,3 +1604,67 @@ data class AutoMessageTestReq(
     val messageText: String? = null,
     val buttonAction: AutoMessageButton? = null,
 )
+
+/* ---------------- Admin broadcasts (owner) ---------------- */
+
+@Serializable
+data class BroadcastReq(
+    val messageHtml: String,
+    val audience: String,
+    val button: String = "none",
+    val userIds: List<String>? = null,
+    val photoBase64: String? = null,
+    val photoMime: String? = null,
+)
+
+@Serializable
+data class BroadcastEstimateReq(
+    val audience: String,
+    val userIds: List<String>? = null,
+)
+
+@Serializable
+data class BroadcastEstimateRes(val matching: Int)
+
+@Serializable
+data class BroadcastRow(
+    val id: String,
+    val createdAt: String,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+    val authorEmail: String,
+    val authorUsername: String? = null,
+    val authorTelegramId: Long? = null,
+    val source: String,
+    val audience: String,
+    val selectedCount: Int = 0,
+    val button: String,
+    val status: String,
+    val total: Int,
+    val delivered: Int,
+    val blocked: Int,
+    val otherErrors: Int,
+    val preview: String? = null,
+)
+
+@Serializable
+data class BroadcastListRes(val broadcasts: List<BroadcastRow>)
+
+@Serializable
+data class BroadcastRecipientRow(
+    val userId: String,
+    val email: String,
+    val telegramId: Long? = null,
+    val telegramUsername: String? = null,
+    val status: String,
+    val telegramErrorCode: Int? = null,
+    val sentAt: String? = null,
+)
+
+@Serializable
+data class BroadcastDetailRes(
+    val broadcast: BroadcastRow,
+    val messageHtml: String,
+    val hasPhoto: Boolean = false,
+    val recipients: List<BroadcastRecipientRow>,
+)
