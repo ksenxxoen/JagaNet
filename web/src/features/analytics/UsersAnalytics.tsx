@@ -1,13 +1,16 @@
 /** Users list of the analytics: commercial or technical mode, filters, KPIs and server-side pages. */
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Card, ErrorState, Select, Spinner, Table, Td, Th } from "@/components/ui";
+import { Card, Chips, ErrorState, Select, Spinner, Table, Td, Th } from "@/components/ui";
 import { SearchBox } from "@/components/SearchBox";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/cn";
+import { store } from "@/lib/storage";
 import { SegmentBadge } from "./SegmentBadge";
 import { isOnline, torrentShare, total, userName, type AnalyticsPeriod, type UserMode } from "./model";
 import { usersAnalyticsQuery } from "./queries";
+import { UsersChart } from "./UsersChart";
+import { SAMPLE_DAYS, parseSeries, type SeriesKey } from "./usersChartSample";
 import type { Schema } from "@/api/typed";
 
 type User = Schema<"AnalyticsUser">;
@@ -33,6 +36,22 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
   const mode: UserMode = s.mode === "technical" ? "technical" : "commercial";
   const page = Math.max(1, Number.parseInt(s.page ?? "1", 10) || 1);
   const sort = s.sort || (mode === "technical" ? "-traffic" : "-ltv");
+  const chartOn = s.chart === "1" || (!s.chart && store.get("anUsersChart") === "1");
+  const splitOn = chartOn && mode === "commercial" && s.split === "source";
+  const series = parseSeries(s.series, mode);
+  const filtersOn = !!(
+    s.q ||
+    s.segment ||
+    s.subStatus ||
+    s.payment ||
+    s.source ||
+    s.activity ||
+    s.client ||
+    s.protocol ||
+    s.ipLimit ||
+    s.torrent ||
+    s.online
+  );
   const q = useQuery(
     usersAnalyticsQuery({
       period,
@@ -56,6 +75,8 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
   const set = (patch: Record<string, string | undefined>, resetPage = true) => {
     const next: Record<string, string | undefined> = { ...s, view: "users", period, ...patch };
     if (resetPage) next.page = undefined;
+    if (patch.chart === "1") store.set("anUsersChart", "1");
+    if (patch.chart === "0") store.set("anUsersChart", "0");
     void nav({ to: "/analytics", search: Object.fromEntries(Object.entries(next).filter(([, v]) => v)) });
   };
 
@@ -65,8 +86,35 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
   if (!q.data) return <Spinner />;
   const r = q.data;
   const pages = Math.max(1, Math.ceil((r.total || 0) / (r.pageSize || 10)));
-  const commercial = r.commercialSummary;
-  const technical = r.technicalSummary;
+  const last = SAMPLE_DAYS[SAMPLE_DAYS.length - 1];
+  const sampleNew = SAMPLE_DAYS.reduce((a, d) => a + d.newUsers, 0);
+  const samplePay = SAMPLE_DAYS.reduce((a, d) => a + d.paySumMinor, 0);
+  const sampleOrders = SAMPLE_DAYS.reduce((a, d) => a + d.payCount, 0);
+  const sampleTraffic = SAMPLE_DAYS.reduce((a, d) => a + d.trafficBytes, 0);
+  const commercial = chartOn
+    ? {
+        usersTotal: 269,
+        usersNew: sampleNew,
+        paidActive: last.paidActive,
+        paidSharePct: (last.paidActive / 269) * 100,
+        trialActive: last.trial,
+        ltvMinor: samplePay,
+        avgCheckMinor: sampleOrders ? Math.round(samplePay / sampleOrders) : 0,
+        paidOrders: sampleOrders,
+        churnRisk: last.churnRisk ?? 0,
+        hotLeads: last.hotLeads ?? 0,
+      }
+    : r.commercialSummary;
+  const technical = chartOn
+    ? {
+        onlineNow: last.onlinePeak,
+        usersTotal: 269,
+        traffic: { down: Math.round(sampleTraffic * 0.82), up: Math.round(sampleTraffic * 0.18), torrentDown: 0, torrentUp: 0 },
+        torrentSharePct: 4.2,
+        torrentHeavyUsers: 3,
+        ipLimitUsers: last.violations ?? 0,
+      }
+    : r.technicalSummary;
 
   return (
     <>
@@ -132,8 +180,17 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
           <div className="text-xs font-semibold uppercase tracking-wide text-muted">
             {mode === "commercial" ? t("Commerce and marketing filters") : t("Technical filters")}
           </div>
-          <div className="flex items-center gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-3 text-sm">
             <span>{t("Found {n}", { n: r.total })}</span>
+            <Chips
+              label={t("View")}
+              items={[
+                { key: "table", label: t("Table") },
+                { key: "chart", label: t("Chart") },
+              ]}
+              value={chartOn ? "chart" : "table"}
+              onChange={(k) => set({ chart: k === "chart" ? "1" : "0", split: k === "chart" ? s.split : undefined }, false)}
+            />
             <button type="button" className="text-link" onClick={reset}>
               {t("Reset filters")}
             </button>
@@ -291,71 +348,84 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
         </div>
       </Card>
 
-      <div className="overflow-x-auto">
-        <Table>
-          <thead>
-            <tr>
-              {mode === "commercial" ? (
-                <>
-                  <Th>{t("User")}</Th>
-                  <Th>{t("Subscription and remainder")}</Th>
-                  <Th>{t("LTV and payments")}</Th>
-                  <Th>{t("Source / referrals")}</Th>
-                  <Th>{t("Funnel / bot")}</Th>
-                </>
-              ) : (
-                <>
-                  <Th>{t("User")}</Th>
-                  <Th>{t("Traffic")}</Th>
-                  <Th>{t("Activity")}</Th>
-                  <Th>{t("Client and subscription")}</Th>
-                  <Th>{t("Devices and IP")}</Th>
-                  <Th>{t("Quality")}</Th>
-                </>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {r.users.length === 0 ? (
+      {chartOn ? (
+        <UsersChart
+          mode={mode}
+          series={series}
+          onSeries={(keys: SeriesKey[]) => set({ series: keys.join(",") }, false)}
+          split={splitOn}
+          onSplit={(on) => set({ split: on ? "source" : undefined }, false)}
+          filtersOn={filtersOn}
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <Table>
+            <thead>
               <tr>
-                <Td colSpan={mode === "commercial" ? 5 : 6}>{t("No users")}</Td>
+                {mode === "commercial" ? (
+                  <>
+                    <Th>{t("User")}</Th>
+                    <Th>{t("Subscription and remainder")}</Th>
+                    <Th>{t("LTV and payments")}</Th>
+                    <Th>{t("Source / referrals")}</Th>
+                    <Th>{t("Funnel / bot")}</Th>
+                  </>
+                ) : (
+                  <>
+                    <Th>{t("User")}</Th>
+                    <Th>{t("Traffic")}</Th>
+                    <Th>{t("Activity")}</Th>
+                    <Th>{t("Client and subscription")}</Th>
+                    <Th>{t("Devices and IP")}</Th>
+                    <Th>{t("Quality")}</Th>
+                  </>
+                )}
               </tr>
-            ) : (
-              r.users.map((u) => (
-                <tr key={u.id}>
-                  <Td>
-                    <UserCell u={u} period={period} mode={mode} />
-                  </Td>
-                  {mode === "commercial" ? <CommercialCells u={u} /> : <TechnicalCells u={u} />}
+            </thead>
+            <tbody>
+              {r.users.length === 0 ? (
+                <tr>
+                  <Td colSpan={mode === "commercial" ? 5 : 6}>{t("No users")}</Td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </Table>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
-        <span>{t("Showing {n} of {m} users", { n: r.users.length, m: r.total })}</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="rounded border border-line px-2 py-1"
-            disabled={page <= 1}
-            onClick={() => set({ page: String(page - 1) }, false)}
-          >
-            ‹
-          </button>
-          <span>{t("Page {n} of {m}", { n: page, m: pages })}</span>
-          <button
-            type="button"
-            className="rounded border border-line px-2 py-1"
-            disabled={page >= pages}
-            onClick={() => set({ page: String(page + 1) }, false)}
-          >
-            ›
-          </button>
+              ) : (
+                r.users.map((u) => (
+                  <tr key={u.id}>
+                    <Td>
+                      <UserCell u={u} period={period} mode={mode} />
+                    </Td>
+                    {mode === "commercial" ? <CommercialCells u={u} /> : <TechnicalCells u={u} />}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </Table>
         </div>
-      </div>
+      )}
+
+      {chartOn ? null : (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
+          <span>{t("Showing {n} of {m} users", { n: r.users.length, m: r.total })}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-line px-2 py-1"
+              disabled={page <= 1}
+              onClick={() => set({ page: String(page - 1) }, false)}
+            >
+              ‹
+            </button>
+            <span>{t("Page {n} of {m}", { n: page, m: pages })}</span>
+            <button
+              type="button"
+              className="rounded border border-line px-2 py-1"
+              disabled={page >= pages}
+              onClick={() => set({ page: String(page + 1) }, false)}
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }
