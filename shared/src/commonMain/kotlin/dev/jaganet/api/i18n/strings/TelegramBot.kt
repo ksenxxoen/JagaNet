@@ -266,6 +266,11 @@ internal val telegramBotStrings: List<S> = listOf(
     S("Pay / Extend", "Оплатить / Продлить", "Zahlen / Verlängern"),
     S("Main menu (all menu)", "Главное меню (Все меню)", "Hauptmenü (alle Menüs)"),
     S("Buttons: {choice}", "Кнопки: {choice}", "Knöpfe: {choice}"),
+    S(
+        "This is a preview. The broadcast has not been sent yet, press Confirm.",
+        "Это предпросмотр. Рассылка ещё не отправлена, нажмите «Подтвердить».",
+        "Das ist eine Vorschau. Der Versand ist noch nicht gesendet, tippe auf Bestätigen.",
+    ),
     S("Preview of the broadcast", "Предпросмотр рассылки", "Vorschau des Versands"),
     S("{n} recipient|{n} recipients", "{n} получатель|{n} получателя|{n} получателей", "{n} Empfänger|{n} Empfänger"),
     S("Nothing is sent until you confirm.", "Пока вы не подтвердите, ничего не отправится.", "Es wird nichts gesendet, bis du bestätigst."),

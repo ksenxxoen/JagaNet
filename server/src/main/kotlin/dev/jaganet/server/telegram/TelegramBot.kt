@@ -109,19 +109,8 @@ class TelegramBot(
     private val lastNav = ConcurrentHashMap<Long, Nav>()
     /** Users whose chat has the «Меню» reply keyboard (also kept in users.tg_keyboard_at). */
     private val keyboardReady = ConcurrentHashMap.newKeySet<String>()
-    /** Owner broadcast drafts, keyed by Telegram id. */
-    private val broadcastDrafts = ConcurrentHashMap<Long, BroadcastDraft>()
     private val broadcastRunning = AtomicBoolean(false)
     private val broadcasts = TelegramBroadcast(ctx, api, broadcastPause, broadcastPaceMs)
-
-    private enum class BroadcastStep { AUDIENCE, MESSAGE, BUTTONS, CONFIRM }
-    private data class BroadcastDraft(
-        val step: BroadcastStep,
-        val audience: BroadcastAudience? = null,
-        val fromChat: Long? = null,
-        val messageId: Long? = null,
-        val buttons: BroadcastButtons? = null,
-    )
 
     private data class Nav(val id: Long, val media: Boolean)
 
@@ -193,6 +182,12 @@ class TelegramBot(
                 }
             })
         }.onFailure { log.warn("telegram: setChatMenuButton failed: ${it.message}") }
+        resumeBroadcasts()
+    }
+
+    /** Continues a broadcast that was sending when the process stopped. Tests call this after a restart. */
+    suspend fun resumeBroadcasts() {
+        background(lowPriority = true) { resumeBroadcastsNow() }
     }
 
     /** The command menu: the usual commands, and /community only while the community link is set. */
@@ -1492,7 +1487,7 @@ class TelegramBot(
     private suspend fun broadcastStart(u: Who) {
         if (!account(u.userId).owner) return menu(u)
         supportMode.remove(u.tgId)
-        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.AUDIENCE)
+        broadcasts.saveDraft(u.userId, BroadcastDraft("", BroadcastStep.AUDIENCE))
         show(
             u,
             "📢 " + u.t("Broadcast") + "\n\n" + u.t("Choose who should get the message."),
@@ -1525,7 +1520,7 @@ class TelegramBot(
     }
 
     private suspend fun broadcastAudience(u: Who, audience: BroadcastAudience) {
-        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.MESSAGE, audience)
+        broadcasts.saveDraft(u.userId, BroadcastDraft("", BroadcastStep.MESSAGE, audience))
         show(
             u,
             u.t("Send the message to broadcast. Text or a photo with a caption."),
@@ -1534,7 +1529,7 @@ class TelegramBot(
     }
 
     private suspend fun broadcastCancel(u: Who) {
-        broadcastDrafts.remove(u.tgId)
+        broadcasts.clearDraft(u.userId)
         menu(u, u.t("Broadcast cancelled."))
     }
 
@@ -1543,9 +1538,9 @@ class TelegramBot(
      * Non-owners never have a draft; a leftover draft is dropped.
      */
     private suspend fun broadcastIncoming(u: Who, m: JsonObject, cmd: String?, text: String): Boolean {
-        val draft = broadcastDrafts[u.tgId] ?: return false
+        val draft = broadcasts.loadDraft(u.userId) ?: return false
         if (!account(u.userId).owner) {
-            broadcastDrafts.remove(u.tgId)
+            broadcasts.clearDraft(u.userId)
             return false
         }
         if (cmd == "/broadcast") {
@@ -1553,15 +1548,15 @@ class TelegramBot(
             return true
         }
         if (cmd == "/menu" || cmd == "/start") {
-            broadcastDrafts.remove(u.tgId)
+            broadcasts.clearDraft(u.userId)
             return false
         }
         if (cmd != null) {
-            broadcastDrafts.remove(u.tgId)
+            broadcasts.clearDraft(u.userId)
             return false
         }
         if (replyTap(text) != null) {
-            broadcastDrafts.remove(u.tgId)
+            broadcasts.clearDraft(u.userId)
             return false
         }
         if (draft.step != BroadcastStep.MESSAGE) {
@@ -1579,12 +1574,20 @@ class TelegramBot(
             return true
         }
         val messageId = m["message_id"]?.jsonPrimitive?.longOrNull ?: return true
+        broadcasts.saveDraft(
+            u.userId,
+            BroadcastDraft("", BroadcastStep.MESSAGE, draft.audience, messageHtml = text.ifBlank { null }),
+        )
         broadcastAskButtons(u, draft.audience ?: BroadcastAudience.ALL, u.chat, messageId)
         return true
     }
 
     private suspend fun broadcastAskButtons(u: Who, audience: BroadcastAudience, fromChat: Long, messageId: Long) {
-        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.BUTTONS, audience, fromChat, messageId)
+        val current = broadcasts.loadDraft(u.userId)
+        broadcasts.saveDraft(
+            u.userId,
+            BroadcastDraft("", BroadcastStep.BUTTONS, audience, fromChat, messageId, messageHtml = current?.messageHtml),
+        )
         showBroadcastButtons(u)
     }
 
@@ -1605,7 +1608,7 @@ class TelegramBot(
     }
 
     private suspend fun broadcastButtons(u: Who, buttons: BroadcastButtons) {
-        val draft = broadcastDrafts[u.tgId]
+        val draft = broadcasts.loadDraft(u.userId)
         if (draft == null || draft.step != BroadcastStep.BUTTONS || draft.audience == null || draft.fromChat == null || draft.messageId == null) {
             return broadcastStart(u)
         }
@@ -1620,24 +1623,36 @@ class TelegramBot(
         buttons: BroadcastButtons,
     ) {
         val markup = broadcastMarkup(BroadcastRecipient(u.userId, u.chat, u.lang), buttons)
-        try {
-            api.call("copyMessage", buildJsonObject {
+        val previewId = try {
+            messageId(api.call("copyMessage", buildJsonObject {
                 put("chat_id", u.chat)
                 put("from_chat_id", fromChat)
                 put("message_id", messageId)
                 markup?.let { put("reply_markup", it) }
-            })
+            }))
         } catch (e: TelegramException) {
             if (e.chatGone) throw e
-            broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.MESSAGE, audience)
+            broadcasts.saveDraft(u.userId, BroadcastDraft("", BroadcastStep.MESSAGE, audience))
+            show(u, u.t("Couldn't copy the message. Send it again."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
+            return
+        }
+        if (previewId == null) {
+            broadcasts.saveDraft(u.userId, BroadcastDraft("", BroadcastStep.MESSAGE, audience))
             show(u, u.t("Couldn't copy the message. Send it again."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
             return
         }
         val n = broadcasts.count(audience)
-        broadcastDrafts[u.tgId] = BroadcastDraft(BroadcastStep.CONFIRM, audience, fromChat, messageId, buttons)
+        broadcasts.saveDraft(
+            u.userId,
+            BroadcastDraft(
+                "", BroadcastStep.CONFIRM, audience, fromChat, messageId, u.chat, previewId, buttons,
+                broadcasts.loadDraft(u.userId)?.messageHtml,
+            ),
+        )
         val confirm = if (n > 0) listOf(Btn(u.t("Confirm"), "bc:ok"), Btn(u.t("Cancel"), "bc:cancel"))
         else listOf(Btn(u.t("Cancel"), "bc:cancel"))
         val text = buildString {
+            appendLine(u.t("This is a preview. The broadcast has not been sent yet, press Confirm."))
             appendLine(u.t("Preview of the broadcast"))
             appendLine(audienceLabel(u, audience))
             appendLine(u.tp(n, "{n} recipient|{n} recipients"))
@@ -1678,28 +1693,62 @@ class TelegramBot(
         return if (rows.isEmpty()) null else keyboard(rows)
     }
 
+    /** Site broadcasts use the auto-message button labels; bot broadcasts keep the existing ones. */
+    private fun siteOrBotMarkup(person: BroadcastRecipient, button: String, mapped: BroadcastButtons, source: String): JsonObject? {
+        val who = Who(person.userId, person.chatId, person.lang)
+        val rows = if (source == "site") {
+            when (button) {
+                "renew", "pay" -> listOf(listOf(Btn(who.t("Extend subscription"), "pay")))
+                "guide", "connect" -> listOf(listOf(Btn(who.t("Connect VPN"), "connect")))
+                "support" -> listOf(listOf(supportBtn(who, who.t("Write to support"))))
+                else -> emptyList()
+            }
+        } else {
+            attachedBroadcastButtons(who, mapped)
+        }
+        return if (rows.isEmpty()) null else keyboard(rows)
+    }
+
     private suspend fun broadcastConfirm(u: Who) {
-        val draft = broadcastDrafts[u.tgId]
-        if (draft == null || draft.step != BroadcastStep.CONFIRM || draft.audience == null || draft.fromChat == null || draft.messageId == null || draft.buttons == null) {
+        val draft = broadcasts.loadDraft(u.userId)
+        if (draft == null || draft.step != BroadcastStep.CONFIRM || draft.audience == null || draft.previewChat == null || draft.previewMessageId == null || draft.buttons == null) {
             return broadcastStart(u)
         }
-        if (!broadcastRunning.compareAndSet(false, true)) {
+        if (broadcasts.sendingExists() || !broadcastRunning.compareAndSet(false, true)) {
             show(u, u.t("A broadcast is already running."), listOf(listOf(Btn(u.t("Cancel"), "bc:cancel"))))
             return
         }
-        broadcastDrafts.remove(u.tgId)
+        val job = broadcasts.beginSend(u.userId)
+        if (job == null) {
+            broadcastRunning.set(false)
+            return broadcastStart(u)
+        }
         show(u, u.t("Broadcast started."))
-        val audience = draft.audience
-        val fromChat = draft.fromChat
-        val messageId = draft.messageId
-        val buttons = draft.buttons
+        val buttons = TelegramBroadcast.buttonsOf(job.button) ?: BroadcastButtons.NONE
         background(lowPriority = true) {
             try {
-                val report = broadcasts.send(fromChat, messageId, audience, markupFor = { person -> broadcastMarkup(person, buttons) }) { userId -> markBlocked(userId) }
+                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job.button, buttons, job.source) }) { userId -> markBlocked(userId) }
                 send(u, broadcastReport(u, report))
             } finally {
                 broadcastRunning.set(false)
             }
+        }
+    }
+
+    private suspend fun resumeBroadcastsNow() {
+        val jobs = broadcasts.unfinished()
+        if (jobs.isEmpty()) return
+        if (!broadcastRunning.compareAndSet(false, true)) return
+        try {
+            for (job in jobs) {
+                val buttons = TelegramBroadcast.buttonsOf(job.button) ?: BroadcastButtons.NONE
+                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job.button, buttons, job.source) }) { userId -> markBlocked(userId) }
+                val author = broadcasts.authorOf(job.id) ?: continue
+                val who = Who(author.userId, author.chatId, author.lang, author.chatId)
+                runCatching { send(who, broadcastReport(who, report)) }
+            }
+        } finally {
+            broadcastRunning.set(false)
         }
     }
 

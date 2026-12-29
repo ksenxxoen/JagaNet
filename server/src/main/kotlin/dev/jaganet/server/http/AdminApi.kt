@@ -4,6 +4,8 @@ import dev.jaganet.api.AlertSettings
 import dev.jaganet.api.AutoMessageEstimateReq
 import dev.jaganet.api.AutoMessageRuleReq
 import dev.jaganet.api.AutoMessageTestReq
+import dev.jaganet.api.BroadcastEstimateReq
+import dev.jaganet.api.BroadcastReq
 import dev.jaganet.api.ErrorCode
 import dev.jaganet.api.LinkLoginReq
 import dev.jaganet.api.ModeSettings
@@ -102,6 +104,34 @@ fun Route.adminApi(s: Services) {
         val draft = runCatching { call.receive<AutoMessageTestReq>() }.getOrNull()
         s.autoMessages.testSend(owner.user.id, call.parameters["id"]!!, draft, s.telegramApi)
         call.respond(OkRes())
+    }
+    get("/admin/broadcasts") { call.owner(); call.respond(s.broadcasts.list()) }
+    get("/admin/broadcasts/{id}") {
+        call.owner()
+        call.respond(s.broadcasts.detail(call.parameters["id"]!!, call.request.queryParameters["status"]))
+    }
+    post("/admin/broadcasts/estimate") {
+        call.owner()
+        call.respond(s.broadcasts.estimate(call.receive<BroadcastEstimateReq>()))
+    }
+    post("/admin/broadcasts/test") {
+        val owner = call.owner()
+        s.broadcasts.testSend(owner.user.id, call.receive<BroadcastReq>(), s.telegramApi)
+        call.respond(OkRes())
+    }
+    post("/admin/broadcasts") {
+        val owner = call.owner()
+        val api = s.telegramApi ?: throw badRequest("Telegram bot is not set up")
+        val started = s.broadcasts.start(owner.user.id, call.receive<BroadcastReq>(), api)
+        val bot = s.bot
+        if (bot != null) {
+            bot.resumeBroadcasts()
+        } else {
+            s.broadcasts.run(started.id, api, markupFor = { person -> s.broadcasts.markup(started.button, person.lang) }) { userId ->
+                s.ctx.db.run { it.exec("UPDATE users SET tg_blocked_at=? WHERE id=?::uuid", s.ctx.now(), userId) }
+            }
+        }
+        call.respond(s.broadcasts.detail(started.id, null).broadcast)
     }
 }
 

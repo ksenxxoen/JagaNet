@@ -796,6 +796,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Broadcast history
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminBroadcasts"];
+        put?: never;
+        /**
+         * Start a broadcast from the admin panel
+         * @description Owner only. Starts a durable send. A second send while one is running is refused.
+         */
+        post: operations["postAdminBroadcasts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/broadcasts/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count broadcast recipients
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        post: operations["postAdminBroadcastsEstimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/broadcasts/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test broadcast to the owner
+         * @description Owner only. Sends one message to the owner Telegram chat, never to other users.
+         */
+        post: operations["postAdminBroadcastsTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/broadcasts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One broadcast and its recipients
+         * @description Owner only: 401 without a session, 403 for other users.
+         */
+        get: operations["getAdminBroadcastsById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/finance": {
         parameters: {
             query?: never;
@@ -2640,6 +2724,67 @@ export interface components {
         AutoMessageTrigger: "expiring_soon" | "expired_ago" | "trial_expiring_soon" | "trial_expired_ago" | "start_no_purchase" | "registered_not_connected" | "first_payment" | "renewal_payment" | "pending_payment" | "paid_not_connected" | "inactive_days" | "referral_registered" | "referral_paid";
         AutoMessagesRes: {
             rules: components["schemas"]["AutoMessageRule"][];
+        };
+        BroadcastDetailRes: {
+            broadcast: components["schemas"]["BroadcastRow"];
+            messageHtml: string;
+            hasPhoto: boolean;
+            recipients: components["schemas"]["BroadcastRecipientRow"][];
+        };
+        BroadcastEstimateReq: {
+            audience: string;
+            userIds?: string[] | null;
+        };
+        BroadcastEstimateRes: {
+            /** Format: int32 */
+            matching: number;
+        };
+        BroadcastListRes: {
+            broadcasts: components["schemas"]["BroadcastRow"][];
+        };
+        BroadcastRecipientRow: {
+            userId: string;
+            email: string;
+            /** Format: int64 */
+            telegramId?: number;
+            telegramUsername?: string;
+            status: string;
+            /** Format: int32 */
+            telegramErrorCode?: number;
+            sentAt?: string;
+        };
+        BroadcastReq: {
+            messageHtml: string;
+            audience: string;
+            button?: string;
+            userIds?: string[] | null;
+            photoBase64?: string | null;
+            photoMime?: string | null;
+        };
+        BroadcastRow: {
+            id: string;
+            createdAt: string;
+            startedAt?: string;
+            finishedAt?: string;
+            authorEmail: string;
+            authorUsername?: string;
+            /** Format: int64 */
+            authorTelegramId?: number;
+            source: string;
+            audience: string;
+            /** Format: int32 */
+            selectedCount: number;
+            button: string;
+            status: string;
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            delivered: number;
+            /** Format: int32 */
+            blocked: number;
+            /** Format: int32 */
+            otherErrors: number;
+            preview?: string;
         };
         /** @enum {string} */
         BillingSource: "apple" | "google" | "referral" | "dev" | "web" | "telegram" | "app" | "test";
@@ -5462,6 +5607,127 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminBroadcasts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastListRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminBroadcasts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BroadcastReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastRow"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminBroadcastsEstimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BroadcastEstimateReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastEstimateRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    postAdminBroadcastsTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BroadcastReq"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkRes"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getAdminBroadcastsById: {
+        parameters: {
+            query?: {
+                status?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastDetailRes"];
                 };
             };
             default: components["responses"]["Error"];

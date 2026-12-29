@@ -71,6 +71,8 @@ class NumberedTelegram : TelegramApi {
     val failChat = java.util.concurrent.ConcurrentHashMap<Long, TelegramException>()
     /** Errors for the next call whose chat_id is this chat. */
     val failOnceChat = java.util.concurrent.ConcurrentHashMap<Long, TelegramException>()
+    /** Messages that copyMessage can no longer find, keyed as "chatId:messageId". */
+    val goneMessages = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Milliseconds a method takes; "*" for every method. */
     val delays = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val next = java.util.concurrent.atomic.AtomicLong(100L)
@@ -116,6 +118,13 @@ class NumberedTelegram : TelegramApi {
         params["chat_id"]?.jsonPrimitive?.content?.toLongOrNull()?.let { chat ->
             failChat[chat]?.let { throw it }
             failOnceChat.remove(chat)?.let { throw it }
+        }
+        if (method == "copyMessage") {
+            val from = params["from_chat_id"]?.jsonPrimitive?.content
+            val mid = params["message_id"]?.jsonPrimitive?.content
+            if (from != null && mid != null && "$from:$mid" in goneMessages) {
+                throw TelegramException("copyMessage: Bad Request: message to copy not found", 400)
+            }
         }
         upload?.let { uploads += method to it }
         return when (method) {

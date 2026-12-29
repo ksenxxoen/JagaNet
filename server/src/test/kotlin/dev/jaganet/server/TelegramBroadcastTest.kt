@@ -107,6 +107,7 @@ class TelegramBroadcastTest {
         assertTrue(tg.copiesTo(31).isEmpty())
         bot.handle(tgCallback(31, "bc:btn:none"))
         val preview = tg.lastScreen().screenText()
+        assertTrue("Это предпросмотр. Рассылка ещё не отправлена, нажмите «Подтвердить»." in preview, preview)
         assertTrue("Предпросмотр рассылки" in preview, preview)
         assertTrue("Все пользователи бота" in preview, preview)
         assertTrue("3 получателя" in preview, preview)
@@ -132,6 +133,10 @@ class TelegramBroadcastTest {
         assertTrue("Получателей 3" in report, report)
         assertTrue("Доставлено 3" in report, report)
         assertTrue("Заблокировали бота или недоступны 0" in report, report)
+
+        bot.handle(tgCallback(31, "bc:ok"))
+        assertEquals(1, tg.copiesTo(32).size)
+        assertEquals(1, tg.copiesTo(33).size)
     }
 
     @Test fun `429 waits retry_after and retries the same chat`() = harness {
@@ -195,7 +200,8 @@ class TelegramBroadcastTest {
         assertTrue("Доставлено 1" in report, report)
         assertTrue("Заблокировали бота или недоступны 1" in report, report)
         assertEquals(1, tg.copiesTo(62).size)
-        assertEquals(2, tg.copiesTo(61).count { it["message_id"]!!.jsonPrimitive.content == "80" })
+        assertEquals(1, tg.copiesTo(61).count { it["message_id"]!!.jsonPrimitive.content == "80" })
+        assertEquals(2, tg.copiesTo(61).size)
     }
 
     @Test fun `paid audience skips users without a subscription`() = harness {
@@ -263,5 +269,141 @@ class TelegramBroadcastTest {
         assertTrue(delivered.none { it.second == "bc" || it.first.contains("Рассылка") }, delivered.toString())
         val markup = tg.copiesTo(92).single()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray
         assertTrue(markup.isNotEmpty())
+    }
+
+    @Test fun `deleted original still delivers from the preview copy`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        makeOwner(bot, 101)
+        bot.handle(tgMessage(102, "/start"))
+        bot.handle(tgMessage(103, "/start"))
+
+        bot.handle(tgMessage(101, "/broadcast"))
+        bot.handle(tgCallback(101, "bc:all"))
+        bot.handle(tgMessage(101, "Keep this", messageId = 120))
+        bot.handle(tgCallback(101, "bc:btn:none"))
+        val previewId = tg.lastMessageId("copyMessage")
+        tg.goneMessages += "101:120"
+
+        bot.handle(tgCallback(101, "bc:ok"))
+        assertEquals(1, tg.copiesTo(102).size)
+        assertEquals(1, tg.copiesTo(103).size)
+        assertEquals(previewId.toString(), tg.copiesTo(102).single()["message_id"]!!.jsonPrimitive.content)
+        assertEquals(previewId.toString(), tg.copiesTo(103).single()["message_id"]!!.jsonPrimitive.content)
+        val report = tg.texts(101).last { "Рассылка завершена" in it }
+        assertTrue("Доставлено 3" in report, report)
+    }
+
+    @Test fun `restart between preview and confirm still sends`() = harness {
+        val tg = NumberedTelegram()
+        val first = bot(tg)
+        makeOwner(first, 111)
+        first.handle(tgMessage(112, "/start"))
+        first.handle(tgMessage(113, "/start"))
+
+        first.handle(tgMessage(111, "/broadcast"))
+        first.handle(tgCallback(111, "bc:all"))
+        first.handle(tgMessage(111, "After restart", messageId = 130))
+        first.handle(tgCallback(111, "bc:btn:none"))
+        assertTrue(tg.copiesTo(112).isEmpty())
+
+        val restarted = bot(tg)
+        restarted.handle(tgCallback(111, "bc:ok"))
+        assertEquals(1, tg.copiesTo(112).size)
+        assertEquals(1, tg.copiesTo(113).size)
+        val report = tg.texts(111).last { "Рассылка завершена" in it }
+        assertTrue("Доставлено 3" in report, report)
+        assertEquals(
+            "done",
+            ctx.db.run { it.one("SELECT status FROM telegram_broadcasts WHERE status='done'") }!!.str("status"),
+        )
+    }
+
+    @Test fun `restart mid send resumes without duplicate copies`() = harness {
+        val tg = NumberedTelegram()
+        var pauses = 0
+        val first = TelegramBot(services, tg, broadcastPause = {
+            pauses++
+            if (pauses == 1) error("simulated restart")
+        }, broadcastPaceMs = 1).also {
+            services.bot = it
+            it.username = "boop_test_bot"
+        }
+        makeOwner(first, 121)
+        first.handle(tgMessage(122, "/start"))
+        first.handle(tgMessage(123, "/start"))
+
+        first.handle(tgMessage(121, "/broadcast"))
+        first.handle(tgCallback(121, "bc:all"))
+        first.handle(tgMessage(121, "Resume me", messageId = 140))
+        first.handle(tgCallback(121, "bc:btn:none"))
+        first.handle(tgCallback(121, "bc:ok"))
+
+        assertEquals(2, tg.copiesTo(121).size)
+        assertTrue(tg.copiesTo(122).isEmpty())
+        assertTrue(tg.copiesTo(123).isEmpty())
+        assertEquals(
+            "sending",
+            ctx.db.run { it.one("SELECT status FROM telegram_broadcasts") }!!.str("status"),
+        )
+        assertTrue(tg.texts(121).none { "Рассылка завершена" in it })
+
+        val restarted = bot(tg)
+        restarted.resumeBroadcasts()
+        assertEquals(1, tg.copiesTo(122).size)
+        assertEquals(1, tg.copiesTo(123).size)
+        assertEquals(2, tg.copiesTo(121).size)
+        val report = tg.texts(121).last { "Рассылка завершена" in it }
+        assertTrue("Получателей 3" in report, report)
+        assertTrue("Доставлено 3" in report, report)
+        val row = ctx.db.run { it.one("SELECT status, total, delivered, blocked, other_errors FROM telegram_broadcasts") }!!
+        assertEquals("done", row.str("status"))
+        assertEquals(3, row.int("total"))
+        assertEquals(3, row.int("delivered"))
+        assertEquals(0, row.int("blocked"))
+        assertEquals(0, row.int("other_errors"))
+        val pending = ctx.db.run { it.one("SELECT count(*)::int AS n FROM telegram_broadcast_recipients WHERE status='pending'") }!!.int("n")
+        assertEquals(0, pending)
+    }
+
+    @Test fun `counters match delivered blocked and other errors`() = harness {
+        val tg = NumberedTelegram()
+        val bot = bot(tg)
+        makeOwner(bot, 131)
+        bot.handle(tgMessage(132, "/start"))
+        bot.handle(tgMessage(133, "/start"))
+        bot.handle(tgMessage(134, "/start"))
+        tg.failChat[132] = TelegramException("copyMessage: Forbidden: bot was blocked by the user", 403)
+        tg.failChat[133] = TelegramException("copyMessage: Bad Request: chat not found", 400)
+        tg.failChat[134] = TelegramException("copyMessage: Internal Server Error", 500)
+
+        bot.handle(tgMessage(131, "/broadcast"))
+        bot.handle(tgCallback(131, "bc:all"))
+        bot.handle(tgMessage(131, "Counts", messageId = 150))
+        bot.handle(tgCallback(131, "bc:btn:none"))
+        bot.handle(tgCallback(131, "bc:ok"))
+
+        val report = tg.texts(131).last { "Рассылка завершена" in it }
+        assertTrue("Получателей 4" in report, report)
+        assertTrue("Доставлено 1" in report, report)
+        assertTrue("Заблокировали бота или недоступны 2" in report, report)
+        assertTrue("Другие ошибки 1" in report, report)
+
+        val row = ctx.db.run { it.one("SELECT status, total, delivered, blocked, other_errors FROM telegram_broadcasts WHERE status='done'") }!!
+        assertEquals(4, row.int("total"))
+        assertEquals(1, row.int("delivered"))
+        assertEquals(2, row.int("blocked"))
+        assertEquals(1, row.int("other_errors"))
+
+        val results = ctx.db.run {
+            it.query(
+                """SELECT u.telegram_id, r.status, r.telegram_error_code
+                    FROM telegram_broadcast_recipients r JOIN users u ON u.id = r.user_id
+                    ORDER BY u.telegram_id""",
+            )
+        }
+        assertEquals(listOf(131L, 132L, 133L, 134L), results.map { it.long("telegram_id") })
+        assertEquals(listOf("delivered", "blocked", "blocked", "error"), results.map { it.str("status") })
+        assertEquals(listOf(null, 403, 400, 500), results.map { it.longOrNull("telegram_error_code")?.toInt() })
     }
 }

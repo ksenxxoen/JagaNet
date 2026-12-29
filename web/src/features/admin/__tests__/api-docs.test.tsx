@@ -54,8 +54,8 @@ describe("API tab", () => {
     const links = within(tabs).getAllByRole("link");
     expect(links.some((a) => a.textContent === "API")).toBe(true);
     expect(within(tabs).getByRole("link", { name: "API" })).toHaveAttribute("href", "/admin?tab=api");
-    expect(links.at(-1)).toHaveAccessibleName("Auto-messages");
-    expect(links.at(-1)).toHaveAttribute("href", "/admin?tab=automessages");
+    expect(links.at(-1)).toHaveAccessibleName("Broadcasts");
+    expect(links.at(-1)).toHaveAttribute("href", "/admin?tab=broadcasts");
     expect(await screen.findByText("No actions yet")).toBeInTheDocument();
     expect(swagger).not.toHaveBeenCalled();
   });

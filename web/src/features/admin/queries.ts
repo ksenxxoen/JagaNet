@@ -49,3 +49,14 @@ export const autoMessagesQuery = queryOptions({
   queryKey: keys.admin.autoMessages(),
   queryFn: () => get("/admin/auto-messages"),
 });
+
+export const broadcastsQuery = queryOptions({
+  queryKey: keys.admin.broadcasts(),
+  queryFn: () => get("/admin/broadcasts"),
+});
+
+export const broadcastQuery = (id: string, status = "") =>
+  queryOptions({
+    queryKey: keys.admin.broadcast(id, status),
+    queryFn: () => get("/admin/broadcasts/{id}", { params: { id }, query: status ? { status } : {} }),
+  });
