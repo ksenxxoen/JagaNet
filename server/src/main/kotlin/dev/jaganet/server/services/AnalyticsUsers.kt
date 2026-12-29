@@ -90,6 +90,27 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         )
     }
 
+    suspend fun chart(params: Parameters) = AnalyticsUsersChart(ctx, this).chart(params)
+
+    suspend fun captureSegmentSnapshot() = AnalyticsUsersChart(ctx, this).captureSegmentSnapshot()
+
+    internal fun parseQuery(params: Parameters): AnalyticsUsersRules.Query = try {
+        AnalyticsUsersRules.parse(
+            params["period"], params["q"], params["mode"], params["plan"], params["online"], params["node"],
+            params["sort"], params["segment"], params["subStatus"], params["payment"], params["source"],
+            params["activity"], params["client"], params["protocol"], params["ipLimit"], params["torrent"],
+            params["page"], params["pageSize"], params["limit"], params["offset"],
+        )
+    } catch (e: IllegalArgumentException) {
+        throw badRequest(e.message ?: "Unknown period")
+    }
+
+    internal fun filtersOn(q: AnalyticsUsersRules.Query): Boolean =
+        q.q != null || q.segment != null || q.subStatus != null || q.payment != null || q.source != null ||
+            q.activity != null || q.client != null || q.protocol != null || q.ipLimit != null || q.torrent != null ||
+            q.plan != null || q.online != null || q.node != null
+
+
     suspend fun detail(
         id: String,
         periodKey: String?,
@@ -159,7 +180,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         )
     }
 
-    private data class Loaded(
+    internal data class Loaded(
         val user: AnalyticsUser,
         val email: String,
         val note: String?,
@@ -175,7 +196,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         val technical: AnalyticsUserTechnical,
     )
 
-    private fun loadRows(sql: Sql, since: Instant, now: Instant, node: String?, userId: String? = null): List<Loaded> {
+    internal fun loadRows(sql: Sql, since: Instant, now: Instant, node: String?, userId: String? = null): List<Loaded> {
         val users = sql.query(
             """SELECT u.id, u.email, u.note, u.tg_username, u.tg_first_name, u.tg_last_name, u.created_at,
                       u.free_period_started_at, u.referred_by, u.telegram_id, u.tg_blocked_at, u.last_bot_active_at, u.tg_start_ref, u.tg_welcomed_at
@@ -420,7 +441,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         }.let { rows -> if (node == null) rows else rows.filter { node in it.nodeIds } }
     }
 
-    private fun matches(row: Loaded, q: AnalyticsUsersRules.Query, now: Instant): Boolean {
+    internal fun matches(row: Loaded, q: AnalyticsUsersRules.Query, now: Instant): Boolean {
         if (q.q != null && !AnalyticsUsersRules.matchesSearch(q.q, row.user.id, row.email, row.note, row.username, row.first, row.last)) return false
         if (q.plan != null && row.plan != q.plan) return false
         if (q.online == "1" || q.online == "true" || q.online == "online") {
@@ -506,7 +527,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         }
     }
 
-    private fun commercialSummary(rows: List<Loaded>, now: Instant, period: String): AnalyticsCommercialSummary {
+    internal fun commercialSummary(rows: List<Loaded>, now: Instant, period: String): AnalyticsCommercialSummary {
         val total = rows.size
         val newSince = when (period) {
             "24h" -> now.minus(Duration.ofHours(24))
@@ -533,7 +554,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         )
     }
 
-    private fun technicalSummary(rows: List<Loaded>): AnalyticsTechnicalSummary {
+    internal fun technicalSummary(rows: List<Loaded>): AnalyticsTechnicalSummary {
         val down = rows.sumOf { it.technical.traffic.down }
         val up = rows.sumOf { it.technical.traffic.up }
         val torrent = rows.sumOf { it.technical.traffic.torrentDown + it.technical.traffic.torrentUp }
@@ -683,7 +704,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         return Triple("web", null, null)
     }
 
-    private fun idList(ids: List<String>) = ids.joinToString(",")
+    internal fun idList(ids: List<String>) = ids.joinToString(",")
 
     private fun split(r: Row?) = if (r == null) TrafficSplit() else TrafficSplit(
         r.longOrNull("down") ?: 0, r.longOrNull("up") ?: 0, r.longOrNull("tdown") ?: 0, r.longOrNull("tup") ?: 0,
@@ -694,7 +715,7 @@ class AnalyticsUsers(private val ctx: Ctx, private val ent: Entitlements = Entit
         return if (all == 0L) null else (s.torrentDown + s.torrentUp) * 100.0 / all
     }
 
-    private fun periodStart(period: String, now: Instant): Instant = when (period) {
+    internal fun periodStart(period: String, now: Instant): Instant = when (period) {
         "24h" -> now.truncatedTo(ChronoUnit.HOURS).minus(23, ChronoUnit.HOURS)
         "7d" -> now.truncatedTo(ChronoUnit.DAYS).minus(6, ChronoUnit.DAYS)
         "30d" -> now.truncatedTo(ChronoUnit.DAYS).minus(29, ChronoUnit.DAYS)

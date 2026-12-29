@@ -1,45 +1,31 @@
-/** Concept chart for users analytics: sample series, source split, snapshot note. */
+/** Users analytics chart: series from the chart endpoint, source split, snapshot note. */
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Card, CardHeader, Chips } from "@/components/ui";
 import { niceTop } from "@/components/charts/DayBars";
 import { nearest } from "@/components/charts/LineChart";
 import { useWidth } from "@/components/charts/useWidth";
 import { useI18n } from "@/i18n";
-import { formatShortDate, type Lang } from "@/i18n/format";
+import { formatShortDate, localDay, type Lang } from "@/i18n/format";
 import { cn } from "@/lib/cn";
 import type { UserMode } from "./model";
 import {
-  SAMPLE_DAYS,
-  SNAPSHOT_FROM,
   SOURCE_COLOR,
-  SOURCE_KEYS,
   dayValue,
   seriesFor,
+  sourceLabel,
   sourceSplit,
-  type ChartDay,
+  type ChartPoint,
+  type ChartRes,
+  type ChartSource,
   type SeriesDef,
   type SeriesKey,
-  type SourceKey,
-} from "./usersChartSample";
+} from "./usersChartModel";
 
 type SplitMetric = "newUsers" | "paySum" | "paidActive";
 
-const SOURCE_LABEL: Record<SourceKey, string> = {
-  artikl02: "Referral from @{h}",
-  marina: "Referral from @{h}",
-  darginec: "Referral from @{h}",
-  other: "Other referrals",
-  organic: "No referral (organic)",
-};
-
-const SOURCE_HANDLE: Partial<Record<SourceKey, string>> = {
-  artikl02: "artikl02",
-  marina: "marina_v",
-  darginec: "darginec_63",
-};
-
 export function UsersChart({
   mode,
+  data,
   series,
   onSeries,
   split,
@@ -47,6 +33,7 @@ export function UsersChart({
   filtersOn,
 }: {
   mode: UserMode;
+  data: ChartRes;
   series: SeriesKey[];
   onSeries: (keys: SeriesKey[]) => void;
   split: boolean;
@@ -56,10 +43,16 @@ export function UsersChart({
   const { t, money, bytes, num, date, lang } = useI18n();
   const defs = seriesFor(mode);
   const [splitMetric, setSplitMetric] = useState<SplitMetric>("newUsers");
-  const visible = defs.filter((s) => series.includes(s.key));
+  const visible = defs.filter((s) => series.includes(s.key) && !(s.snapshot && filtersOn));
   const snapshotOn = visible.some((s) => s.snapshot);
+  const days = data.points;
+  const sources = data.sources;
 
-  const formatOf = (s: SeriesDef, v: number) => (s.money ? money(v, "RUB") : s.bytes ? bytes(v) : num(v, 0));
+  const formatOf = (s: SeriesDef, v: number) => {
+    const sign = v < 0 ? "-" : "";
+    const n = Math.abs(v);
+    return sign + (s.money ? money(n, "RUB") : s.bytes ? bytes(n) : num(n, 0));
+  };
 
   const toggle = (key: SeriesKey, snapshot?: boolean) => {
     if (snapshot && filtersOn) return;
@@ -71,7 +64,7 @@ export function UsersChart({
     <div className="mb-4">
       <div className={cn("mb-3 grid grid-cols-2 gap-3", split ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
         {(split ? [] : visible).slice(0, 4).map((s) => {
-          const delta = periodDelta(s);
+          const delta = periodDelta(days, s);
           return (
             <Card key={s.key} className="p-4">
               <div className="flex items-center gap-2 text-[13px] text-muted">
@@ -88,13 +81,13 @@ export function UsersChart({
           );
         })}
         {split
-          ? SOURCE_KEYS.map((k) => {
-              const total = SAMPLE_DAYS.reduce((a, d) => a + sourceSplit(d, splitMetric)[k], 0);
+          ? sources.map((src, i) => {
+              const total = splitMetric === "paySum" ? src.paySumMinor : splitMetric === "paidActive" ? src.paidActive : src.newUsers;
               return (
-                <Card key={k} className="p-4">
+                <Card key={src.key} className="p-4">
                   <div className="flex items-center gap-2 text-[13px] text-muted">
-                    <i aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: SOURCE_COLOR[k] }} />
-                    {sourceName(k, t)}
+                    <i aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: SOURCE_COLOR[i % SOURCE_COLOR.length] }} />
+                    {sourceLabel(src, t)}
                   </div>
                   <div className="mt-1 text-2xl font-extrabold text-ink-heading tnum">
                     {splitMetric === "paySum" ? money(total, "RUB") : num(total, 0)}
@@ -140,7 +133,7 @@ export function UsersChart({
         ) : (
           <div className="mb-3 flex flex-wrap gap-2">
             {defs.map((s) => {
-              const on = series.includes(s.key);
+              const on = series.includes(s.key) && !(s.snapshot && filtersOn);
               const blocked = !!s.snapshot && filtersOn;
               return (
                 <button
@@ -151,8 +144,8 @@ export function UsersChart({
                   title={
                     blocked
                       ? t("Segment snapshots cannot follow the current filters")
-                      : s.snapshot
-                        ? t("data from {d}", { d: date(SNAPSHOT_FROM) })
+                      : s.snapshot && data.snapshotFrom
+                        ? t("data from {d}", { d: date(data.snapshotFrom) })
                         : undefined
                   }
                   onClick={() => toggle(s.key, s.snapshot)}
@@ -170,22 +163,26 @@ export function UsersChart({
           </div>
         )}
 
-        {snapshotOn && !split ? <p className="mb-3 mt-0 text-xs text-muted">{t("data from {d}", { d: date(SNAPSHOT_FROM) })}</p> : null}
+        {snapshotOn && !split && data.snapshotFrom ? (
+          <p className="mb-3 mt-0 text-xs text-muted">{t("data from {d}", { d: date(data.snapshotFrom) })}</p>
+        ) : null}
 
-        {split && mode === "commercial" ? (
-          <SplitBars metric={splitMetric} />
+        {days.length < 2 ? (
+          <p className="mb-0 mt-2 text-muted">{t("No data yet.")}</p>
+        ) : split && mode === "commercial" ? (
+          <SplitBars days={days} sources={sources} metric={splitMetric} />
         ) : (
-          <LinePlot days={SAMPLE_DAYS} series={visible} formatOf={formatOf} lang={lang} />
+          <LinePlot days={days} series={visible} formatOf={formatOf} lang={lang} />
         )}
 
         {split && mode === "commercial" ? (
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted">
-            {SOURCE_KEYS.map((k) => {
-              const total = SAMPLE_DAYS.reduce((a, d) => a + sourceSplit(d, splitMetric)[k], 0);
+            {sources.map((src, i) => {
+              const total = splitMetric === "paySum" ? src.paySumMinor : splitMetric === "paidActive" ? src.paidActive : src.newUsers;
               return (
-                <span key={k} className="inline-flex items-center gap-1.5">
-                  <i aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: SOURCE_COLOR[k] }} />
-                  {sourceName(k, t)}
+                <span key={src.key} className="inline-flex items-center gap-1.5">
+                  <i aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: SOURCE_COLOR[i % SOURCE_COLOR.length] }} />
+                  {sourceLabel(src, t)}
                   <b className="font-semibold text-ink-heading tnum">{splitMetric === "paySum" ? money(total, "RUB") : num(total, 0)}</b>
                 </span>
               );
@@ -197,13 +194,8 @@ export function UsersChart({
   );
 }
 
-function sourceName(k: SourceKey, t: (s: string, a?: Record<string, unknown>) => string) {
-  const h = SOURCE_HANDLE[k];
-  return h ? t("Referral from @{h}", { h }) : t(SOURCE_LABEL[k]);
-}
-
-function periodDelta(s: SeriesDef) {
-  const vals = SAMPLE_DAYS.map((d) => dayValue(d, s.key)).filter((v): v is number => v != null);
+function periodDelta(days: ChartPoint[], s: SeriesDef) {
+  const vals = days.map((d) => dayValue(d, s.key)).filter((v): v is number => v != null);
   if (s.kind === "flow") {
     const end = vals.reduce((a, b) => a + b, 0);
     return { end, change: (vals.at(-1) ?? 0) - (vals[0] ?? 0) };
@@ -219,7 +211,7 @@ function LinePlot({
   formatOf,
   lang,
 }: {
-  days: ChartDay[];
+  days: ChartPoint[];
   series: SeriesDef[];
   formatOf: (s: SeriesDef, v: number) => string;
   lang: Lang;
@@ -237,7 +229,7 @@ function LinePlot({
   const maxL = Math.max(0, ...days.flatMap((d) => left.map((s) => dayValue(d, s.key) ?? 0)));
   const maxR = Math.max(0, ...days.flatMap((d) => right.map((s) => dayValue(d, s.key) ?? 0)));
   const topL = niceTop(maxL);
-  const topR = right[0]?.bytes ? Math.max(maxR, 1) : right[0]?.money ? niceTop(maxR) : niceTop(maxR);
+  const topR = right[0]?.bytes ? Math.max(maxR, 1) : niceTop(maxR);
   const ticks = [0, topL / 2, topL];
   const L = Math.max(36, 12 + String(Math.round(topL)).length * 8);
   const times = days.map((_, i) => i);
@@ -319,7 +311,7 @@ function LinePlot({
             textAnchor={i === 0 ? "start" : i === days.length - 1 ? "end" : "middle"}
             className="fill-muted text-[11px] tnum"
           >
-            {formatShortDate(lang, days[i].day)}
+            {formatShortDate(lang, localDay(days[i].ts))}
           </text>
         ))}
         {tip && at != null ? (
@@ -340,7 +332,7 @@ function LinePlot({
           className="pointer-events-none absolute top-0 z-10 min-w-[180px] rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow tnum"
           style={{ left: `${Math.min(72, Math.max(0, (x(at!) / W) * 100 - 8))}%` }}
         >
-          <b className="text-ink-heading">{date(tip.day)}</b>
+          <b className="text-ink-heading">{date(localDay(tip.ts))}</b>
           {series.map((s) => {
             const v = dayValue(tip, s.key);
             return (
@@ -359,18 +351,18 @@ function LinePlot({
   );
 }
 
-function SplitBars({ metric }: { metric: SplitMetric }) {
+function SplitBars({ days, sources, metric }: { days: ChartPoint[]; sources: ChartSource[]; metric: SplitMetric }) {
   const { t, money, num, date, lang } = useI18n();
   const [box, measured] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
-  const days = SAMPLE_DAYS;
   const W = Math.max(300, Math.min(1100, measured));
   const H = W < 600 ? 200 : 260;
   const R = 8,
     T = 10,
     B = 28;
-  const totals = days.map((d) => SOURCE_KEYS.reduce((a, k) => a + sourceSplit(d, metric)[k], 0));
-  const top = metric === "paySum" ? niceTop(Math.max(0, ...totals)) : niceTop(Math.max(0, ...totals));
+  const keys = sources.map((s) => s.key);
+  const totals = days.map((d) => keys.reduce((a, k) => a + (sourceSplit(d, metric)[k] ?? 0), 0));
+  const top = niceTop(Math.max(0, ...totals));
   const L = Math.max(36, 12 + String(Math.round(top)).length * 8);
   const n = days.length;
   const cw = (W - L - R) / n;
@@ -396,18 +388,27 @@ function SplitBars({ metric }: { metric: SplitMetric }) {
           const split = sourceSplit(d, metric);
           let base = y(0);
           return (
-            <g key={d.day} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
+            <g key={d.ts} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
               <rect x={L + i * cw} y={T} width={cw} height={H - T - B} className="fill-transparent" />
-              {SOURCE_KEYS.map((k) => {
-                const v = split[k];
+              {keys.map((k, j) => {
+                const v = split[k] ?? 0;
                 if (!v) return null;
                 const h = Math.max(1, y(0) - y(v));
                 base -= h;
-                return <rect key={k} x={L + i * cw + (cw - bw) / 2} y={base} width={bw} height={h} fill={SOURCE_COLOR[k]} />;
+                return (
+                  <rect
+                    key={k}
+                    x={L + i * cw + (cw - bw) / 2}
+                    y={base}
+                    width={bw}
+                    height={h}
+                    fill={SOURCE_COLOR[j % SOURCE_COLOR.length]}
+                  />
+                );
               })}
               {i % every === 0 ? (
                 <text x={L + i * cw + cw / 2} y={H - 8} textAnchor="middle" className="fill-muted text-[11px] tnum">
-                  {formatShortDate(lang, d.day)}
+                  {formatShortDate(lang, localDay(d.ts))}
                 </text>
               ) : null}
             </g>
@@ -420,18 +421,18 @@ function SplitBars({ metric }: { metric: SplitMetric }) {
           className="pointer-events-none absolute top-0 z-10 min-w-[200px] rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow tnum"
           style={{ left: `${Math.min(70, Math.max(0, ((hover + 0.5) / n) * 100 - 10))}%` }}
         >
-          <b className="text-ink-heading">{date(tip.day)}</b>
-          {SOURCE_KEYS.map((k) => (
-            <div key={k} className="flex items-center justify-between gap-4">
+          <b className="text-ink-heading">{date(localDay(tip.ts))}</b>
+          {sources.map((src, i) => (
+            <div key={src.key} className="flex items-center justify-between gap-4">
               <span className="inline-flex items-center gap-1.5">
-                <i aria-hidden="true" className="size-2 rounded-sm" style={{ background: SOURCE_COLOR[k] }} />
-                {sourceName(k, t)}
+                <i aria-hidden="true" className="size-2 rounded-sm" style={{ background: SOURCE_COLOR[i % SOURCE_COLOR.length] }} />
+                {sourceLabel(src, t)}
               </span>
-              <span>{fmt(sourceSplit(tip, metric)[k])}</span>
+              <span>{fmt(sourceSplit(tip, metric)[src.key] ?? 0)}</span>
             </div>
           ))}
           <div className="mt-1 border-t border-line pt-1 font-semibold text-ink-heading">
-            {t("Total")} {fmt(SOURCE_KEYS.reduce((a, k) => a + sourceSplit(tip, metric)[k], 0))}
+            {t("Total")} {fmt(keys.reduce((a, k) => a + (sourceSplit(tip, metric)[k] ?? 0), 0))}
           </div>
         </div>
       ) : null}

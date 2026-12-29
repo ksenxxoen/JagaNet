@@ -1197,6 +1197,68 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AnalyticsUsersRes'}
         default: {$ref: '#/components/responses/Error'}
+  /v1/admin/analytics/users/chart:
+    get:
+      tags: [owner]
+      summary: Users analytics time series for the current filters
+      operationId: getAdminAnalyticsUsersChart
+      parameters:
+      - name: period
+        in: query
+        schema: {type: string, enum: [24h, 7d, 30d, 90d, all], default: 7d}
+      - name: q
+        in: query
+        schema: {type: string}
+      - name: mode
+        in: query
+        schema: {type: string, enum: [commercial, technical], default: commercial}
+      - name: plan
+        in: query
+        schema: {type: string, enum: [pro, test, free]}
+      - name: online
+        in: query
+        schema: {type: string, enum: [online, offline, never]}
+      - name: node
+        in: query
+        schema: {type: string}
+      - name: sort
+        in: query
+        schema: {type: string}
+      - name: segment
+        in: query
+        schema: {type: string}
+      - name: subStatus
+        in: query
+        schema: {type: string}
+      - name: payment
+        in: query
+        schema: {type: string}
+      - name: source
+        in: query
+        schema: {type: string}
+      - name: activity
+        in: query
+        schema: {type: string}
+      - name: client
+        in: query
+        schema: {type: string}
+      - name: protocol
+        in: query
+        schema: {type: string}
+      - name: ipLimit
+        in: query
+        schema: {type: string}
+      - name: torrent
+        in: query
+        schema: {type: string}
+      description: 'Owner only: 401 without a session, 403 for other users.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnalyticsUsersChartRes'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/admin/analytics/users/{id}:
     get:
       tags: [owner]
@@ -2773,6 +2835,56 @@ components:
         technicalSummary: {$ref: '#/components/schemas/AnalyticsTechnicalSummary'}
       required: [period, users, mode, total, page, pageSize]
       x-kotlin: dev.jaganet.api.AnalyticsUsersRes
+    AnalyticsUsersChartSource:
+      type: object
+      properties:
+        key: {type: string}
+        handle: {type: string}
+        name: {type: string}
+        newUsers: {type: integer, format: int32}
+        paySumMinor: {type: integer, format: int64}
+        paidActive: {type: integer, format: int32}
+      required: [key, newUsers, paySumMinor, paidActive]
+      x-kotlin: dev.jaganet.api.AnalyticsUsersChartSource
+    AnalyticsUsersChartPoint:
+      type: object
+      properties:
+        ts: {type: string}
+        newUsers: {type: integer, format: int32}
+        paidActive: {type: integer, format: int32}
+        trial: {type: integer, format: int32}
+        paySumMinor: {type: integer, format: int64}
+        payCount: {type: integer, format: int32}
+        firstPays: {type: integer, format: int32}
+        renewals: {type: integer, format: int32}
+        churnRisk: {type: integer, format: int32}
+        hotLeads: {type: integer, format: int32}
+        activeUsers: {type: integer, format: int32}
+        newDevices: {type: integer, format: int32}
+        trafficBytes: {type: integer, format: int64}
+        violations: {type: integer, format: int32}
+        onlinePeak: {type: integer, format: int32}
+        newBySource: {type: object, additionalProperties: {type: integer, format: int32}}
+        payBySource: {type: object, additionalProperties: {type: integer, format: int64}}
+        paidBySource: {type: object, additionalProperties: {type: integer, format: int32}}
+      required: [ts, newUsers, paidActive, trial, paySumMinor, payCount, firstPays, renewals, activeUsers, newDevices, trafficBytes, onlinePeak, newBySource, payBySource, paidBySource]
+      x-kotlin: dev.jaganet.api.AnalyticsUsersChartPoint
+    AnalyticsUsersChartRes:
+      type: object
+      properties:
+        period: {type: string}
+        bucket: {type: string}
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsUsersChartPoint'}
+        sources:
+          type: array
+          items: {$ref: '#/components/schemas/AnalyticsUsersChartSource'}
+        snapshotFrom: {type: string}
+        snapshotsFiltered: {type: boolean}
+        filteredUsers: {type: integer, format: int32}
+      required: [period, bucket, points, sources, snapshotsFiltered, filteredUsers]
+      x-kotlin: dev.jaganet.api.AnalyticsUsersChartRes
     AnalyticsUserCommercial:
       type: object
       properties:

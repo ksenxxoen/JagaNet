@@ -80,6 +80,9 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
             runCatching { services.hostkey.warm() }.onFailure { log.error("hoster inventory warm-up failed", it) }
         }
         launch {
+            runCatching { services.analyticsUsers.captureSegmentSnapshot() }.onFailure { log.error("analytics segment snapshot failed", it) }
+        }
+        launch {
             runCatching { services.tunnels.resyncLocalPeers() }
                 .onSuccess { log.info("VPN peers in place: {}", it) }.onFailure { log.error("peer sync failed", it) }
         }
@@ -93,6 +96,7 @@ fun serve(ctx: Ctx, collectEveryMs: Long, wait: Boolean = true, background: (sus
                 runCatching { ctx.db.run { services.ipLimits.prune(it, ctx.now()) } }.onFailure { log.error("IP limit cleanup failed", it) }
                 // Node health samples for the status page are kept 30 days.
                 runCatching { services.nodes.pruneMetrics() }.onFailure { log.error("node metrics cleanup failed", it) }
+                runCatching { services.analyticsUsers.captureSegmentSnapshot() }.onFailure { log.error("analytics segment snapshot failed", it) }
                 delay(3_600_000L)
             }
         }

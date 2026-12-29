@@ -191,6 +191,39 @@ class ApiClient(
         if (online != null) parameter("online", online)
         if (node != null) parameter("node", node)
     }
+    suspend fun analyticsUsersChart(
+        period: String = "7d",
+        q: String? = null,
+        mode: String? = null,
+        segment: String? = null,
+        subStatus: String? = null,
+        payment: String? = null,
+        source: String? = null,
+        activity: String? = null,
+        client: String? = null,
+        protocol: String? = null,
+        ipLimit: String? = null,
+        torrent: String? = null,
+        plan: String? = null,
+        online: String? = null,
+        node: String? = null,
+    ): AnalyticsUsersChartRes = get("admin/analytics/users/chart") {
+        parameter("period", period)
+        if (q != null) parameter("q", q)
+        if (mode != null) parameter("mode", mode)
+        if (segment != null) parameter("segment", segment)
+        if (subStatus != null) parameter("subStatus", subStatus)
+        if (payment != null) parameter("payment", payment)
+        if (source != null) parameter("source", source)
+        if (activity != null) parameter("activity", activity)
+        if (client != null) parameter("client", client)
+        if (protocol != null) parameter("protocol", protocol)
+        if (ipLimit != null) parameter("ipLimit", ipLimit)
+        if (torrent != null) parameter("torrent", torrent)
+        if (plan != null) parameter("plan", plan)
+        if (online != null) parameter("online", online)
+        if (node != null) parameter("node", node)
+    }
     suspend fun analyticsUser(id: String, period: String = "7d"): AnalyticsUserRes = get("admin/analytics/users/$id") { parameter("period", period) }
     suspend fun adminTariffs(): AdminTariffsRes = get("admin/tariffs")
     suspend fun createTariff(req: TariffReq): AdminTariffsRes = post("admin/tariffs", req)

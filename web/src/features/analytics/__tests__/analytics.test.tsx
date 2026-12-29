@@ -183,6 +183,47 @@ describe("#/analytics", () => {
     expect(await screen.findByText("Currently online")).toBeInTheDocument();
   });
 
+  it("users: Table / Chart toggle loads the chart and keeps it in the address", async () => {
+    const user = userEvent.setup();
+    const point = {
+      ts: "2026-10-15T00:00:00Z",
+      newUsers: 2,
+      paidActive: 1,
+      trial: 0,
+      paySumMinor: 30000,
+      payCount: 1,
+      firstPays: 1,
+      renewals: 0,
+      activeUsers: 1,
+      newDevices: 0,
+      trafficBytes: 1000,
+      onlinePeak: 1,
+      newBySource: { organic: 2 },
+      payBySource: { organic: 30000 },
+      paidBySource: { organic: 1 },
+    };
+    mockApi({
+      ...owner,
+      "GET /admin/analytics/users": usersList,
+      "GET /admin/analytics/users/chart": {
+        period: "7d",
+        bucket: "day",
+        points: [point, { ...point, ts: "2026-10-16T00:00:00Z", newUsers: 1, paidActive: 1 }],
+        sources: [{ key: "organic", newUsers: 3, paySumMinor: 30000, paidActive: 1 }],
+        snapshotsFiltered: false,
+        filteredUsers: 1,
+      },
+    });
+    const { router } = renderApp("/analytics?view=users");
+    expect(await screen.findByRole("button", { name: "Table" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Chart" }));
+    expect(await screen.findByText("Users over time")).toBeInTheDocument();
+    expect(router.state.location.search).toMatchObject({ view: "users", chart: "1" });
+    expect(localStorage.getItem("anUsersChart")).toBe("1");
+    await user.click(screen.getByRole("button", { name: "Table" }));
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+  });
+
   it("a segment pill shows what the status means on hover", async () => {
     const user = userEvent.setup();
     mockApi({

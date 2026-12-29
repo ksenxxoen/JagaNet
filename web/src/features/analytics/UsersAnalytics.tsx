@@ -8,9 +8,9 @@ import { cn } from "@/lib/cn";
 import { store } from "@/lib/storage";
 import { SegmentBadge } from "./SegmentBadge";
 import { isOnline, torrentShare, total, userName, type AnalyticsPeriod, type UserMode } from "./model";
-import { usersAnalyticsQuery } from "./queries";
+import { usersAnalyticsQuery, usersChartQuery } from "./queries";
 import { UsersChart } from "./UsersChart";
-import { SAMPLE_DAYS, parseSeries, type SeriesKey } from "./usersChartSample";
+import { parseSeries, type SeriesKey } from "./usersChartModel";
 import type { Schema } from "@/api/typed";
 
 type User = Schema<"AnalyticsUser">;
@@ -52,25 +52,25 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
     s.torrent ||
     s.online
   );
-  const q = useQuery(
-    usersAnalyticsQuery({
-      period,
-      q: s.q ?? "",
-      mode,
-      sort,
-      page,
-      segment: s.segment,
-      subStatus: s.subStatus,
-      payment: s.payment,
-      source: s.source,
-      activity: s.activity,
-      client: s.client,
-      protocol: s.protocol,
-      ipLimit: s.ipLimit,
-      torrent: s.torrent,
-      online: s.online === "online" || s.online === "offline" || s.online === "never" ? s.online : undefined,
-    }),
-  );
+  const filter = {
+    period,
+    q: s.q ?? "",
+    mode,
+    sort,
+    page,
+    segment: s.segment,
+    subStatus: s.subStatus,
+    payment: s.payment,
+    source: s.source,
+    activity: s.activity,
+    client: s.client,
+    protocol: s.protocol,
+    ipLimit: s.ipLimit,
+    torrent: s.torrent,
+    online: s.online === "online" || s.online === "offline" || s.online === "never" ? s.online : undefined,
+  } as const;
+  const q = useQuery(usersAnalyticsQuery(filter));
+  const chart = useQuery({ ...usersChartQuery(filter), enabled: chartOn });
 
   const set = (patch: Record<string, string | undefined>, resetPage = true) => {
     const next: Record<string, string | undefined> = { ...s, view: "users", period, ...patch };
@@ -86,35 +86,8 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
   if (!q.data) return <Spinner />;
   const r = q.data;
   const pages = Math.max(1, Math.ceil((r.total || 0) / (r.pageSize || 10)));
-  const last = SAMPLE_DAYS[SAMPLE_DAYS.length - 1];
-  const sampleNew = SAMPLE_DAYS.reduce((a, d) => a + d.newUsers, 0);
-  const samplePay = SAMPLE_DAYS.reduce((a, d) => a + d.paySumMinor, 0);
-  const sampleOrders = SAMPLE_DAYS.reduce((a, d) => a + d.payCount, 0);
-  const sampleTraffic = SAMPLE_DAYS.reduce((a, d) => a + d.trafficBytes, 0);
-  const commercial = chartOn
-    ? {
-        usersTotal: 269,
-        usersNew: sampleNew,
-        paidActive: last.paidActive,
-        paidSharePct: (last.paidActive / 269) * 100,
-        trialActive: last.trial,
-        ltvMinor: samplePay,
-        avgCheckMinor: sampleOrders ? Math.round(samplePay / sampleOrders) : 0,
-        paidOrders: sampleOrders,
-        churnRisk: last.churnRisk ?? 0,
-        hotLeads: last.hotLeads ?? 0,
-      }
-    : r.commercialSummary;
-  const technical = chartOn
-    ? {
-        onlineNow: last.onlinePeak,
-        usersTotal: 269,
-        traffic: { down: Math.round(sampleTraffic * 0.82), up: Math.round(sampleTraffic * 0.18), torrentDown: 0, torrentUp: 0 },
-        torrentSharePct: 4.2,
-        torrentHeavyUsers: 3,
-        ipLimitUsers: last.violations ?? 0,
-      }
-    : r.technicalSummary;
+  const commercial = r.commercialSummary;
+  const technical = r.technicalSummary;
 
   return (
     <>
@@ -349,14 +322,21 @@ export function UsersAnalytics({ period }: { period: AnalyticsPeriod }) {
       </Card>
 
       {chartOn ? (
-        <UsersChart
-          mode={mode}
-          series={series}
-          onSeries={(keys: SeriesKey[]) => set({ series: keys.join(",") }, false)}
-          split={splitOn}
-          onSplit={(on) => set({ split: on ? "source" : undefined }, false)}
-          filtersOn={filtersOn}
-        />
+        chart.isError ? (
+          <ErrorState error={chart.error} onRetry={() => void chart.refetch()} />
+        ) : !chart.data ? (
+          <Spinner />
+        ) : (
+          <UsersChart
+            mode={mode}
+            data={chart.data}
+            series={series}
+            onSeries={(keys: SeriesKey[]) => set({ series: keys.join(",") }, false)}
+            split={splitOn}
+            onSplit={(on) => set({ split: on ? "source" : undefined }, false)}
+            filtersOn={filtersOn}
+          />
+        )
       ) : (
         <div className="overflow-x-auto">
           <Table>
