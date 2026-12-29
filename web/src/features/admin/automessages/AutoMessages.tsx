@@ -77,9 +77,6 @@ export default function AutoMessages() {
   const setDraft = (next: RuleReq | ((prev: RuleReq) => RuleReq)) =>
     setEdited((prev) => (typeof next === "function" ? next(prev ?? draft) : next));
   const [match, setMatch] = useState<number | null>(null);
-  const savedCooldown = q.data?.userCooldownMinutes ?? 5;
-  const [cooldownDraft, setCooldownDraft] = useState<number | null>(null);
-  const cooldown = cooldownDraft ?? savedCooldown;
   const { confirm, dialog } = useConfirm();
 
   useEffect(() => {
@@ -137,13 +134,6 @@ export default function AutoMessages() {
     success: t("Test sent to your Telegram"),
   });
 
-  const saveCooldown = useApiMutation({
-    mutationFn: (userCooldownMinutes: number) => put("/admin/auto-messages/settings", { body: { userCooldownMinutes } }),
-    success: t("Saved"),
-    invalidate: [keys.admin.autoMessages()],
-    onSuccess: () => setCooldownDraft(null),
-  });
-
   const buttonLabel = (id: ButtonAction) => t(BUTTONS.find((x) => x.id === id)?.label ?? id);
   const messageText = draft.messageText;
   const preview = useMemo(() => renderPreview(messageText || " "), [messageText]);
@@ -175,31 +165,6 @@ export default function AutoMessages() {
           + {t("New rule")}
         </Button>
       </div>
-
-      <Card className="mb-5 p-4 sm:p-5">
-        <h3 className="mb-1 mt-0 text-[15px] font-semibold text-ink-heading">{t("Notification frequency")}</h3>
-        <p className="mb-1 mt-0 text-sm text-muted">{t("No more than one message every {n} minutes per user", { n: cooldown })}</p>
-        <p className="mb-1 mt-0 text-xs text-muted">
-          {t("If the condition no longer matches when the wait ends, the message is not sent.")}
-        </p>
-        <p className="mb-3 mt-0 text-xs text-muted">{t("0 turns the limit off.")}</p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <label className="block sm:w-36">
-            <Caption>{t("Minutes")}</Caption>
-            <Input
-              aria-label={t("Notification frequency")}
-              type="number"
-              min={0}
-              max={1440}
-              value={cooldown}
-              onChange={(e) => setCooldownDraft(Math.min(1440, Math.max(0, Number(e.target.value) || 0)))}
-            />
-          </label>
-          <Button className="sm:mt-5" onClick={() => saveCooldown.mutate(cooldown)} disabled={saveCooldown.isPending}>
-            {t("Save")}
-          </Button>
-        </div>
-      </Card>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(220px,250px)_minmax(0,1fr)_minmax(250px,300px)]">
         <div>
