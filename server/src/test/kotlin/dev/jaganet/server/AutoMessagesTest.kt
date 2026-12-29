@@ -74,12 +74,18 @@ class AutoMessagesTest {
         return id
     }
 
-    private suspend fun Harness.paid(userId: String, start: Instant, end: Instant, renewal: Boolean = false) {
+    private suspend fun Harness.paid(
+        userId: String,
+        start: Instant,
+        end: Instant,
+        renewal: Boolean = false,
+        tariffName: String? = null,
+    ) {
         ctx.db.run {
             it.exec(
-                """INSERT INTO subscriptions (user_id, product_id, source, status, is_renewal, started_at, expires_at, external_id)
-                   VALUES (?::uuid, 'pro', 'web', 'active', ?, ?, ?, ?)""",
-                userId, renewal, start, end, "ord-${UUID.randomUUID()}",
+                """INSERT INTO subscriptions (user_id, product_id, source, status, is_renewal, started_at, expires_at, external_id, tariff_name)
+                   VALUES (?::uuid, 'pro', 'web', 'active', ?, ?, ?, ?, ?)""",
+                userId, renewal, start, end, "ord-${UUID.randomUUID()}", tariffName,
             )
         }
     }
@@ -278,7 +284,10 @@ class AutoMessagesTest {
         clock = Instant.parse("2026-10-15T12:00:00Z")
         assertTrue(services.autoMessages.inQuietWindow(10, 21, clock))
         assertFalse(services.autoMessages.inQuietWindow(10, 21, Instant.parse("2026-10-15T08:00:00Z")))
-        assertEquals("Hi 3 31.12.2026 https://example", services.autoMessages.render("Hi {days_left} {expires_at} {ref_link}", 3, "31.12.2026", "https://example"))
+        assertEquals(
+            "Hi 3 31.12.2026 https://example пробный",
+            services.autoMessages.render("Hi {days_left} {expires_at} {ref_link} {tariff}", 3, "31.12.2026", "https://example", "пробный"),
+        )
         assertEquals(rule.id, services.autoMessages.list().rules.first { it.id == rule.id }.id)
     }
 
@@ -350,6 +359,84 @@ class AutoMessagesTest {
         val guideBtn = tg.sent.last()["reply_markup"]!!.jsonObject["inline_keyboard"]!!.jsonArray.single().jsonArray.single().jsonObject
         assertEquals("connect", guideBtn["callback_data"]!!.jsonPrimitive.content)
         assertEquals("Connect VPN", guideBtn["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `placeholders use current access, not the trigger event`() = harness(mapOf("FREE_DAYS" to "10")) {
+        val trial = person(601, created = clock.minus(Duration.ofDays(2)))
+        val paidUser = person(602)
+        paid(paidUser, clock.minus(Duration.ofDays(4)), clock.plus(Duration.ofDays(20)), tariffName = "Pro 12")
+        val none = person(603, created = clock.minus(Duration.ofDays(20)))
+        val unnamed = person(604)
+        paid(unnamed, clock.minus(Duration.ofDays(4)), clock.plus(Duration.ofDays(12)))
+        ctx.db.run { it.exec("UPDATE users SET lang='en' WHERE id=?::uuid", unnamed) }
+
+        val svc = services.autoMessages
+        val trialMatch = svc.matchingNow(draft(AutoMessageTrigger.REGISTERED_NOT_CONNECTED, 1)).first { it.userId == trial }
+        assertEquals(8, trialMatch.daysLeft)
+        assertEquals(clock.minus(Duration.ofDays(2)).plus(Duration.ofDays(10)), trialMatch.accessEnd)
+        assertEquals("trial", trialMatch.accessKind)
+
+        val paidMatch = svc.matchingNow(draft(AutoMessageTrigger.FIRST_PAYMENT, 3)).first { it.userId == paidUser }
+        assertEquals(20, paidMatch.daysLeft)
+        assertEquals(clock.plus(Duration.ofDays(20)), paidMatch.accessEnd)
+        assertEquals("paid", paidMatch.accessKind)
+        assertEquals("Pro 12", paidMatch.tariffName)
+        assertEquals(clock.minus(Duration.ofDays(4)), paidMatch.expiresAt)
+
+        val noneMatch = svc.matchingNow(draft(AutoMessageTrigger.REGISTERED_NOT_CONNECTED, 1)).first { it.userId == none }
+        assertEquals(0, noneMatch.daysLeft)
+        assertEquals(null, noneMatch.accessEnd)
+        assertEquals("none", noneMatch.accessKind)
+
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.REGISTERED_NOT_CONNECTED, enabled = true, text = "{tariff}|{days_left}|{expires_at}").copy(offsetValue = 1),
+        )
+        services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.FIRST_PAYMENT, enabled = true, text = "{tariff}|{days_left}|{expires_at}").copy(offsetValue = 3),
+        )
+        val tg = RecordingTelegram()
+        svc.tick(tg)
+        val texts = tg.sent.associate { it["chat_id"]!!.jsonPrimitive.content to it["text"]!!.jsonPrimitive.content }
+        assertEquals("пробный|8|23.10.2026", texts["601"])
+        assertEquals("нет активного тарифа|0|", texts["603"])
+        assertEquals("Pro 12|20|04.11.2026", texts["602"])
+        assertEquals("paid|12|27.10.2026", texts["604"])
+        assertEquals("trial", svc.tariffLabel("trial", null, dev.jaganet.api.i18n.Lang.EN))
+        assertEquals("paid", svc.tariffLabel("paid", null, dev.jaganet.api.i18n.Lang.EN))
+        assertEquals("no active tariff", svc.tariffLabel("none", null, dev.jaganet.api.i18n.Lang.EN))
+        assertEquals("пробный", svc.tariffLabel("trial", null, dev.jaganet.api.i18n.Lang.RU))
+        assertEquals("платный", svc.tariffLabel("paid", null, dev.jaganet.api.i18n.Lang.RU))
+        assertEquals("нет активного тарифа", svc.tariffLabel("none", null, dev.jaganet.api.i18n.Lang.RU))
+    }
+
+    @Test fun `minute offsets match, estimate and persist`() = harness {
+        val due = person(701, created = clock.minus(Duration.ofMinutes(40)))
+        val recent = person(702, created = clock.minus(Duration.ofMinutes(10)))
+        val ids = services.autoMessages.matchingNow(
+            draft(AutoMessageTrigger.START_NO_PURCHASE, 30, AutoMessageOffsetUnit.MINUTES),
+        ).map { it.userId }.toSet()
+        assertTrue(due in ids)
+        assertFalse(recent in ids)
+
+        val created = services.autoMessages.create(
+            req(trigger = AutoMessageTrigger.START_NO_PURCHASE).copy(offsetValue = 30, offsetUnit = AutoMessageOffsetUnit.MINUTES),
+        )
+        assertEquals(AutoMessageOffsetUnit.MINUTES, created.offsetUnit)
+        assertEquals(30, created.offsetValue)
+
+        val owner = signIn("owner@test.dev")
+        val estimate = json.decodeFromString<dev.jaganet.api.AutoMessageEstimateRes>(
+            b.client.post("/v1/admin/auto-messages/estimate") {
+                header("Authorization", "Bearer ${owner.session.token}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"triggerType":"start_no_purchase","offsetValue":30,"offsetUnit":"minutes","audienceFilter":"all_tg","frequency":"once_ever"}""")
+            }.bodyAsText(),
+        )
+        assertTrue(estimate.matching >= 1)
+        assertEquals(
+            "minutes",
+            ctx.db.run { it.one("SELECT offset_unit FROM auto_message_rules WHERE id=?::uuid", created.id) }!!.str("offset_unit"),
+        )
     }
 
     private fun chatHost(userId: String) = (userId.hashCode().and(0x7fffffff) % 200) + 2

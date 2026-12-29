@@ -173,4 +173,7 @@ internal val serverStrings: List<S> = listOf(
     S("Choose at least one user", "Выберите хотя бы одного пользователя", "Wähle mindestens einen Nutzer"),
     S("Too many selected users", "Слишком много выбранных пользователей", "Zu viele ausgewählte Nutzer"),
     S("Message text is required", "Нужен текст сообщения", "Nachrichtentext ist erforderlich"),
+    S("trial", "пробный", "Probe"),
+    S("paid", "платный", "bezahlt"),
+    S("no active tariff", "нет активного тарифа", "kein aktiver Tarif"),
 )

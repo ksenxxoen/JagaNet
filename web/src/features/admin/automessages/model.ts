@@ -47,12 +47,13 @@ export const BUTTONS: { id: ButtonAction; label: string }[] = [
 ];
 
 export const VARS = [
+  { token: "{tariff}", label: "Tariff" },
   { token: "{days_left}", label: "Days left" },
   { token: "{expires_at}", label: "End date" },
   { token: "{ref_link}", label: "Referral link" },
 ] as const;
 
-export const SAMPLE = { days_left: "3", expires_at: "31.12.2026", ref_link: "https://t.me/BoopVPN_bot?start=ref_demo" };
+export const SAMPLE = { tariff: "пробный", days_left: "3", expires_at: "31.12.2026", ref_link: "https://t.me/BoopVPN_bot?start=ref_demo" };
 
 /** Trial-only recipients never match after the trial has already ended. */
 export function audiencesFor(trigger: Trigger): { id: Audience; label: string }[] {
@@ -102,6 +103,7 @@ export function toReq(rule: Rule): RuleReq {
 
 export function renderPreview(text: string, sample = SAMPLE): string {
   return text
+    .replaceAll("{tariff}", sample.tariff)
     .replaceAll("{days_left}", sample.days_left)
     .replaceAll("{expires_at}", sample.expires_at)
     .replaceAll("{ref_link}", sample.ref_link);

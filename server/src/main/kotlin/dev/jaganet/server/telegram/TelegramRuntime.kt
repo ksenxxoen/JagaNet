@@ -88,7 +88,7 @@ fun Application.startTelegramBot(s: Services) {
         delay(60_000)
         while (true) {
             runCatching { s.autoMessages.tick(api) }.onFailure { log.warn("Telegram auto-messages: ${it.message}") }
-            delay(5 * 60_000L)
+            delay(60_000L)
         }
     }
 }

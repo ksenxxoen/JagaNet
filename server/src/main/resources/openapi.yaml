@@ -2988,7 +2988,7 @@ components:
       required: [matching]
       x-kotlin: dev.jaganet.api.AutoMessageEstimateRes
     AutoMessageFrequency: {type: string, enum: [once_ever, once_per_period, once_per_7d, once_per_30d], x-kotlin: dev.jaganet.api.AutoMessageFrequency}
-    AutoMessageOffsetUnit: {type: string, enum: [hours, days], x-kotlin: dev.jaganet.api.AutoMessageOffsetUnit}
+    AutoMessageOffsetUnit: {type: string, enum: [minutes, hours, days], x-kotlin: dev.jaganet.api.AutoMessageOffsetUnit}
     AutoMessageRule:
       type: object
       properties:

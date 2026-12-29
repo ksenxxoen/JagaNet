@@ -1502,6 +1502,7 @@ enum class AutoMessageTrigger {
 
 @Serializable
 enum class AutoMessageOffsetUnit {
+    @SerialName("minutes") MINUTES,
     @SerialName("hours") HOURS,
     @SerialName("days") DAYS,
 }
