@@ -451,7 +451,8 @@ function buttonText(button: string, t: (k: string) => string) {
 
 function statusText(status: string, t: (k: string) => string) {
   if (status === "sending") return t("Sending");
-  if (status === "done" || status === "delivered") return t("Done");
+  if (status === "done") return t("Done");
+  if (status === "delivered") return t("Delivered");
   if (status === "failed" || status === "error") return t("Failed");
   if (status === "blocked") return t("Blocked the bot");
   if (status === "pending") return t("Pending");
