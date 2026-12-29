@@ -151,7 +151,7 @@ class Entitlements(private val ctx: Ctx) {
         return CurrentAccess(AccessKind.NONE, null, null, ended, 0, e, hadSubscription = hadSub)
     }
 
-    /** Free-period start: the dedicated column, else registration (rows from before V41). */
+    /** Free-period start: the dedicated column, else registration (rows from before V42). */
     fun freePeriodStart(sql: Sql, userId: String): Instant? =
         sql.one("SELECT created_at, free_period_started_at FROM users WHERE id=?::uuid", userId)?.let(::freePeriodStart)
 
