@@ -2573,7 +2573,7 @@ export interface components {
         /** @enum {string} */
         AutoMessageFrequency: "once_ever" | "once_per_period" | "once_per_7d" | "once_per_30d";
         /** @enum {string} */
-        AutoMessageOffsetUnit: "hours" | "days";
+        AutoMessageOffsetUnit: "minutes" | "hours" | "days";
         AutoMessageRule: {
             id: string;
             name: string;

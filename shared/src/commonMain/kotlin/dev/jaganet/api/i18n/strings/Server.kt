@@ -165,4 +165,7 @@ internal val serverStrings: List<S> = listOf(
     S("Telegram bot is not set up", "Telegram-бот ещё не настроен", "Der Telegram-Bot ist noch nicht eingerichtet"),
     S("Link Telegram to the owner account first", "Сначала привяжите Telegram к аккаунту владельца", "Verknüpfe zuerst Telegram mit dem Inhaberkonto"),
     S("Message text is required", "Нужен текст сообщения", "Nachrichtentext ist erforderlich"),
+    S("trial", "пробный", "Probe"),
+    S("paid", "платный", "bezahlt"),
+    S("no active tariff", "нет активного тарифа", "kein aktiver Tarif"),
 )

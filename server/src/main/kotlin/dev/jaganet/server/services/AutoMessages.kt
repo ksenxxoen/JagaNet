@@ -127,7 +127,7 @@ class AutoMessages(
         val chat = owner.longOrNull("telegram_id") ?: throw badRequest("Link Telegram to the owner account first")
         val rule = resolveTestRule(ruleId, draft)
         val lang = Lang.of(owner.strOrNull("lang")) ?: Lang.DEFAULT
-        val text = render(rule.messageText, SAMPLE_DAYS, SAMPLE_EXPIRES, sampleRef(owner.str("referral_code")), lang)
+        val text = render(rule.messageText, SAMPLE_DAYS, SAMPLE_EXPIRES, sampleRef(owner.str("referral_code")), SAMPLE_TARIFF, lang)
         deliver(bot, chat, text, rule.buttonAction, lang)
     }
 
@@ -149,11 +149,25 @@ class AutoMessages(
     internal suspend fun matchingNow(draft: Draft, ruleId: String? = null): List<Match> =
         ctx.db.run { sql -> matching(sql, draft, ruleId) }
 
-    internal fun render(template: String, daysLeft: Int, expiresAt: String, refLink: String, lang: Lang = Lang.DEFAULT): String =
+    internal fun render(
+        template: String,
+        daysLeft: Int,
+        expiresAt: String,
+        refLink: String,
+        tariff: String,
+        lang: Lang = Lang.DEFAULT,
+    ): String =
         template
+            .replace("{tariff}", tariff)
             .replace("{days_left}", daysLeft.toString())
             .replace("{expires_at}", expiresAt)
             .replace("{ref_link}", refLink)
+
+    internal fun tariffLabel(kind: String, storedName: String?, lang: Lang): String = when (kind) {
+        "paid" -> storedName?.trim()?.takeIf { it.isNotEmpty() } ?: I18n.tr(lang, "paid")
+        "trial" -> I18n.tr(lang, "trial")
+        else -> I18n.tr(lang, "no active tariff")
+    }
 
     internal fun inQuietWindow(start: Int, end: Int, at: Instant = ctx.now()): Boolean {
         val hour = at.atZone(zone).hour
@@ -217,6 +231,7 @@ class AutoMessages(
             if (!audienceOk(sql, row, draft.audience, now)) return@mapNotNull null
             val period = periodKey(draft, row, now)
             if (ruleId != null && alreadySent(seen, row.str("id"), period, draft.frequency)) return@mapNotNull null
+            val accessEnd = row.instantOrNull("access_end")
             Match(
                 userId = row.str("id"),
                 chatId = row.long("telegram_id"),
@@ -224,7 +239,10 @@ class AutoMessages(
                 referralCode = row.str("referral_code"),
                 periodKey = period,
                 expiresAt = row.instantOrNull("expires_at"),
-                daysLeft = daysLeft(row.instantOrNull("expires_at"), now),
+                accessEnd = accessEnd,
+                daysLeft = daysLeft(accessEnd, now),
+                accessKind = row.str("access_kind"),
+                tariffName = row.strOrNull("access_tariff"),
             )
         }
     }
@@ -347,7 +365,31 @@ class AutoMessages(
             AutoMessageTrigger.PAID_NOT_CONNECTED -> arrayOf(now.minus(offset), now)
             AutoMessageTrigger.INACTIVE_DAYS -> arrayOf(now, now, now.minus(offset))
         }
-        return sql.query(sqlText, *args)
+        // Current access for placeholders: paid subscription, else a running trial, else none.
+        // The trigger event stays in expires_at for once-per-period keys.
+        val accessTrialEnd = trialEndSql("q")
+        val wrapped = """SELECT q.*,
+              CASE
+                WHEN paid.expires_at IS NOT NULL THEN paid.expires_at
+                WHEN $accessTrialEnd IS NOT NULL AND $accessTrialEnd > ? THEN $accessTrialEnd
+                ELSE NULL
+              END AS access_end,
+              CASE
+                WHEN paid.expires_at IS NOT NULL THEN 'paid'
+                WHEN $accessTrialEnd IS NOT NULL AND $accessTrialEnd > ? THEN 'trial'
+                ELSE 'none'
+              END AS access_kind,
+              paid.tariff_name AS access_tariff
+            FROM ($sqlText) q
+            LEFT JOIN LATERAL (
+              SELECT expires_at, COALESCE(NULLIF(tariff_name, ''), (SELECT name FROM tariffs t WHERE t.id = subscriptions.tariff_id)) AS tariff_name
+              FROM subscriptions
+              WHERE user_id = q.id AND status='active' AND started_at <= ? AND expires_at > ?
+                AND source NOT IN ('referral','test')
+              ORDER BY expires_at DESC LIMIT 1
+            ) paid ON TRUE"""
+        // JDBC binds ? in SQL text order: trial checks, then the trigger query, then the paid join.
+        return sql.query(wrapped, now, now, *args, now, now)
     }
 
     private fun audienceOk(sql: Sql, row: Row, audience: AutoMessageAudience, now: Instant): Boolean {
@@ -395,8 +437,9 @@ class AutoMessages(
 
     private suspend fun sendOne(api: TelegramApi, rule: Row, person: Match) {
         val lang = person.lang
-        val expires = person.expiresAt?.let { DATE.format(it.atZone(zone)) } ?: SAMPLE_EXPIRES
-        val text = render(rule.str("message_text"), person.daysLeft, expires, refLink(person.referralCode), lang)
+        val expires = person.accessEnd?.let { DATE.format(it.atZone(zone)) } ?: ""
+        val tariff = tariffLabel(person.accessKind, person.tariffName, lang)
+        val text = render(rule.str("message_text"), person.daysLeft, expires, refLink(person.referralCode), tariff, lang)
         val button = AutoMessageButton.entries.first { it.wire() == rule.str("button_action") }
         var status: String
         var error: String?
@@ -468,7 +511,7 @@ class AutoMessages(
     private fun sampleRef(code: String) = refLink(code)
 
     private fun daysLeft(expires: Instant?, now: Instant): Int {
-        if (expires == null) return SAMPLE_DAYS
+        if (expires == null) return 0
         val hours = ChronoUnit.HOURS.between(now, expires)
         return if (hours <= 0) 0 else ((hours + 23) / 24).toInt()
     }
@@ -540,8 +583,11 @@ class AutoMessages(
         val audience: AutoMessageAudience,
         val frequency: AutoMessageFrequency,
     ) {
-        fun offset(): Duration = if (offsetUnit == AutoMessageOffsetUnit.HOURS) Duration.ofHours(offsetValue.toLong())
-        else Duration.ofDays(offsetValue.toLong())
+        fun offset(): Duration = when (offsetUnit) {
+            AutoMessageOffsetUnit.MINUTES -> Duration.ofMinutes(offsetValue.toLong())
+            AutoMessageOffsetUnit.HOURS -> Duration.ofHours(offsetValue.toLong())
+            AutoMessageOffsetUnit.DAYS -> Duration.ofDays(offsetValue.toLong())
+        }
     }
 
     data class Match(
@@ -551,13 +597,17 @@ class AutoMessages(
         val referralCode: String,
         val periodKey: String,
         val expiresAt: Instant?,
+        val accessEnd: Instant?,
         val daysLeft: Int,
+        val accessKind: String,
+        val tariffName: String?,
     )
 
     companion object {
         val LOOKBACK: Duration = Duration.ofDays(14)
         const val SAMPLE_DAYS = 3
         const val SAMPLE_EXPIRES = "31.12.2026"
+        const val SAMPLE_TARIFF = "пробный"
         private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
     }
 }
@@ -578,7 +628,11 @@ internal fun AutoMessageTrigger.wire() = when (this) {
     AutoMessageTrigger.REFERRAL_PAID -> "referral_paid"
 }
 
-internal fun AutoMessageOffsetUnit.wire() = if (this == AutoMessageOffsetUnit.HOURS) "hours" else "days"
+internal fun AutoMessageOffsetUnit.wire() = when (this) {
+    AutoMessageOffsetUnit.MINUTES -> "minutes"
+    AutoMessageOffsetUnit.HOURS -> "hours"
+    AutoMessageOffsetUnit.DAYS -> "days"
+}
 
 internal fun AutoMessageAudience.wire() = when (this) {
     AutoMessageAudience.ALL_TG -> "all_tg"

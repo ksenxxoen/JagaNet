@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { clockHour, ruleSummary } from "../copy";
-import { BUTTONS, TRIGGERS, audiencesFor, emptyDraft, normalizeDraft, renderPreview, toReq, type Rule, type RuleReq } from "../model";
+import { BUTTONS, TRIGGERS, VARS, audiencesFor, emptyDraft, normalizeDraft, renderPreview, toReq, type Rule, type RuleReq } from "../model";
 
 describe("auto-message preview", () => {
   it("substitutes sample variables", () => {
-    expect(renderPreview("Left {days_left} until {expires_at}. {ref_link}")).toBe(
-      "Left 3 until 31.12.2026. https://t.me/BoopVPN_bot?start=ref_demo",
+    expect(renderPreview("Left {days_left} until {expires_at}. {ref_link} {tariff}")).toBe(
+      "Left 3 until 31.12.2026. https://t.me/BoopVPN_bot?start=ref_demo пробный",
     );
+    expect(VARS[0]).toEqual({ token: "{tariff}", label: "Tariff" });
   });
 
   it("empty draft starts disabled", () => {
@@ -45,6 +46,8 @@ describe("auto-message preview", () => {
     expect(ruleSummary("paid_not_connected", 6, "hours")).toBe("Paid, but did not connect in 6 hours");
     expect(ruleSummary("start_no_purchase", 24, "hours")).toBe("Started the bot and did not buy in 24 hours");
     expect(ruleSummary("registered_not_connected", 1, "days")).toBe("Registered, but did not connect in 1 day");
+    expect(ruleSummary("registered_not_connected", 5, "minutes")).toBe("Registered, but did not connect in 5 minutes");
+    expect(ruleSummary("expiring_soon", 1, "minutes")).toBe("1 minute before it ends");
     expect(ruleSummary("expired_ago", 3, "days")).toBe("3 days after the subscription ended");
     expect(clockHour(10)).toBe("10:00");
   });

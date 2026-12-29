@@ -73,8 +73,16 @@ describe("#/admin?tab=automessages", () => {
     expect(screen.getByText("142")).toBeInTheDocument();
     expect(screen.getByText("Rule is off")).toBeInTheDocument();
 
+    const insert = screen.getByText("Insert:").parentElement!;
+    expect(
+      within(insert)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Tariff", "Days left", "End date", "Referral link"]);
+    await user.click(screen.getByRole("button", { name: "Insert Tariff" }));
+    expect(screen.getByLabelText("Message text")).toHaveValue("Hello, {days_left} days left, {expires_at}. {tariff}");
     await user.click(screen.getByRole("button", { name: "Insert Days left" }));
-    expect(screen.getByLabelText("Message text")).toHaveValue("Hello, {days_left} days left, {expires_at}. {days_left}");
+    expect(screen.getByLabelText("Message text")).toHaveValue("Hello, {days_left} days left, {expires_at}. {tariff} {days_left}");
 
     await user.selectOptions(screen.getByLabelText("Event"), "paid_not_connected");
     await user.clear(screen.getByLabelText("How far ahead"));
@@ -83,6 +91,13 @@ describe("#/admin?tab=automessages", () => {
     expect(screen.getByLabelText("Event")).toHaveValue("paid_not_connected");
     expect(screen.getByLabelText("How far ahead")).toHaveValue(6);
     expect(screen.getByLabelText("Unit")).toHaveValue("hours");
+    expect(
+      within(screen.getByLabelText("Unit"))
+        .getAllByRole("option")
+        .map((o) => (o as HTMLOptionElement).value),
+    ).toEqual(["minutes", "hours", "days"]);
+    await user.selectOptions(screen.getByLabelText("Unit"), "minutes");
+    expect(screen.getByLabelText("Unit")).toHaveValue("minutes");
 
     await user.selectOptions(screen.getByLabelText("Event"), "registered_not_connected");
     expect(screen.getByLabelText("Event")).toHaveValue("registered_not_connected");

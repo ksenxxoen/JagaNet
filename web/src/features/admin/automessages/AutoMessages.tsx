@@ -283,8 +283,9 @@ export default function AutoMessages() {
                     value={draft.offsetUnit}
                     onChange={(e) => setDraft({ ...draft, offsetUnit: e.target.value as RuleReq["offsetUnit"] })}
                   >
-                    <option value="days">{unitWord(draft.offsetValue, "days")}</option>
+                    <option value="minutes">{unitWord(draft.offsetValue, "minutes")}</option>
                     <option value="hours">{unitWord(draft.offsetValue, "hours")}</option>
+                    <option value="days">{unitWord(draft.offsetValue, "days")}</option>
                   </Select>
                 </label>
               </div>
