@@ -132,7 +132,7 @@ fun Route.adminApi(s: Services) {
         if (bot != null) {
             bot.resumeBroadcasts()
         } else {
-            s.broadcasts.run(started.id, api, markupFor = { person -> s.broadcasts.markup(started.button, person.lang) }) { userId ->
+            s.broadcasts.run(started.id, api, markupFor = { person -> s.broadcasts.markup(started.button, person.lang, started.urlButtons) }) { userId ->
                 s.ctx.db.run { it.exec("UPDATE users SET tg_blocked_at=? WHERE id=?::uuid", s.ctx.now(), userId) }
             }
         }

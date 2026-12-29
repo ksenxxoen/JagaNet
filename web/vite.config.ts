@@ -53,7 +53,7 @@ export default defineConfig({
             // tiny-invariant: the node order). Guests and the mini app never download them.
             {
               name: "vendor",
-              test: /node_modules[\\/](?!swagger-ui-dist|@hello-pangea|redux|react-redux|raf-schd|css-box-model|tiny-invariant|qrcode|dijkstrajs|pngjs)/,
+              test: /node_modules[\\/](?!swagger-ui-dist|@hello-pangea|redux|react-redux|raf-schd|css-box-model|tiny-invariant|qrcode|dijkstrajs|pngjs|@tiptap|prosemirror)/,
               priority: 1,
             },
           ],

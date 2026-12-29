@@ -1622,6 +1622,12 @@ data class AutoMessageTestReq(
 /* ---------------- Admin broadcasts (owner) ---------------- */
 
 @Serializable
+data class BroadcastUrlButton(
+    val text: String,
+    val url: String,
+)
+
+@Serializable
 data class BroadcastReq(
     val messageHtml: String,
     val audience: String,
@@ -1629,6 +1635,7 @@ data class BroadcastReq(
     val userIds: List<String>? = null,
     val photoBase64: String? = null,
     val photoMime: String? = null,
+    val urlButtons: List<BroadcastUrlButton>? = null,
 )
 
 @Serializable
@@ -1659,6 +1666,7 @@ data class BroadcastRow(
     val blocked: Int,
     val otherErrors: Int,
     val preview: String? = null,
+    val urlButtons: List<BroadcastUrlButton> = emptyList(),
 )
 
 @Serializable
