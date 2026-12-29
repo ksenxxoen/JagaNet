@@ -68,6 +68,7 @@ data class BroadcastJob(
     val previewChat: Long?,
     val previewMessageId: Long?,
     val source: String = "bot",
+    val urlButtons: String? = null,
 )
 
 data class BroadcastAuthor(val userId: String, val chatId: Long, val lang: Lang)
@@ -206,7 +207,7 @@ class TelegramBroadcast(
 
     suspend fun unfinished(): List<BroadcastJob> = ctx.db.run { sql ->
         sql.query(
-            """SELECT id, author, audience, button, preview_chat_id, preview_message_id, source
+            """SELECT id, author, audience, button, preview_chat_id, preview_message_id, source, url_buttons
                 FROM telegram_broadcasts WHERE status='sending' ORDER BY started_at NULLS LAST, created_at""",
         ).map { row ->
             BroadcastJob(
@@ -217,6 +218,7 @@ class TelegramBroadcast(
                 row.longOrNull("preview_chat_id"),
                 row.longOrNull("preview_message_id"),
                 row.strOrNull("source") ?: "bot",
+                row.strOrNull("url_buttons"),
             )
         }
     }
@@ -432,15 +434,16 @@ class TelegramBroadcast(
             attempt++
             try {
                 if (photo != null) {
+                    val gif = mime == "image/gif"
                     api.call(
-                        "sendPhoto",
+                        if (gif) "sendAnimation" else "sendPhoto",
                         buildJsonObject {
                             put("chat_id", chatId)
                             put("caption", html)
                             put("parse_mode", "HTML")
                             markup?.let { put("reply_markup", it) }
                         },
-                        Upload("photo", "broadcast.jpg", mime, photo),
+                        Upload(if (gif) "animation" else "photo", if (gif) "broadcast.gif" else "broadcast.jpg", mime, photo),
                     )
                 } else {
                     api.call("sendMessage", buildJsonObject {

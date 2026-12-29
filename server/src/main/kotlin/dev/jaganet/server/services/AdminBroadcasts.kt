@@ -7,6 +7,7 @@ import dev.jaganet.api.BroadcastListRes
 import dev.jaganet.api.BroadcastRecipientRow
 import dev.jaganet.api.BroadcastReq
 import dev.jaganet.api.BroadcastRow
+import dev.jaganet.api.BroadcastUrlButton
 import dev.jaganet.api.i18n.I18n
 import dev.jaganet.api.i18n.Lang
 import dev.jaganet.server.Ctx
@@ -102,10 +103,10 @@ class AdminBroadcasts(private val ctx: Ctx) {
             sql.exec(
                 """INSERT INTO telegram_broadcasts (
                     id, author, source, audience, button, status, message_html, photo_bytes, photo_mime,
-                    selected_user_ids, created_at, started_at, total
-                ) VALUES (?::uuid, ?::uuid, 'site', ?, ?, 'sending', ?, ?, ?, ?, ?, ?, ?)""",
+                    selected_user_ids, url_buttons, created_at, started_at, total
+                ) VALUES (?::uuid, ?::uuid, 'site', ?, ?, 'sending', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 id, ownerId, audience, clean.button, clean.messageHtml, photo, clean.photoMime,
-                clean.userIds?.let { idsJson(it) }, now, now, people.size,
+                clean.userIds?.let { idsJson(it) }, urlButtonsJson(clean.urlButtons), now, now, people.size,
             )
             for (person in people) {
                 sql.exec(
@@ -122,25 +123,40 @@ class AdminBroadcasts(private val ctx: Ctx) {
         engine(api).send(id, markupFor, onGone)
     }
 
-    fun markup(button: String, lang: Lang) = when (button) {
-        "renew", "pay" -> keyboard(I18n.tr(lang, "Extend subscription"), "pay")
-        "guide", "connect" -> keyboard(I18n.tr(lang, "Connect VPN"), "connect")
-        "support" -> keyboard(I18n.tr(lang, "Write to support"), "support")
-        else -> null
+    fun markup(button: String, lang: Lang, urlButtons: List<BroadcastUrlButton> = emptyList()): kotlinx.serialization.json.JsonObject? {
+        val rows = mutableListOf<kotlinx.serialization.json.JsonArray>()
+        when (button) {
+            "renew", "pay" -> rows += callbackRow(I18n.tr(lang, "Extend subscription"), "pay")
+            "guide", "connect" -> rows += callbackRow(I18n.tr(lang, "Connect VPN"), "connect")
+            "support" -> rows += callbackRow(I18n.tr(lang, "Write to support"), "support")
+        }
+        for (b in urlButtons) rows += urlRow(b.text, b.url)
+        if (rows.isEmpty()) return null
+        return buildJsonObject {
+            putJsonArray("inline_keyboard") { rows.forEach { add(it) } }
+        }
+    }
+
+    fun parseUrlButtons(raw: String?): List<BroadcastUrlButton> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            kotlinx.serialization.json.Json.decodeFromString<List<BroadcastUrlButton>>(raw)
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun deliverOnce(api: TelegramApi, chat: Long, req: CleanBroadcast, lang: Lang) {
-        val markup = markup(req.button, lang)
+        val markup = markup(req.button, lang, req.urlButtons)
         if (req.photoBytes != null) {
+            val gif = req.photoMime == "image/gif"
             api.call(
-                "sendPhoto",
+                if (gif) "sendAnimation" else "sendPhoto",
                 buildJsonObject {
                     put("chat_id", chat)
                     put("caption", req.messageHtml)
                     put("parse_mode", "HTML")
                     markup?.let { put("reply_markup", it) }
                 },
-                Upload("photo", "broadcast.jpg", req.photoMime ?: "image/jpeg", req.photoBytes),
+                Upload(if (gif) "animation" else "photo", if (gif) "broadcast.gif" else "broadcast.jpg", req.photoMime ?: "image/jpeg", req.photoBytes),
             )
         } else {
             api.call("sendMessage", buildJsonObject {
@@ -159,8 +175,10 @@ class AdminBroadcasts(private val ctx: Ctx) {
         val photo = req.photoBase64?.takeIf { it.isNotBlank() }?.let {
             runCatching { Base64.getDecoder().decode(it.substringAfter("base64,", it)) }.getOrElse { throw badRequest("The picture could not be read") }
         }
-        if (photo != null && photo.size > 5_000_000) throw badRequest("The picture is too large")
-        val plain = html.replace(Regex("<[^>]+>"), "")
+        if (photo != null && photo.size > 10_000_000) throw badRequest("The picture is too large")
+        val mime = req.photoMime?.lowercase()?.takeIf { it in PHOTO_TYPES }
+        if (photo != null && mime == null) throw badRequest("Use a JPG, PNG, WEBP or GIF picture")
+        val plain = visibleText(html)
         val limit = if (photo != null) 1024 else 4096
         if (plain.length > limit) throw badRequest("The message is too long")
         val button = req.button.trim().lowercase()
@@ -170,8 +188,15 @@ class AdminBroadcasts(private val ctx: Ctx) {
         val ids = req.userIds.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (audience == "selected" && ids.isEmpty()) throw badRequest("Choose at least one user")
         if (ids.size > 500) throw badRequest("Too many selected users")
-        val mime = req.photoMime?.takeIf { it.startsWith("image/") } ?: if (photo != null) "image/jpeg" else null
-        return CleanBroadcast(html, audience, button, ids.ifEmpty { null }, photo, mime)
+        val urlButtons = req.urlButtons.orEmpty().map { btn ->
+            val text = btn.text.trim()
+            val url = btn.url.trim()
+            if (text.isEmpty() || text.length > 64) throw badRequest("Enter the button text")
+            if (!url.startsWith("https://") || url.length > 2048) throw badRequest("The button link must start with https")
+            BroadcastUrlButton(text, url)
+        }
+        if (urlButtons.size > 8) throw badRequest("Too many buttons")
+        return CleanBroadcast(html, audience, button, ids.ifEmpty { null }, photo, mime, urlButtons)
     }
 
     private fun audienceOf(audience: String?, userIds: List<String>?): String {
@@ -186,29 +211,50 @@ class AdminBroadcasts(private val ctx: Ctx) {
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-        // Restore the Telegram tags the editor is allowed to emit.
-        val tags = listOf("b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "tg-spoiler")
+        val tags = listOf("b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre", "tg-spoiler", "blockquote")
         for (tag in tags) {
             s = s.replace("&lt;$tag&gt;", "<$tag>", ignoreCase = true)
             s = s.replace("&lt;/$tag&gt;", "</$tag>", ignoreCase = true)
         }
-        s = Regex("""&lt;a href="([^"]+)"&gt;""", RegexOption.IGNORE_CASE).replace(s) { m ->
+        s = s.replace("&lt;blockquote expandable&gt;", "<blockquote expandable>", ignoreCase = true)
+        s = s.replace("&lt;blockquote expandable=\"\"&gt;", "<blockquote expandable>", ignoreCase = true)
+        s = Regex("""&lt;pre&gt;&lt;code class="language-([a-zA-Z0-9_+-]+)"&gt;""", RegexOption.IGNORE_CASE).replace(s) {
+            "<pre><code class=\"language-${it.groupValues[1]}\">"
+        }
+        s = s.replace("&lt;/code&gt;&lt;/pre&gt;", "</code></pre>", ignoreCase = true)
+        s = Regex("""&lt;span class="tg-spoiler"&gt;""", RegexOption.IGNORE_CASE).replace(s, "<tg-spoiler>")
+        s = s.replace("&lt;/span&gt;", "</tg-spoiler>", ignoreCase = true)
+        s = Regex("""&lt;a\b[^&]*href="([^"]+)"[^&]*&gt;""", RegexOption.IGNORE_CASE).replace(s) { m ->
             val href = m.groupValues[1]
             if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("tg://")) "<a href=\"$href\">" else m.value
         }
         s = s.replace("&lt;/a&gt;", "</a>", ignoreCase = true)
+        s = s.replace("&lt;p&gt;", "", ignoreCase = true)
+        s = s.replace("&lt;/p&gt;", "\n", ignoreCase = true)
         s = s.replace("&lt;br&gt;", "\n", ignoreCase = true)
         s = s.replace("&lt;br/&gt;", "\n", ignoreCase = true)
-        return s
+        s = s.replace("&lt;br /&gt;", "\n", ignoreCase = true)
+        return s.trim()
     }
 
-    private fun keyboard(label: String, data: String) = buildJsonObject {
-        putJsonArray("inline_keyboard") {
-            add(buildJsonArray {
-                add(buildJsonObject { put("text", label); put("callback_data", data) })
-            })
-        }
+    private fun visibleText(html: String) = html
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+
+    private fun callbackRow(label: String, data: String) = buildJsonArray {
+        add(buildJsonObject { put("text", label); put("callback_data", data) })
     }
+
+    private fun urlRow(label: String, url: String) = buildJsonArray {
+        add(buildJsonObject { put("text", label); put("url", url) })
+    }
+
+    private fun urlButtonsJson(buttons: List<BroadcastUrlButton>) =
+        if (buttons.isEmpty()) null else kotlinx.serialization.json.Json.encodeToString(buttons)
 
     private fun idsJson(ids: List<String>) = ids.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }
 
@@ -230,6 +276,7 @@ class AdminBroadcasts(private val ctx: Ctx) {
         blocked = int("blocked"),
         otherErrors = int("other_errors"),
         preview = strOrNull("message_html"),
+        urlButtons = parseUrlButtons(strOrNull("url_buttons")),
     )
 
     private data class CleanBroadcast(
@@ -239,6 +286,7 @@ class AdminBroadcasts(private val ctx: Ctx) {
         val userIds: List<String>?,
         val photoBytes: ByteArray?,
         val photoMime: String?,
+        val urlButtons: List<BroadcastUrlButton>,
     )
 
     private object NoTelegram : TelegramApi {
@@ -250,5 +298,6 @@ class AdminBroadcasts(private val ctx: Ctx) {
         val AUDIENCES = setOf("all", "paid", "unpaid", "all_tg", "active_sub", "trial_only", "no_sub", "past_buyers", "selected")
         val BUTTONS = setOf("none", "renew", "guide", "support", "pay", "connect")
         val RECIPIENT_STATUSES = setOf("pending", "delivered", "blocked", "error")
+        val PHOTO_TYPES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif")
     }
 }

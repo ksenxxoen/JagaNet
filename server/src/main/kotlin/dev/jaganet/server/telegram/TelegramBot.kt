@@ -1694,15 +1694,16 @@ class TelegramBot(
     }
 
     /** Site broadcasts use the auto-message button labels; bot broadcasts keep the existing ones. */
-    private fun siteOrBotMarkup(person: BroadcastRecipient, button: String, mapped: BroadcastButtons, source: String): JsonObject? {
+    private fun siteOrBotMarkup(person: BroadcastRecipient, job: BroadcastJob, mapped: BroadcastButtons): JsonObject? {
         val who = Who(person.userId, person.chatId, person.lang)
-        val rows = if (source == "site") {
-            when (button) {
+        val rows = if (job.source == "site") {
+            val preset = when (job.button) {
                 "renew", "pay" -> listOf(listOf(Btn(who.t("Extend subscription"), "pay")))
                 "guide", "connect" -> listOf(listOf(Btn(who.t("Connect VPN"), "connect")))
                 "support" -> listOf(listOf(supportBtn(who, who.t("Write to support"))))
                 else -> emptyList()
             }
+            preset + s.broadcasts.parseUrlButtons(job.urlButtons).map { listOf(Btn(it.text, url = it.url)) }
         } else {
             attachedBroadcastButtons(who, mapped)
         }
@@ -1727,7 +1728,7 @@ class TelegramBot(
         val buttons = TelegramBroadcast.buttonsOf(job.button) ?: BroadcastButtons.NONE
         background(lowPriority = true) {
             try {
-                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job.button, buttons, job.source) }) { userId -> markBlocked(userId) }
+                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job, buttons) }) { userId -> markBlocked(userId) }
                 send(u, broadcastReport(u, report))
             } finally {
                 broadcastRunning.set(false)
@@ -1742,7 +1743,7 @@ class TelegramBot(
         try {
             for (job in jobs) {
                 val buttons = TelegramBroadcast.buttonsOf(job.button) ?: BroadcastButtons.NONE
-                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job.button, buttons, job.source) }) { userId -> markBlocked(userId) }
+                val report = broadcasts.send(job.id, markupFor = { person -> siteOrBotMarkup(person, job, buttons) }) { userId -> markBlocked(userId) }
                 val author = broadcasts.authorOf(job.id) ?: continue
                 val who = Who(author.userId, author.chatId, author.lang, author.chatId)
                 runCatching { send(who, broadcastReport(who, report)) }

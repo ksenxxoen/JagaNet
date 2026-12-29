@@ -8,6 +8,15 @@ import type { Schema } from "@/api/typed";
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  Range.prototype.getClientRects = () =>
+    ({
+      length: 1,
+      item: () => ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }),
+      0: { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 },
+    }) as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () =>
+    ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  document.elementFromPoint = () => document.querySelector("[role=textbox]");
   useSession.setState({ token: null, role: null, site: null });
   useSession.getState().setToken("tok");
 });
@@ -34,6 +43,7 @@ const row = (over: Partial<Schema<"BroadcastRow">> = {}): Schema<"BroadcastRow">
   blocked: 1,
   otherErrors: 0,
   preview: "Hello <b>BoopVPN</b>",
+  urlButtons: [],
   ...over,
 });
 
@@ -68,9 +78,11 @@ describe("#/admin?tab=broadcasts", () => {
 
     renderApp("/admin?tab=broadcasts");
     await user.click(await screen.findByRole("button", { name: "+ New broadcast" }));
+    expect(await screen.findByText("Drop a picture here or click to choose")).toBeInTheDocument();
     expect(await screen.findByRole("textbox", { name: "Message text" })).toBeInTheDocument();
     await user.click(screen.getByRole("textbox", { name: "Message text" }));
-    await user.keyboard("Hello everyone");
+    await user.paste("Hello everyone");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send broadcast" })).toBeEnabled());
     await waitFor(() => expect(reqs.some((r) => r.method === "post" && r.url === "/admin/broadcasts/estimate")).toBe(true));
     await user.click(screen.getByRole("button", { name: "Send a test to yourself in Telegram" }));
     await waitFor(() => expect(reqs.some((r) => r.method === "post" && r.url === "/admin/broadcasts/test")).toBe(true));
