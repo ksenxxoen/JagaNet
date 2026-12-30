@@ -278,13 +278,14 @@ class AutoMessagesTest {
         assertEquals(1, tg.sent.size)
 
         ctx.db.run { it.exec("DELETE FROM auto_message_deliveries") }
-        clock = Instant.parse("2026-10-15T08:00:00Z")
+        clock = Instant.parse("2026-10-15T19:00:00Z")
         services.autoMessages.tick(tg)
         assertEquals(1, tg.sent.size)
 
         clock = Instant.parse("2026-10-15T12:00:00Z")
         assertTrue(services.autoMessages.inQuietWindow(10, 21, clock))
-        assertFalse(services.autoMessages.inQuietWindow(10, 21, Instant.parse("2026-10-15T08:00:00Z")))
+        assertTrue(services.autoMessages.inQuietWindow(10, 21, Instant.parse("2026-10-15T08:00:00Z")))
+        assertFalse(services.autoMessages.inQuietWindow(10, 21, Instant.parse("2026-10-15T19:00:00Z")))
         assertEquals(
             "Hi 3 31.12.2026 https://example пробный",
             services.autoMessages.render("Hi {days_left} {expires_at} {ref_link} {tariff}", 3, "31.12.2026", "https://example", "пробный"),
@@ -613,6 +614,52 @@ class AutoMessagesTest {
                 b.client.get("/v1/admin/auto-messages") { header("Authorization", "Bearer ${owner.session.token}") }.bodyAsText(),
             ).userCooldownMinutes,
         )
+    }
+
+    @Test fun `quiet hours use the service offset, not UTC`() = harness {
+        val svc = services.autoMessages
+        assertEquals(java.time.ZoneOffset.ofHours(3), Config.load(mapOf("JAGANET_MODE" to "test")).autoMessagesZone)
+        assertEquals(java.time.ZoneOffset.ofHours(3), AutoMessages.parseTzOffset(null))
+        assertEquals(java.time.ZoneOffset.ofHours(3), AutoMessages.parseTzOffset("  "))
+        assertEquals(java.time.ZoneOffset.ofHours(3), AutoMessages.parseTzOffset("+03:00"))
+        assertEquals(java.time.ZoneOffset.UTC, AutoMessages.parseTzOffset("+00:00"))
+        assertEquals(java.time.ZoneOffset.ofHours(-5), AutoMessages.parseTzOffset("-05:00"))
+
+        // 08:00 UTC = 11:00 at +03:00, inside 10–21.
+        assertTrue(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T08:00:00Z")))
+        // 19:00 UTC = 22:00 at +03:00, outside 10–21.
+        assertFalse(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T19:00:00Z")))
+        // Inclusive start: 07:00 UTC = 10:00 at +03:00.
+        assertTrue(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T07:00:00Z")))
+        assertFalse(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T06:59:59Z")))
+        // Exclusive end: 18:00 UTC = 21:00 at +03:00.
+        assertTrue(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T17:59:59Z")))
+        assertFalse(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T18:00:00Z")))
+    }
+
+    @Test fun `quiet hours follow AUTO_MESSAGES_TZ_OFFSET`() = harness(mapOf("AUTO_MESSAGES_TZ_OFFSET" to "+00:00")) {
+        val svc = services.autoMessages
+        assertFalse(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T08:00:00Z")))
+        assertTrue(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T12:00:00Z")))
+        assertFalse(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T21:00:00Z")))
+        assertTrue(svc.inQuietWindow(10, 21, Instant.parse("2026-10-15T10:00:00Z")))
+    }
+
+    @Test fun `due messages wait until the send window opens`() = harness {
+        val user = person(901)
+        paid(user, clock.minus(Duration.ofDays(10)), clock.plus(Duration.ofDays(2)))
+        services.autoMessages.create(req(enabled = true))
+        val tg = RecordingTelegram()
+
+        clock = Instant.parse("2026-10-15T19:00:00Z")
+        services.autoMessages.tick(tg)
+        assertEquals(0, tg.sent.size)
+        assertEquals(0, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries") }!!.long("n"))
+
+        clock = Instant.parse("2026-10-16T07:00:00Z")
+        services.autoMessages.tick(tg)
+        assertEquals(1, tg.sent.size)
+        assertEquals(1, ctx.db.run { it.one("SELECT COUNT(*) AS n FROM auto_message_deliveries") }!!.long("n"))
     }
 
     private fun chatHost(userId: String) = (userId.hashCode().and(0x7fffffff) % 200) + 2

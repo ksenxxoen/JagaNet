@@ -47,7 +47,7 @@ import java.util.UUID
 class AutoMessages(
     private val ctx: Ctx,
     private val referrals: Referrals,
-    private val zone: ZoneId = ZoneOffset.UTC,
+    private val zone: ZoneId = ctx.cfg.autoMessagesZone,
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val paceMs: Long = TelegramBroadcast.PACE_MS,
 ) {
@@ -205,6 +205,10 @@ class AutoMessages(
         else -> I18n.tr(lang, "no active tariff")
     }
 
+    /**
+     * Send window in the service time zone: inclusive [start], exclusive [end].
+     * Hours outside the window are quiet; due messages wait until the window opens.
+     */
     internal fun inQuietWindow(start: Int, end: Int, at: Instant = ctx.now()): Boolean {
         val hour = at.atZone(zone).hour
         return if (start == end) true
@@ -673,7 +677,20 @@ class AutoMessages(
         const val DEFAULT_USER_COOLDOWN_MINUTES = 5
         const val MAX_USER_COOLDOWN_MINUTES = 1440
         const val SETTINGS_KEY = "auto_messages"
+        val DEFAULT_TZ_OFFSET: ZoneOffset = ZoneOffset.ofHours(3)
         private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+
+        /** Parse AUTO_MESSAGES_TZ_OFFSET (`+03:00`, `+3`, `3`). Blank = default +03:00. */
+        fun parseTzOffset(raw: String?): ZoneOffset {
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty()) return DEFAULT_TZ_OFFSET
+            val id = if (s[0] == '+' || s[0] == '-') s else "+$s"
+            return try {
+                ZoneOffset.of(id)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("AUTO_MESSAGES_TZ_OFFSET must be a UTC offset such as +03:00")
+            }
+        }
     }
 }
 
