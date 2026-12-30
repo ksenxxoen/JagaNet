@@ -86,6 +86,11 @@ data class Config(
     val hostkeyCacheSeconds: Int = 90,
     /** Sticky per-user exit assignments on cascade entries. Off when VLESS_BALANCER is off or STICKY_BALANCER_ENABLED=0. */
     val sticky: dev.jaganet.server.services.StickyBalancerConfig = dev.jaganet.server.services.StickyBalancerConfig(),
+    /**
+     * Fixed offset used for auto-message quiet hours and `{expires_at}` dates.
+     * AUTO_MESSAGES_TZ_OFFSET, default +03:00.
+     */
+    val autoMessagesZone: java.time.ZoneOffset = java.time.ZoneOffset.ofHours(3),
 ) {
     companion object {
         fun load(env: Map<String, String> = System.getenv()): Config {
@@ -142,6 +147,7 @@ data class Config(
                 hostkeyApiUrl = env["HOSTKEY_API_URL"]?.trim()?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: "https://invapi.hostkey.ru",
                 hostkeyCacheSeconds = num("HOSTKEY_CACHE_SECONDS", 90).toInt().coerceIn(60, 120),
                 sticky = dev.jaganet.server.services.StickyBalancerConfig.load(env, env["VLESS_BALANCER"] == "1"),
+                autoMessagesZone = dev.jaganet.server.services.AutoMessages.parseTzOffset(env["AUTO_MESSAGES_TZ_OFFSET"]),
                 // Platega only with its merchant id and secret; without them selling stays off (never a fallback to test).
                 paymentProvider = when {
                     provider == dev.jaganet.server.services.PlategaProvider.ID -> provider.takeIf { platega != null }
